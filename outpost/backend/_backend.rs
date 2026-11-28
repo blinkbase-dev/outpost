@@ -25,6 +25,7 @@ pub(crate) const PATH_SEGMENT: &AsciiSet = &CONTROLS
 pub(crate) enum ArchiveFormat {
 	TarGz,
 	TarXz,
+	TarZst,
 	Zip,
 }
 
@@ -35,6 +36,8 @@ impl ArchiveFormat {
 			Some(Self::TarGz)
 		} else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
 			Some(Self::TarXz)
+		} else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+			Some(Self::TarZst)
 		} else if name.ends_with(".zip") {
 			Some(Self::Zip)
 		} else {
@@ -53,6 +56,8 @@ mod tests {
 		assert_eq!(ArchiveFormat::from_name("tool-linux.tgz"), Some(ArchiveFormat::TarGz));
 		assert_eq!(ArchiveFormat::from_name("tool-linux.tar.xz"), Some(ArchiveFormat::TarXz));
 		assert_eq!(ArchiveFormat::from_name("tool-linux.txz"), Some(ArchiveFormat::TarXz));
+		assert_eq!(ArchiveFormat::from_name("tool-linux.tar.zst"), Some(ArchiveFormat::TarZst));
+		assert_eq!(ArchiveFormat::from_name("tool-linux.tzst"), Some(ArchiveFormat::TarZst));
 		assert_eq!(ArchiveFormat::from_name("tool-windows.zip"), Some(ArchiveFormat::Zip));
 		assert_eq!(ArchiveFormat::from_name("tool-linux.deb"), None);
 	}

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::python::PythonVariant;
 use crate::tools::lock::Identity;
 use crate::tools::version::Version;
 
@@ -75,6 +76,7 @@ impl Default for State {
 pub(crate) enum ShimEntry {
 	Github(GithubShim),
 	Node(NodeShim),
+	Python(PythonShim),
 }
 
 impl ShimEntry {
@@ -89,6 +91,10 @@ impl ShimEntry {
 			Self::Node(shim) => Identity::Node {
 				version: shim.requested.clone(),
 			},
+			Self::Python(shim) => Identity::Python {
+				version: shim.requested.clone(),
+				variant: shim.variant,
+			},
 		}
 	}
 
@@ -98,6 +104,7 @@ impl ShimEntry {
 		match self {
 			Self::Github(shim) => format!("github:{}:{}@{}", shim.api_url, shim.full_name, shim.lane),
 			Self::Node(_) => "core:node".to_owned(),
+			Self::Python(_) => "core:python".to_owned(),
 		}
 	}
 
@@ -105,6 +112,7 @@ impl ShimEntry {
 		match self {
 			Self::Github(shim) => &shim.install_path,
 			Self::Node(shim) => &shim.install_path,
+			Self::Python(shim) => &shim.install_path,
 		}
 	}
 
@@ -112,6 +120,7 @@ impl ShimEntry {
 		match self {
 			Self::Github(shim) => &shim.binary,
 			Self::Node(shim) => &shim.binary,
+			Self::Python(shim) => &shim.binary,
 		}
 	}
 }
@@ -130,6 +139,14 @@ pub(crate) struct GithubShim {
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct NodeShim {
 	pub(crate) requested: Version,
+	pub(crate) install_path: PathBuf,
+	pub(crate) binary: PathBuf,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct PythonShim {
+	pub(crate) requested: Version,
+	pub(crate) variant: PythonVariant,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }

@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
 
+use crate::backend::python;
 use crate::config::state::ShimEntry;
 use crate::config::{locate, state};
 use crate::tools::tool_request::RequestedTool;
@@ -42,6 +43,10 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 		}
 		(RequestedTool::Node(req), lock::LockedTool::Node(lock)) => {
 			let matches = lock.requested == req.version;
+			matches.then_some((&lock.install_path, &lock.version))
+		}
+		(RequestedTool::Python(req), lock::LockedTool::Python(lock)) => {
+			let matches = lock.requested == req.version && lock.variant == req.variant;
 			matches.then_some((&lock.install_path, &lock.version))
 		}
 		_ => None,
@@ -142,6 +147,7 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 		message.push_str(&match entry {
 			ShimEntry::Github(shim) => format!("\n  github:{} {}{}", shim.full_name, shim.lane, shim.requested),
 			ShimEntry::Node(shim) => format!("\n  core:node {}", shim.requested),
+			ShimEntry::Python(shim) => format!("\n  core:python {}", python::version_label(&shim.requested, shim.variant)),
 		});
 	}
 	Err(message.into())

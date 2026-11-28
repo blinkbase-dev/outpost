@@ -5,6 +5,7 @@ use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Client, StatusCode};
 use semver::Version as Semver;
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use super::_asset_selection::{Target, select_with};
 use super::github::tag_component;
@@ -14,17 +15,20 @@ use crate::tools::version::{Version, tag_version};
 
 pub(crate) struct NodeBackend {
 	client: NodeClient,
+	// requests in one install share a single index download
+	index: OnceCell<String>,
 }
 
 impl NodeBackend {
 	pub(crate) fn new(http: Client, options: NodeOptions) -> Self {
 		Self {
 			client: NodeClient::new(http, options),
+			index: OnceCell::new(),
 		}
 	}
 
 	pub(crate) async fn resolve(&self, req: &NodeRequest) -> Result<ToolResolution, NodeError> {
-		let releases: Vec<Release> = serde_json::from_str(&self.client.index().await?)?;
+		let releases: Vec<Release> = serde_json::from_str(self._index().await?)?;
 		let release = _pick_release(releases, &req.version).ok_or_else(|| NodeError::NoMatchingVersion(req.version.to_string()))?;
 		let shasums = self.client.shasums(&release.version).await?;
 		// each line holds a sha256 then a file name
@@ -52,6 +56,10 @@ impl NodeBackend {
 			format,
 			sha256: entries[index].0.to_owned(),
 		}))
+	}
+
+	async fn _index(&self) -> Result<&str, NodeError> {
+		self.index.get_or_try_init(|| self.client.index()).await.map(String::as_str)
 	}
 }
 
@@ -317,6 +325,47 @@ mod tests {
 		});
 		let error = backend.resolve(&request).await.err().unwrap();
 		assert!(matches!(error, NodeError::UnsupportedPlatform { .. }), "{error}");
+	}
+
+	#[tokio::test]
+	async fn fetches_index_once() {
+		let index = read_or_record("node_index.json", || async { NodeClient::new(http(), NodeOptions::default()).index().await }).await;
+		let shasums = read_or_record("node_v26.13.1_shasums256.txt", || async {
+			NodeClient::new(http(), NodeOptions::default()).shasums("v26.13.1").await
+		})
+		.await;
+		let server = MockServer::start().await;
+		// the server fails the test on drop unless the index was fetched exactly once
+		Mock::given(method("GET"))
+			.and(path(NodeClient::index_path()))
+			.respond_with(ResponseTemplate::new(200).set_body_string(index))
+			.expect(1)
+			.mount(&server)
+			.await;
+		// shasums are fetched per version so they are not counted
+		Mock::given(method("GET"))
+			.and(path(NodeClient::shasums_path("v26.13.1")))
+			.respond_with(ResponseTemplate::new(200).set_body_string(shasums))
+			.mount(&server)
+			.await;
+		Mock::given(method("HEAD"))
+			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
+			.mount(&server)
+			.await;
+		let backend = NodeBackend::new(http(), NodeOptions {
+			dist_url: server.uri(),
+			target: _target("linux", "x86_64", "gnu"),
+		});
+		let (exact, prefix) = (
+			NodeRequest {
+				version: Version::parse("26.13.1"),
+			},
+			NodeRequest { version: Version::parse("26") },
+		);
+		// install resolves requests concurrently so both wait on one download
+		let (first, second) = tokio::join!(backend.resolve(&exact), backend.resolve(&prefix));
+		first.unwrap();
+		second.unwrap();
 	}
 
 	#[tokio::test]

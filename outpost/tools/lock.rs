@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::python::{self, PythonVariant};
 use crate::backend::{github, node};
 use crate::tools::version::Version;
 
@@ -63,7 +64,7 @@ pub(crate) fn read_unverified(data_dir: &Path) -> Result<Lock, LockError> {
 			for tool in &mut lock.tools {
 				match tool {
 					LockedTool::Github(lock) => lock.full_name.make_ascii_lowercase(),
-					LockedTool::Node(_) => {}
+					LockedTool::Node(_) | LockedTool::Python(_) => {}
 				}
 			}
 			Ok(lock)
@@ -137,6 +138,10 @@ pub(crate) enum Identity {
 	Node {
 		version: Version,
 	},
+	Python {
+		version: Version,
+		variant: PythonVariant,
+	},
 }
 
 impl fmt::Display for Identity {
@@ -155,6 +160,7 @@ impl fmt::Display for Identity {
 				Ok(())
 			}
 			Self::Node { version } => write!(f, "core:node@{version}"),
+			Self::Python { version, variant } => write!(f, "core:python@{}", python::version_label(version, *variant)),
 		}
 	}
 }
@@ -164,6 +170,7 @@ impl fmt::Display for Identity {
 pub(crate) enum LockedTool {
 	Github(GithubLock),
 	Node(NodeLock),
+	Python(PythonLock),
 }
 
 impl LockedTool {
@@ -178,6 +185,10 @@ impl LockedTool {
 			Self::Node(lock) => Identity::Node {
 				version: lock.requested.clone(),
 			},
+			Self::Python(lock) => Identity::Python {
+				version: lock.requested.clone(),
+				variant: lock.variant,
+			},
 		}
 	}
 
@@ -185,6 +196,7 @@ impl LockedTool {
 		match self {
 			Self::Github(lock) => &lock.install_path,
 			Self::Node(lock) => &lock.install_path,
+			Self::Python(lock) => &lock.install_path,
 		}
 	}
 
@@ -192,6 +204,7 @@ impl LockedTool {
 		match self {
 			Self::Github(lock) => &lock.tag_name,
 			Self::Node(lock) => &lock.version,
+			Self::Python(lock) => &lock.version,
 		}
 	}
 
@@ -199,6 +212,7 @@ impl LockedTool {
 		match self {
 			Self::Github(lock) => github::install_path(&lock.api_url, &lock.full_name, &lock.tag_name),
 			Self::Node(lock) => node::install_path(&lock.version),
+			Self::Python(lock) => python::install_path(&lock.version, lock.variant),
 		}
 	}
 
@@ -206,6 +220,7 @@ impl LockedTool {
 		match (self, other) {
 			(Self::Github(lock), Self::Github(other)) => lock.api_url == other.api_url && lock.full_name == other.full_name,
 			(Self::Node(_), Self::Node(_)) => true,
+			(Self::Python(_), Self::Python(_)) => true,
 			_ => false,
 		}
 	}
@@ -226,6 +241,15 @@ pub(crate) struct GithubLock {
 pub(crate) struct NodeLock {
 	pub(crate) requested: Version,
 	pub(crate) version: String,
+	pub(crate) install_path: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct PythonLock {
+	pub(crate) requested: Version,
+	pub(crate) version: String,
+	pub(crate) build: String,
+	pub(crate) variant: PythonVariant,
 	pub(crate) install_path: PathBuf,
 }
 

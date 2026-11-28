@@ -1,0 +1,492 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::{env, fmt};
+
+use reqwest::header::CONTENT_LENGTH;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use tokio::sync::OnceCell;
+
+use super::_asset_selection::Target;
+use super::_backend::ArchiveFormat;
+use super::github::tag_component;
+use crate::tools::archive::{PythonResolution, ToolResolution};
+use crate::tools::tool_request::PythonRequest;
+use crate::tools::version::Version;
+
+pub(crate) struct PythonBackend {
+	client: PythonClient,
+	// requests in one install share a single metadata download
+	metadata: OnceCell<String>,
+}
+
+impl PythonBackend {
+	pub(crate) fn new(http: Client, options: PythonOptions) -> Self {
+		Self {
+			client: PythonClient::new(http, options),
+			metadata: OnceCell::new(),
+		}
+	}
+
+	pub(crate) async fn resolve(&self, req: &PythonRequest) -> Result<ToolResolution, PythonError> {
+		let metadata: BTreeMap<String, DownloadMetadata> = serde_json::from_str(self._metadata().await?)?;
+		let variant = req.variant.to_string();
+		let releases: Vec<DownloadMetadata> = metadata
+			.into_values()
+			.filter(|download| download.name == "cpython" && download.arch.variant.is_none() && download.variant.as_deref().unwrap_or_default() == variant)
+			.collect();
+		let version = _pick_release(releases.iter(), &req.version)
+			.ok_or_else(|| PythonError::NoMatchingVersion(req.version.to_string()))?
+			.version();
+		let target = &self.client.options.target;
+		let Some(download) = releases
+			.into_iter()
+			.find(|download| download.version() == version && download.built_for(target))
+		else {
+			return Err(PythonError::UnsupportedPlatform {
+				version,
+				os: target.os.to_owned(),
+				arch: target.arch.to_owned(),
+			});
+		};
+		// full archives nest the install tree beside build artifacts
+		if download.url.contains("-full.") {
+			return Err(PythonError::UnsupportedLayout(download.url));
+		}
+		let size = self.client.size(&download.url).await?;
+		let format = ArchiveFormat::from_name(&download.url).ok_or_else(|| PythonError::UnsupportedFormat(download.url.clone()))?;
+		let sha256 = download.sha256.ok_or_else(|| PythonError::MissingChecksum(download.url.clone()))?;
+		Ok(ToolResolution::Python(PythonResolution {
+			version,
+			build: download.build,
+			url: download.url,
+			size,
+			format,
+			sha256,
+		}))
+	}
+
+	async fn _metadata(&self) -> Result<&str, PythonError> {
+		self.metadata.get_or_try_init(|| self.client.metadata()).await.map(String::as_str)
+	}
+}
+
+fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a DownloadMetadata>, version: &Version) -> Option<&'a DownloadMetadata> {
+	match version {
+		Version::Latest => _pick_highest(downloads, |_| true),
+		Version::Prefix(prefix) => _pick_highest(downloads, |download| prefix.matches(&download.version()).is_some()),
+		Version::Exact(exact) => downloads.find(|download| download.version() == *exact),
+	}
+}
+
+// prereleases install only by exact version
+fn _pick_highest<'a>(downloads: impl Iterator<Item = &'a DownloadMetadata>, keep: impl Fn(&DownloadMetadata) -> bool) -> Option<&'a DownloadMetadata> {
+	downloads
+		.filter(|download| download.prerelease.is_empty() && keep(download))
+		.max_by_key(|download| (download.major, download.minor, download.patch))
+}
+
+pub(crate) fn install_path(version: &str, variant: PythonVariant) -> PathBuf {
+	match variant {
+		PythonVariant::Default => PathBuf::from(format!("core_python/{}", tag_component(version))),
+		// a variant installs beside the default build of the same version
+		variant => PathBuf::from(format!("core_python/{}", tag_component(&format!("{version}+{variant}")))),
+	}
+}
+
+// the default variant stays out of labels
+pub(crate) fn version_label(version: impl fmt::Display, variant: PythonVariant) -> String {
+	match variant {
+		PythonVariant::Default => version.to_string(),
+		variant => format!("{version} ({variant})"),
+	}
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PythonVariant {
+	#[default]
+	#[serde(rename = "")]
+	Default,
+	Debug,
+	Freethreaded,
+	#[serde(rename = "freethreaded+debug")]
+	FreethreadedDebug,
+}
+
+impl fmt::Display for PythonVariant {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self {
+			Self::Default => "",
+			Self::Debug => "debug",
+			Self::Freethreaded => "freethreaded",
+			Self::FreethreadedDebug => "freethreaded+debug",
+		})
+	}
+}
+
+// one entry of download-metadata.json
+#[derive(Deserialize)]
+struct DownloadMetadata {
+	name: String,
+	arch: DownloadArch,
+	os: String,
+	libc: String,
+	major: u64,
+	minor: u64,
+	patch: u64,
+	prerelease: String,
+	url: String,
+	sha256: Option<String>,
+	variant: Option<String>,
+	build: String,
+}
+
+impl DownloadMetadata {
+	fn version(&self) -> String {
+		format!("{}.{}.{}{}", self.major, self.minor, self.patch, self.prerelease)
+	}
+
+	// the metadata names platforms the way python-build-standalone does
+	fn built_for(&self, target: &Target) -> bool {
+		let os = match target.os {
+			"macos" => "darwin",
+			os => os,
+		};
+		let arch = match target.arch {
+			"x86" => "i686",
+			arch => arch,
+		};
+		let libc = match target.libc {
+			"gnu" | "musl" => target.libc,
+			_ => "none",
+		};
+		self.os == os && self.arch.family == arch && self.libc == libc
+	}
+}
+
+#[derive(Deserialize)]
+struct DownloadArch {
+	family: String,
+	// microarchitecture levels such as v3 for x86_64
+	variant: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PythonOptions {
+	metadata_url: String,
+	target: Target,
+}
+
+impl PythonOptions {
+	pub(crate) fn from_process() -> Self {
+		let metadata_url = env::var("OUTPOST_PYTHON_METADATA_URL")
+			.map(|url| url.trim().to_owned())
+			.ok()
+			.filter(|url| !url.is_empty());
+		match metadata_url {
+			Some(metadata_url) => Self {
+				metadata_url,
+				..Self::default()
+			},
+			None => Self::default(),
+		}
+	}
+}
+
+impl Default for PythonOptions {
+	fn default() -> Self {
+		Self {
+			// uv keeps the list of python-build-standalone downloads here
+			metadata_url: "https://raw.githubusercontent.com/astral-sh/uv/main/crates/uv-python-managed/download-metadata.json".to_owned(),
+			target: Target::current(),
+		}
+	}
+}
+
+struct PythonClient {
+	http: Client,
+	options: PythonOptions,
+}
+
+impl PythonClient {
+	fn new(http: Client, options: PythonOptions) -> Self {
+		Self { http, options }
+	}
+
+	async fn metadata(&self) -> Result<String, PythonError> {
+		let response = self.http.get(&self.options.metadata_url).send().await?;
+		let status = response.status();
+		if !status.is_success() {
+			return Err(PythonError::Status(status));
+		}
+		Ok(response.text().await?)
+	}
+
+	// reqwest reports a zero length for head responses so the header is read directly
+	async fn size(&self, url: &str) -> Result<u64, PythonError> {
+		let response = self.http.head(url).send().await?;
+		let status = response.status();
+		if !status.is_success() {
+			return Err(PythonError::Status(status));
+		}
+		response
+			.headers()
+			.get(CONTENT_LENGTH)
+			.and_then(|value| value.to_str().ok())
+			.and_then(|value| value.parse().ok())
+			.ok_or_else(|| PythonError::MissingSize(url.to_owned()))
+	}
+}
+
+#[derive(Debug)]
+pub(crate) enum PythonError {
+	Http(reqwest::Error),
+	Parse(serde_json::Error),
+	Status(StatusCode),
+	NoMatchingVersion(String),
+	UnsupportedPlatform { version: String, os: String, arch: String },
+	UnsupportedFormat(String),
+	UnsupportedLayout(String),
+	MissingChecksum(String),
+	MissingSize(String),
+}
+
+impl From<reqwest::Error> for PythonError {
+	fn from(error: reqwest::Error) -> Self {
+		Self::Http(error)
+	}
+}
+
+impl From<serde_json::Error> for PythonError {
+	fn from(error: serde_json::Error) -> Self {
+		Self::Parse(error)
+	}
+}
+
+impl fmt::Display for PythonError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Http(error) => write!(f, "python request failed: {error}"),
+			Self::Parse(error) => write!(f, "python metadata parse failed: {error}"),
+			Self::Status(status) => write!(f, "python request returned {status}"),
+			Self::NoMatchingVersion(version) => write!(f, "no python release found matching version '{version}'"),
+			Self::UnsupportedPlatform { version, os, arch } => write!(f, "no python {version} build for {os} {arch}"),
+			Self::UnsupportedFormat(url) => write!(f, "python download '{url}' has an unsupported archive format"),
+			Self::UnsupportedLayout(url) => write!(f, "python download '{url}' uses the full archive layout which is not supported yet"),
+			Self::MissingChecksum(url) => write!(f, "python metadata has no checksum for '{url}'"),
+			Self::MissingSize(url) => write!(f, "python download returned no size for '{url}'"),
+		}
+	}
+}
+
+impl std::error::Error for PythonError {
+	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+		match self {
+			Self::Http(error) => Some(error),
+			Self::Parse(error) => Some(error),
+			Self::Status(_) => None,
+			Self::NoMatchingVersion(_) => None,
+			Self::UnsupportedPlatform { .. } => None,
+			Self::UnsupportedFormat(_) => None,
+			Self::UnsupportedLayout(_) => None,
+			Self::MissingChecksum(_) => None,
+			Self::MissingSize(_) => None,
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use wiremock::matchers::{method, path};
+	use wiremock::{Mock, MockServer, ResponseTemplate};
+
+	use super::*;
+	use crate::backend::_fixtures::read_or_record;
+
+	const RELEASES_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download";
+
+	fn http() -> Client {
+		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
+	}
+
+	fn _target(os: &'static str, arch: &'static str, libc: &'static str) -> Target {
+		Target { os, arch, libc }
+	}
+
+	#[tokio::test]
+	async fn resolves_archive_from_snapshot() {
+		let metadata = read_or_record("python_download_metadata.json", || async {
+			PythonClient::new(http(), PythonOptions::default()).metadata().await
+		})
+		.await;
+		let downloads: BTreeMap<String, DownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let server = MockServer::start().await;
+		// the archive urls point at the mock server so the size requests stay local
+		Mock::given(method("GET"))
+			.and(path("/download-metadata.json"))
+			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
+			.mount(&server)
+			.await;
+		let request = PythonRequest {
+			version: Version::parse("3.14.10"),
+			variant: PythonVariant::Default,
+		};
+		let targets = [
+			_target("linux", "x86_64", "gnu"),
+			_target("linux", "x86_64", "musl"),
+			_target("linux", "aarch64", "gnu"),
+			_target("macos", "x86_64", ""),
+			_target("macos", "aarch64", ""),
+			_target("windows", "x86_64", "msvc"),
+			_target("windows", "x86", "msvc"),
+			_target("windows", "aarch64", "msvc"),
+		];
+		let expected = [
+			("cpython-3.14.10-linux-x86_64-gnu", "x86_64-unknown-linux-gnu"),
+			("cpython-3.14.10-linux-x86_64-musl", "x86_64-unknown-linux-musl"),
+			("cpython-3.14.10-linux-aarch64-gnu", "aarch64-unknown-linux-gnu"),
+			("cpython-3.14.10-darwin-x86_64-none", "x86_64-apple-darwin"),
+			("cpython-3.14.10-darwin-aarch64-none", "aarch64-apple-darwin"),
+			("cpython-3.14.10-windows-x86_64-none", "x86_64-pc-windows-msvc"),
+			("cpython-3.14.10-windows-i686-none", "i686-pc-windows-msvc"),
+			("cpython-3.14.10-windows-aarch64-none", "aarch64-pc-windows-msvc"),
+		];
+		for (target, (key, triple)) in targets.into_iter().zip(expected) {
+			let archive_path = format!("/20261124/cpython-3.14.10%2B20261124-{triple}-install_only_stripped.tar.gz");
+			// the size request must reach the selected archive
+			Mock::given(method("HEAD"))
+				.and(path(archive_path.as_str()))
+				.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
+				.mount(&server)
+				.await;
+			let backend = PythonBackend::new(http(), PythonOptions {
+				metadata_url: format!("{}/download-metadata.json", server.uri()),
+				target: target.clone(),
+			});
+			let res = backend.resolve(&request).await.unwrap();
+			assert_eq!(res.version(), "3.14.10", "{target:?}");
+			assert!(matches!(&res, ToolResolution::Python(resolution) if resolution.build == "20261124"), "{target:?}");
+			assert_eq!(res.url(), format!("{}{archive_path}", server.uri()), "{target:?}");
+			assert_eq!(res.size(), 1234, "{target:?}");
+			assert_eq!(res.format(), &ArchiveFormat::TarGz, "{target:?}");
+			// the checksum comes from the entry for the selected platform
+			assert_eq!(Some(res.checksum()), downloads[key].sha256.as_deref(), "{target:?}");
+		}
+		// python-build-standalone publishes no 32-bit linux build of 3.14
+		let backend = PythonBackend::new(http(), PythonOptions {
+			metadata_url: format!("{}/download-metadata.json", server.uri()),
+			target: _target("linux", "x86", "gnu"),
+		});
+		let error = backend.resolve(&request).await.err().unwrap();
+		assert!(matches!(error, PythonError::UnsupportedPlatform { .. }), "{error}");
+	}
+
+	#[tokio::test]
+	async fn resolves_variant_from_snapshot() {
+		let metadata = read_or_record("python_download_metadata.json", || async {
+			PythonClient::new(http(), PythonOptions::default()).metadata().await
+		})
+		.await;
+		let downloads: BTreeMap<String, DownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let server = MockServer::start().await;
+		Mock::given(method("GET"))
+			.and(path("/download-metadata.json"))
+			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
+			.mount(&server)
+			.await;
+		// archive paths come from the snapshot entry for each variant
+		let archive_path = |key: &str| downloads[key].url.strip_prefix(RELEASES_URL).unwrap().to_owned();
+		let freethreaded_key = "cpython-3.14.10+freethreaded-linux-x86_64-gnu";
+		let freethreaded_path = archive_path(freethreaded_key);
+		Mock::given(method("HEAD"))
+			.and(path(freethreaded_path.as_str()))
+			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
+			.mount(&server)
+			.await;
+		let backend = PythonBackend::new(http(), PythonOptions {
+			metadata_url: format!("{}/download-metadata.json", server.uri()),
+			target: _target("linux", "x86_64", "gnu"),
+		});
+		let request = |variant| PythonRequest {
+			version: Version::parse("3.14.10"),
+			variant,
+		};
+		// freethreaded ships an install only archive like the default build
+		let res = backend.resolve(&request(PythonVariant::Freethreaded)).await.unwrap();
+		assert_eq!(res.version(), "3.14.10");
+		assert_eq!(res.url(), format!("{}{freethreaded_path}", server.uri()));
+		assert_eq!(res.format(), &ArchiveFormat::TarGz);
+		assert_eq!(Some(res.checksum()), downloads[freethreaded_key].sha256.as_deref());
+		// debug builds ship only full archives
+		let expected = [
+			(PythonVariant::Debug, "cpython-3.14.10+debug-linux-x86_64-gnu"),
+			(PythonVariant::FreethreadedDebug, "cpython-3.14.10+freethreaded+debug-linux-x86_64-gnu"),
+		];
+		for (variant, key) in expected {
+			let error = backend.resolve(&request(variant)).await.err().unwrap();
+			let expected_url = format!("{}{}", server.uri(), archive_path(key));
+			assert!(matches!(&error, PythonError::UnsupportedLayout(url) if *url == expected_url), "{error}");
+		}
+	}
+
+	#[tokio::test]
+	async fn fetches_metadata_once() {
+		let metadata = read_or_record("python_download_metadata.json", || async {
+			PythonClient::new(http(), PythonOptions::default()).metadata().await
+		})
+		.await;
+		let server = MockServer::start().await;
+		// the server fails the test on drop unless the metadata was fetched exactly once
+		Mock::given(method("GET"))
+			.and(path("/download-metadata.json"))
+			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
+			.expect(1)
+			.mount(&server)
+			.await;
+		Mock::given(method("HEAD"))
+			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
+			.mount(&server)
+			.await;
+		let backend = PythonBackend::new(http(), PythonOptions {
+			metadata_url: format!("{}/download-metadata.json", server.uri()),
+			target: _target("linux", "x86_64", "gnu"),
+		});
+		let request = |version| PythonRequest {
+			version: Version::parse(version),
+			variant: PythonVariant::Default,
+		};
+		let (exact, prefix) = (request("3.14.10"), request("3.13"));
+		// install resolves requests concurrently so both wait on one download
+		let (first, second) = tokio::join!(backend.resolve(&exact), backend.resolve(&prefix));
+		first.unwrap();
+		second.unwrap();
+	}
+
+	#[tokio::test]
+	async fn picks_release_from_snapshot() {
+		let metadata = read_or_record("python_download_metadata.json", || async {
+			PythonClient::new(http(), PythonOptions::default()).metadata().await
+		})
+		.await;
+		let downloads: BTreeMap<String, DownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let releases: Vec<&DownloadMetadata> = downloads
+			.values()
+			.filter(|release| release.name == "cpython" && release.arch.variant.is_none() && release.variant.is_none())
+			.collect();
+		let pick = |version: &str| _pick_release(releases.iter().copied(), &Version::parse(version)).map(DownloadMetadata::version);
+		// latest and prefixes skip the 3.16 prereleases and pick the highest stable
+		assert_eq!(pick("latest").as_deref(), Some("3.15.2"));
+		assert_eq!(pick("3").as_deref(), Some("3.15.2"));
+		assert_eq!(pick("3.13").as_deref(), Some("3.13.18"));
+		// a prefix matches whole components so 3.1 is not 3.13
+		assert_eq!(pick("3.1"), None);
+		// a minor with only prereleases picks nothing by prefix
+		assert_eq!(pick("3.16"), None);
+		assert_eq!(pick("3.13.5").as_deref(), Some("3.13.5"));
+		// a prerelease installs only by exact version
+		assert_eq!(pick("3.16.0a2").as_deref(), Some("3.16.0a2"));
+		// a version missing from the metadata picks nothing
+		assert_eq!(pick("3.99"), None);
+	}
+}

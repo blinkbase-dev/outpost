@@ -25,22 +25,23 @@ fn score(name: &str, format: &ArchiveFormat, target: &Target) -> Option<i32> {
 		return None;
 	}
 	let mut score = if os_matches(&name, target.os) {
-		32
+		64
 	} else if os_libc_matches(&name, target.os) {
-		16
+		32
 	} else {
 		return None;
 	};
 	if arch_matches(&name, target.arch)? {
-		score += 8;
+		score += 16;
 	}
 	if libc_matches(&name, target.libc) {
-		score += 4;
+		score += 8;
 	} else if ["gnu", "musl", "msvc"].into_iter().any(|libc| libc_matches(&name, libc)) {
 		// a name for another libc ranks below one that names none
-		score -= 4;
+		score -= 8;
 	}
 	score += match format {
+		ArchiveFormat::TarZst => 4,
 		ArchiveFormat::TarXz => 3,
 		ArchiveFormat::TarGz => 2,
 		ArchiveFormat::Zip => 1,
