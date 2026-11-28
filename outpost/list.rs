@@ -1,3 +1,4 @@
+use crate::backend::python;
 use crate::config::{loader, locate, state};
 use crate::tools::catalog::Catalog;
 use crate::tools::lock::{self, LockedTool};
@@ -22,6 +23,7 @@ pub(crate) fn list() -> Result<(), Error> {
 		let (tool, requested, origin) = match &entry.tool {
 			RequestedTool::Github(req) => (format!("github:{}", req.full_name), format!("{}{}", req.lane, req.version), req.api_url.clone()),
 			RequestedTool::Node(req) => ("core:node".to_owned(), req.version.to_string(), String::new()),
+			RequestedTool::Python(req) => ("core:python".to_owned(), python::version_label(&req.version, req.variant), String::new()),
 		};
 		let version = match &entry.version {
 			Some(version) => match entry.install_state {
@@ -55,6 +57,15 @@ pub(crate) fn list() -> Result<(), Error> {
 					format!("{} (missing)", lock.version)
 				};
 				("core:node".to_owned(), version, String::new())
+			}
+			LockedTool::Python(lock) => {
+				let version = python::version_label(&lock.version, lock.variant);
+				let version = if tools_dir.join(&lock.install_path).exists() {
+					version
+				} else {
+					format!("{version} (missing)")
+				};
+				("core:python".to_owned(), version, String::new())
 			}
 		};
 		rows.push(Row {

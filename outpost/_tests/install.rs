@@ -430,6 +430,131 @@ mod node {
 	}
 }
 
+mod python {
+	use super::*;
+
+	#[test]
+	fn installs_python_release() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let metadata_url = format!("{}/download-metadata.json", server.uri());
+		// install-only archives put every file under a top-level python directory
+		let (binary, binary_toml, extra, shim) = if cfg!(windows) {
+			("python.exe", "\"python.exe\"", "Lib/os.py", "python.exe")
+		} else {
+			("bin/python3", "\"bin/python3\"", "lib/python3.13/os.py", "python3")
+		};
+		let (binary_entry, extra_entry) = (format!("python/{binary}"), format!("python/{extra}"));
+		let bytes = _tarball(&[(binary_entry.as_str(), b"python 3.13.5".as_slice()), (extra_entry.as_str(), b"".as_slice())]);
+		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+		let archive_path = "/cpython-3.13.5-install_only_stripped.tar.gz";
+		// the entry names this host the way python-build-standalone does
+		let os = match std::env::consts::OS {
+			"macos" => "darwin",
+			os => os,
+		};
+		let arch = match std::env::consts::ARCH {
+			"x86" => "i686",
+			arch => arch,
+		};
+		let libc = if cfg!(target_env = "gnu") {
+			"gnu"
+		} else if cfg!(target_env = "musl") {
+			"musl"
+		} else {
+			"none"
+		};
+		let metadata = json!({
+			"cpython-3.13.5-host": {
+				"name": "cpython",
+				"arch": { "family": arch, "variant": null },
+				"os": os,
+				"libc": libc,
+				"major": 3,
+				"minor": 13,
+				"patch": 5,
+				"prerelease": "",
+				"url": format!("{}{archive_path}", server.uri()),
+				"sha256": checksum,
+				"variant": null,
+				"build": "20261124",
+			},
+		});
+		runtime.block_on(async {
+			Mock::given(method("GET"))
+				.and(path("/download-metadata.json"))
+				.respond_with(ResponseTemplate::new(200).set_body_json(metadata))
+				.mount(&server)
+				.await;
+			Mock::given(method("HEAD"))
+				.and(path(archive_path))
+				.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
+				.mount(&server)
+				.await;
+			Mock::given(method("GET"))
+				.and(path(archive_path))
+				.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
+				.mount(&server)
+				.await;
+		});
+		let config = formatdoc! {r#"
+		[tools]
+		"core:python" = "3.13"
+		"#};
+		let fixture = Fixture::new(&config, None);
+		let output = fixture.run(Some(&[("OUTPOST_PYTHON_METADATA_URL", metadata_url.as_str())]));
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		assert!(stdout.contains("core:python 3.13.5"), "{stdout}");
+		// the python directory is stripped so the binary sits under the install path
+		let installed = fixture.config_dir.join("tools/core_python/3.13.5").join(binary);
+		assert_eq!(std::fs::read(&installed).unwrap(), b"python 3.13.5".as_slice());
+		// the lock records the requested prefix with the resolved version and build
+		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let expected_lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "python"
+		requested = "3.13"
+		version = "3.13.5"
+		build = "20261124"
+		variant = ""
+		install_path = "core_python/3.13.5"
+		"#};
+		assert_eq!(lock, expected_lock);
+		// the binary is indexed and a shim is generated for it
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let shim_name = shim.trim_end_matches(".exe");
+		let expected_state = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries]
+		"core_python/3.13.5" = [{binary_toml}]
+
+		[[shims.{shim_name}]]
+		backend = "python"
+		requested = "3.13"
+		variant = ""
+		install_path = "core_python/3.13.5"
+		binary = {binary_toml}
+		"#};
+		assert_eq!(state, expected_state);
+		assert!(fixture.config_dir.join("shims").join(shim).exists());
+		// the size is read before the download
+		let requests = runtime.block_on(server.received_requests()).unwrap();
+		let calls: Vec<String> = requests.iter().map(|request| format!("{} {}", request.method, request.url.path())).collect();
+		let expected_calls = [
+			"GET /download-metadata.json".to_owned(),
+			format!("HEAD {archive_path}"),
+			format!("GET {archive_path}"),
+		];
+		assert_eq!(calls, expected_calls);
+	}
+}
+
 mod resolution_cache {
 	use std::path::Path;
 

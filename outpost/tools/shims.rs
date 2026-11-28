@@ -9,7 +9,7 @@ use super::archive::ToolResolutionSet;
 use super::catalog::{InstallationItem, Installations};
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
-use crate::config::state::{GithubShim, NodeShim, ShimEntry, State, StateError};
+use crate::config::state::{GithubShim, NodeShim, PythonShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -67,7 +67,7 @@ fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) ->
 				specified = true;
 				patterns.extend(exposed.iter().map(|pattern| (request, pattern.as_str())));
 			}
-			RequestedTool::Node(_) => {}
+			RequestedTool::Node(_) | RequestedTool::Python(_) => {}
 		}
 	}
 	specified.then_some(patterns)
@@ -267,6 +267,14 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 							binary: binary.to_path_buf(),
 						}));
 					}
+					LockedTool::Python(lock) => {
+						shims.entry(name.clone()).or_default().push(ShimEntry::Python(PythonShim {
+							requested: lock.requested.clone(),
+							variant: lock.variant,
+							install_path: install_path.to_path_buf(),
+							binary: binary.to_path_buf(),
+						}));
+					}
 				}
 			}
 		}
@@ -301,7 +309,7 @@ fn _compile_rename_shims(items: &[InstallationItem<'_>]) -> Result<Option<(GlobS
 		for request in &item.requests {
 			let rename_shims = match &request.tool {
 				RequestedTool::Github(req) => req.rename_shims.as_ref(),
-				RequestedTool::Node(_) => None,
+				RequestedTool::Node(_) | RequestedTool::Python(_) => None,
 			};
 			let Some(rename_shims) = rename_shims else {
 				continue;

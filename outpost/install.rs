@@ -7,10 +7,11 @@ use tokio::sync::Semaphore;
 
 use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
+use crate::backend::python::{self, PythonBackend, PythonOptions};
 use crate::config::{loader, locate, state};
 use crate::tools::archive::{self, ToolResolution, ToolResolutionSet};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, GithubLock, Identity, Lock, LockedTool, NodeLock};
+use crate::tools::lock::{self, GithubLock, Identity, Lock, LockedTool, NodeLock, PythonLock};
 use crate::tools::resolution_cache::{ResolutionCache, ResolutionCacheError};
 use crate::tools::tool_request::{self, RequestedTool, ToolRequestSet};
 use crate::tools::{shims, status};
@@ -79,6 +80,11 @@ pub(crate) fn install() -> Result<(), Error> {
 		match tool {
 			LockedTool::Github(lock) => println!("github:{} {} {}", lock.full_name, lock.tag_name, tools_dir.join(&lock.install_path).display()),
 			LockedTool::Node(lock) => println!("core:node {} {}", lock.version, tools_dir.join(&lock.install_path).display()),
+			LockedTool::Python(lock) => println!(
+				"core:python {} {}",
+				python::version_label(&lock.version, lock.variant),
+				tools_dir.join(&lock.install_path).display()
+			),
 		}
 	}
 	let failures = resolve_err
@@ -94,6 +100,9 @@ pub(crate) fn install() -> Result<(), Error> {
 				}
 				RequestedTool::Node(req) => {
 					eprintln!("core:node {}: {error}", req.version);
+				}
+				RequestedTool::Python(req) => {
+					eprintln!("core:python {}: {error}", python::version_label(&req.version, req.variant));
 				}
 			}
 			for origin in &request.origins {
@@ -122,7 +131,8 @@ async fn resolve_parallel(
 	let semaphore = Arc::new(Semaphore::new(8));
 	let mut handles = Vec::with_capacity(requests.len());
 	let github_options = Arc::new(GithubOptions::from_process());
-	let node_options = Arc::new(NodeOptions::from_process());
+	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()));
+	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()));
 	for (index, request) in requests.into_iter().enumerate() {
 		if let Some(resolution) = cache.get(&request.tool) {
 			// a cache hit starts and finishes at once
@@ -142,7 +152,8 @@ async fn resolve_parallel(
 		let semaphore = Arc::clone(&semaphore);
 		let http = http.clone();
 		let github_options = Arc::clone(&github_options);
-		let node_options = Arc::clone(&node_options);
+		let node_backend = Arc::clone(&node_backend);
+		let python_backend = Arc::clone(&python_backend);
 		let progress = Arc::clone(&progress);
 		handles.push(tokio::spawn(async move {
 			let permit = semaphore.acquire_owned().await;
@@ -158,10 +169,8 @@ async fn resolve_parallel(
 						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(&req.api_url));
 						backend.resolve(req).await.map_err(Error::from)
 					}
-					RequestedTool::Node(req) => {
-						let backend = NodeBackend::new(http, node_options.as_ref().clone());
-						backend.resolve(req).await.map_err(Error::from)
-					}
+					RequestedTool::Node(req) => node_backend.resolve(req).await.map_err(Error::from),
+					RequestedTool::Python(req) => python_backend.resolve(req).await.map_err(Error::from),
 				},
 				Err(error) => Err(error.into()),
 			};
@@ -205,6 +214,7 @@ fn _progress_list(requests: &[ToolRequestSet]) -> (Arc<progress_list::ProgressLi
 		.map(|request| match &request.tool {
 			RequestedTool::Github(request) => format!("github:{} {}{}", request.full_name, request.lane, request.version),
 			RequestedTool::Node(request) => format!("core:node {}", request.version),
+			RequestedTool::Python(request) => format!("core:python {}", python::version_label(&request.version, request.variant)),
 		})
 		.collect::<Vec<_>>();
 	let list = Arc::new(progress_list::ProgressList::new(labels));
@@ -229,6 +239,7 @@ fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBa
 		.map(|group| match &group.requests[0].tool {
 			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, group.resolution.version()),
 			RequestedTool::Node(_) => format!("core:node {}", group.resolution.version()),
+			RequestedTool::Python(request) => format!("core:python {}", python::version_label(group.resolution.version(), request.variant)),
 		})
 		.collect::<Vec<_>>();
 	let bar = Arc::new(progress::ProgressBar::new(labels));
@@ -262,6 +273,16 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 		RequestedTool::Node(req) => LockedTool::Node(NodeLock {
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
+			install_path: res.install_path.clone(),
+		}),
+		RequestedTool::Python(req) => LockedTool::Python(PythonLock {
+			requested: req.version.clone(),
+			version: res.resolution.version().to_owned(),
+			build: match &res.resolution {
+				ToolResolution::Python(resolution) => resolution.build.clone(),
+				_ => unreachable!("a python request resolves to a python build"),
+			},
+			variant: req.variant,
 			install_path: res.install_path.clone(),
 		}),
 	};

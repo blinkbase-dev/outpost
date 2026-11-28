@@ -9,6 +9,7 @@ use super::version::{Version, split_lane};
 pub(crate) enum ToolSpec {
 	Github(GithubSpec),
 	Node(NodeSpec),
+	Python(PythonSpec),
 }
 
 impl ToolSpec {
@@ -44,15 +45,15 @@ impl ToolSpec {
 					Some((name, version)) => (name, Some(version.trim())),
 					None => (rest, None),
 				};
-				if name != "node" {
-					return Err(ToolSpecError::InvalidFullName(name.to_owned()));
-				}
 				if version.is_some_and(str::is_empty) {
 					return Err(ToolSpecError::EmptyVersion(spec.to_owned()));
 				}
-				Ok(Self::Node(NodeSpec {
-					version: version.map(Version::parse),
-				}))
+				let version = version.map(Version::parse);
+				match name {
+					"node" => Ok(Self::Node(NodeSpec { version })),
+					"python" => Ok(Self::Python(PythonSpec { version })),
+					_ => Err(ToolSpecError::InvalidFullName(name.to_owned())),
+				}
 			}
 			_ => Err(ToolSpecError::UnsupportedBackend(backend.to_owned())),
 		}
@@ -66,6 +67,7 @@ impl ToolSpec {
 					&& spec.version.as_ref().is_none_or(|version| version == &req.version)
 			}
 			(Self::Node(spec), RequestedTool::Node(req)) => spec.version.as_ref().is_none_or(|version| version == &req.version),
+			(Self::Python(spec), RequestedTool::Python(req)) => spec.version.as_ref().is_none_or(|version| version == &req.version),
 			_ => false,
 		}
 	}
@@ -80,6 +82,11 @@ pub(crate) struct GithubSpec {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct NodeSpec {
+	version: Option<Version>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct PythonSpec {
 	version: Option<Version>,
 }
 

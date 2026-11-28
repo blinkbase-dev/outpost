@@ -166,6 +166,13 @@ fn extract(archive: &Path, dest: &Path, format: &ArchiveFormat, progress: &(dyn 
 				entry?.unpack_in(&temp)?;
 			}
 		}
+		ArchiveFormat::TarZst => {
+			let decoder = zstd::stream::read::Decoder::new(file)?;
+			let mut archive = tar::Archive::new(decoder);
+			for entry in archive.entries()? {
+				entry?.unpack_in(&temp)?;
+			}
+		}
 		ArchiveFormat::Zip => {
 			let mut archive = zip::ZipArchive::new(file)?;
 			archive.extract(&temp)?;
@@ -236,6 +243,7 @@ impl<R: Seek> Seek for ProgressReader<'_, R> {
 pub(crate) enum ToolResolution {
 	Github(GithubResolution),
 	Node(NodeResolution),
+	Python(PythonResolution),
 }
 
 impl ToolResolution {
@@ -243,6 +251,7 @@ impl ToolResolution {
 		match self {
 			Self::Github(resolution) => &resolution.tag_name,
 			Self::Node(resolution) => &resolution.version,
+			Self::Python(resolution) => &resolution.version,
 		}
 	}
 
@@ -250,6 +259,7 @@ impl ToolResolution {
 		match self {
 			Self::Github(resolution) => &resolution.url,
 			Self::Node(resolution) => &resolution.url,
+			Self::Python(resolution) => &resolution.url,
 		}
 	}
 
@@ -257,6 +267,7 @@ impl ToolResolution {
 		match self {
 			Self::Github(resolution) => resolution.size,
 			Self::Node(resolution) => resolution.size,
+			Self::Python(resolution) => resolution.size,
 		}
 	}
 
@@ -264,6 +275,7 @@ impl ToolResolution {
 		match self {
 			Self::Github(resolution) => &resolution.format,
 			Self::Node(resolution) => &resolution.format,
+			Self::Python(resolution) => &resolution.format,
 		}
 	}
 
@@ -271,6 +283,7 @@ impl ToolResolution {
 		match self {
 			Self::Github(resolution) => &resolution.sha256,
 			Self::Node(resolution) => &resolution.sha256,
+			Self::Python(resolution) => &resolution.sha256,
 		}
 	}
 }
@@ -285,6 +298,15 @@ pub(crate) struct GithubResolution {
 
 pub(crate) struct NodeResolution {
 	pub(crate) version: String,
+	pub(crate) url: String,
+	pub(crate) size: u64,
+	pub(crate) format: ArchiveFormat,
+	pub(crate) sha256: String,
+}
+
+pub(crate) struct PythonResolution {
+	pub(crate) version: String,
+	pub(crate) build: String,
 	pub(crate) url: String,
 	pub(crate) size: u64,
 	pub(crate) format: ArchiveFormat,
@@ -388,7 +410,7 @@ mod install_parallel_tests {
 	use wiremock::matchers::{method, path};
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
-	use super::extract_tests::{tar_gz, tar_xz, zip_bytes};
+	use super::extract_tests::{tar_gz, tar_xz, tar_zst, zip_bytes};
 	use super::*;
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
 	use crate::tools::version::Version;
@@ -481,9 +503,11 @@ mod install_parallel_tests {
 		let server = MockServer::start().await;
 		let tar_gz_body = tar_gz(&[("tool", b"one")]);
 		let tar_xz_body = tar_xz(&[("tool", b"two")]);
-		let zip_body = zip_bytes(&[("tool", b"three")]);
+		let tar_zst_body = tar_zst(&[("tool", b"three")]);
+		let zip_body = zip_bytes(&[("tool", b"four")]);
 		let tar_gz_url = format!("{}/tool.tar.gz", server.uri());
 		let tar_xz_url = format!("{}/tool.tar.xz", server.uri());
+		let tar_zst_url = format!("{}/tool.tar.zst", server.uri());
 		let zip_url = format!("{}/tool.zip", server.uri());
 		Mock::given(method("GET"))
 			.and(path("/tool.tar.gz"))
@@ -496,6 +520,11 @@ mod install_parallel_tests {
 			.mount(&server)
 			.await;
 		Mock::given(method("GET"))
+			.and(path("/tool.tar.zst"))
+			.respond_with(ResponseTemplate::new(200).set_body_bytes(tar_zst_body.clone()))
+			.mount(&server)
+			.await;
+		Mock::given(method("GET"))
 			.and(path("/tool.zip"))
 			.respond_with(ResponseTemplate::new(200).set_body_bytes(zip_body.clone()))
 			.mount(&server)
@@ -504,6 +533,7 @@ mod install_parallel_tests {
 		let entries = vec![
 			(_request("owner/tar-gz", "1.0.0"), _resolution("v1.0.0", tar_gz_url, tar_gz_body.len() as u64, ArchiveFormat::TarGz, "")),
 			(_request("owner/tar-xz", "1.0.0"), _resolution("v1.0.0", tar_xz_url, tar_xz_body.len() as u64, ArchiveFormat::TarXz, "")),
+			(_request("owner/tar-zst", "1.0.0"), _resolution("v1.0.0", tar_zst_url, tar_zst_body.len() as u64, ArchiveFormat::TarZst, "")),
 			(_request("owner/zip", "1.0.0"), _resolution("v1.0.0", zip_url, zip_body.len() as u64, ArchiveFormat::Zip, "")),
 		];
 		let groups = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
@@ -515,10 +545,11 @@ mod install_parallel_tests {
 		let progress: ProgressFn = Arc::new(|_| {});
 		let (installed, failures) = install_parallel(groups, http(), &downloads, &tools, progress).await.unwrap();
 		assert!(failures.is_empty());
-		assert_eq!(installed.len(), 3);
+		assert_eq!(installed.len(), 4);
 		assert_eq!(std::fs::read(tools.join("github_owner_tar_gz/1.0.0/tool")).unwrap(), b"one");
 		assert_eq!(std::fs::read(tools.join("github_owner_tar_xz/1.0.0/tool")).unwrap(), b"two");
-		assert_eq!(std::fs::read(tools.join("github_owner_zip/1.0.0/tool")).unwrap(), b"three");
+		assert_eq!(std::fs::read(tools.join("github_owner_tar_zst/1.0.0/tool")).unwrap(), b"three");
+		assert_eq!(std::fs::read(tools.join("github_owner_zip/1.0.0/tool")).unwrap(), b"four");
 	}
 
 	#[tokio::test]
@@ -726,6 +757,7 @@ mod extract_tests {
 	use tar::{Builder, Header};
 	use zip::ZipWriter;
 	use zip::write::SimpleFileOptions;
+	use zstd::stream::write::Encoder as ZstdEncoder;
 
 	use super::*;
 
@@ -746,6 +778,10 @@ mod extract_tests {
 
 	pub(super) fn tar_xz(files: &[(&str, &[u8])]) -> Vec<u8> {
 		tar(XzEncoder::new(Vec::new(), 6), files).finish().unwrap()
+	}
+
+	pub(super) fn tar_zst(files: &[(&str, &[u8])]) -> Vec<u8> {
+		tar(ZstdEncoder::new(Vec::new(), 0).unwrap(), files).finish().unwrap()
 	}
 
 	pub(super) fn zip_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -777,6 +813,17 @@ mod extract_tests {
 		extract(&archive, &dest, &ArchiveFormat::TarXz, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("example-tool")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.tar.xz.tmp").exists());
+	}
+
+	#[test]
+	fn extracts_tar_zst() {
+		let dir = tempfile::tempdir().unwrap();
+		let archive = dir.path().join("tool.tar.zst");
+		std::fs::write(&archive, tar_zst(&[("tool-1.0.0/example-tool", b"binary")])).unwrap();
+		let dest = dir.path().join("tools/owner_repo/1.0.0");
+		extract(&archive, &dest, &ArchiveFormat::TarZst, &|_| {}).unwrap();
+		assert_eq!(std::fs::read(dest.join("example-tool")).unwrap(), b"binary");
+		assert!(!dir.path().join("tool.tar.zst.tmp").exists());
 	}
 
 	#[test]

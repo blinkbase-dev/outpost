@@ -6,7 +6,8 @@ use regex::regex;
 
 use super::lock::{Identity, LockedTool};
 use super::version::{Version, split_lane};
-use crate::backend::{github, node};
+use crate::backend::python::PythonVariant;
+use crate::backend::{github, node, python};
 use crate::config::loader::{ConfigFile, ToolOptions};
 
 pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolRequestError> {
@@ -32,6 +33,7 @@ pub(crate) struct ToolRequest {
 pub(crate) enum RequestedTool {
 	Github(GithubRequest),
 	Node(NodeRequest),
+	Python(PythonRequest),
 }
 
 impl RequestedTool {
@@ -44,6 +46,10 @@ impl RequestedTool {
 				version: req.version.clone(),
 			},
 			Self::Node(req) => Identity::Node { version: req.version.clone() },
+			Self::Python(req) => Identity::Python {
+				version: req.version.clone(),
+				variant: req.variant,
+			},
 		}
 	}
 
@@ -51,6 +57,7 @@ impl RequestedTool {
 		match self {
 			Self::Github(req) => format!("github:{}:{}@{}", req.api_url, req.full_name, req.lane),
 			Self::Node(_) => "core:node".to_owned(),
+			Self::Python(_) => "core:python".to_owned(),
 		}
 	}
 
@@ -58,6 +65,7 @@ impl RequestedTool {
 		match self {
 			Self::Github(req) => github::install_path(&req.api_url, &req.full_name, version),
 			Self::Node(_) => node::install_path(version),
+			Self::Python(req) => python::install_path(version, req.variant),
 		}
 	}
 
@@ -65,6 +73,7 @@ impl RequestedTool {
 		match (self, other) {
 			(Self::Github(req), Self::Github(other)) => req.api_url == other.api_url && req.full_name == other.full_name,
 			(Self::Node(_), Self::Node(_)) => true,
+			(Self::Python(_), Self::Python(_)) => true,
 			_ => false,
 		}
 	}
@@ -73,6 +82,7 @@ impl RequestedTool {
 		match (self, locked) {
 			(Self::Github(req), LockedTool::Github(lock)) => req.api_url == lock.api_url && req.full_name == lock.full_name,
 			(Self::Node(_), LockedTool::Node(_)) => true,
+			(Self::Python(_), LockedTool::Python(_)) => true,
 			_ => false,
 		}
 	}
@@ -120,6 +130,19 @@ impl RequestedTool {
 					version: Version::parse(version),
 				}))
 			}
+			ToolOptions::Python(table) => {
+				let version = table.version.trim();
+				if version.is_empty() {
+					return Err(ToolRequestError::EmptyVersion {
+						path: path.to_path_buf(),
+						key: key.to_owned(),
+					});
+				}
+				Ok(Self::Python(PythonRequest {
+					version: Version::parse(version),
+					variant: table.variant,
+				}))
+			}
 		}
 	}
 }
@@ -137,6 +160,12 @@ pub(crate) struct GithubRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NodeRequest {
 	pub(crate) version: Version,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PythonRequest {
+	pub(crate) version: Version,
+	pub(crate) variant: PythonVariant,
 }
 
 #[derive(Clone)]

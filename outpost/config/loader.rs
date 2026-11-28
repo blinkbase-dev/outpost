@@ -5,6 +5,7 @@ use std::{fmt, fs, io};
 use serde::Deserialize;
 
 use super::locate::ConfigPaths;
+use crate::backend::python::PythonVariant;
 
 pub(crate) fn load(paths: &ConfigPaths, registered: &[PathBuf]) -> Result<Vec<ConfigFile>, LoadError> {
 	// a registered path can point at a config that is already discovered
@@ -63,17 +64,28 @@ fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
 		return Err(format!("missing backend in '{key}'"));
 	};
 	match backend {
-		"core" => {
-			if name != "node" {
-				return Err(format!("unsupported core tool '{name}' in '{key}'"));
+		"core" => match name {
+			"node" => {
+				let options: NodeOptionsTable = match value {
+					// shorthand form fills the same table
+					toml::Value::String(version) => NodeOptionsTable { version },
+					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
+				};
+				Ok(ToolOptions::Node(options))
 			}
-			let options: NodeOptionsTable = match value {
-				// shorthand form fills the same table
-				toml::Value::String(version) => NodeOptionsTable { version },
-				table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
-			};
-			Ok(ToolOptions::Node(options))
-		}
+			"python" => {
+				let options: PythonOptionsTable = match value {
+					// shorthand form fills the same table
+					toml::Value::String(version) => PythonOptionsTable {
+						version,
+						variant: PythonVariant::Default,
+					},
+					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
+				};
+				Ok(ToolOptions::Python(options))
+			}
+			_ => Err(format!("unsupported core tool '{name}' in '{key}'")),
+		},
 		"github" => {
 			let mut options: GithubOptionsTable = match value {
 				// shorthand form fills the same table
@@ -120,6 +132,7 @@ fn _is_plain_name(name: &str) -> bool {
 pub(crate) enum ToolOptions {
 	Github(GithubOptionsTable),
 	Node(NodeOptionsTable),
+	Python(PythonOptionsTable),
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -138,6 +151,14 @@ pub(crate) struct GithubOptionsTable {
 #[serde(deny_unknown_fields)]
 pub(crate) struct NodeOptionsTable {
 	pub(crate) version: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PythonOptionsTable {
+	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) variant: PythonVariant,
 }
 
 #[derive(Debug)]
@@ -169,6 +190,8 @@ mod tests {
 	use std::fs;
 	use std::path::Path;
 
+	use indoc::indoc;
+
 	use super::*;
 
 	fn _config(dir: &Path, name: &str, tools: &str) -> PathBuf {
@@ -181,6 +204,7 @@ mod tests {
 		match options {
 			ToolOptions::Github(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,
+			ToolOptions::Python(table) => &table.version,
 		}
 	}
 
@@ -211,7 +235,12 @@ mod tests {
 	#[test]
 	fn loads_string_form() {
 		let tmp = tempfile::tempdir().unwrap();
-		let path = _config(tmp.path(), "outpost.toml", r#""github:owner/repo" = "latest""#);
+		let tools = indoc! {r#"
+		"github:owner/repo" = "latest"
+		"core:node" = "26"
+		"core:python" = "3.13"
+		"#};
+		let path = _config(tmp.path(), "outpost.toml", tools);
 		let files = load(
 			&ConfigPaths {
 				system: vec![path.clone()],
@@ -232,16 +261,28 @@ mod tests {
 				rename_shims: None,
 			})
 		);
+		assert_eq!(files[0].config.tools["core:node"], ToolOptions::Node(NodeOptionsTable { version: "26".to_owned() }));
+		assert_eq!(
+			files[0].config.tools["core:python"],
+			ToolOptions::Python(PythonOptionsTable {
+				version: "3.13".to_owned(),
+				variant: PythonVariant::Default,
+			})
+		);
 	}
 
 	#[test]
 	fn loads_table_form() {
 		let tmp = tempfile::tempdir().unwrap();
-		let tools = r#""github:owner/repo" = { version = "0.26.0" }
-"github:owner/other" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/ " }
-"github:owner/empty" = { version = "0.26.0", exposed = [] }
-"github:owner/exposed" = { version = "0.26.0", exposed = ["tool", "bin/*"] }
-"github:owner/renamed" = { version = "0.26.0", rename_shims = { "tool_*" = "tool", "bin/helper" = "repo-helper" } }"#;
+		let tools = indoc! {r#"
+		"github:owner/repo" = { version = "0.26.0" }
+		"github:owner/other" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/ " }
+		"github:owner/empty" = { version = "0.26.0", exposed = [] }
+		"github:owner/exposed" = { version = "0.26.0", exposed = ["tool", "bin/*"] }
+		"github:owner/renamed" = { version = "0.26.0", rename_shims = { "tool_*" = "tool", "bin/helper" = "repo-helper" } }
+		"core:node" = { version = "26" }
+		"core:python" = { version = "3.14", variant = "freethreaded+debug" }
+		"#};
 		let path = _config(tmp.path(), "outpost.toml", tools);
 		let files = load(
 			&ConfigPaths {
@@ -298,6 +339,14 @@ mod tests {
 					("bin/helper".to_owned(), "repo-helper".to_owned()),
 					("tool_*".to_owned(), "tool".to_owned())
 				])),
+			})
+		);
+		assert_eq!(files[0].config.tools["core:node"], ToolOptions::Node(NodeOptionsTable { version: "26".to_owned() }));
+		assert_eq!(
+			files[0].config.tools["core:python"],
+			ToolOptions::Python(PythonOptionsTable {
+				version: "3.14".to_owned(),
+				variant: PythonVariant::FreethreadedDebug,
 			})
 		);
 	}
@@ -410,6 +459,8 @@ mod tests {
 			(r#""github:owner/repo" = { version = "1", exposed = ["tool", ""] }"#, "invalid 'exposed'"),
 			(r#""github:owner/repo" = { version = "1", rename_shims = { "" = "tool" } }"#, "invalid 'rename_shims'"),
 			(r#""github:owner/repo" = { version = "1", rename_shims = { "tool" = "bin/tool" } }"#, "invalid 'rename_shims'"),
+			(r#""core:python" = { version = "3.14", variant = "freethread" }"#, "unknown variant"),
+			(r#""core:ruby" = "1""#, "unsupported core tool 'ruby'"),
 		];
 		for (tools, needle) in cases {
 			let tmp = tempfile::tempdir().unwrap();
