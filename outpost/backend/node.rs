@@ -67,7 +67,7 @@ fn _pick_release(releases: Vec<Release>, version: &Version) -> Option<Release> {
 	let mut releases = releases.into_iter();
 	match version {
 		Version::Latest => _pick_highest(releases, |release| tag_version(&release.version)),
-		Version::Prefix(prefix) => _pick_highest(releases, |release| prefix.matches(&release.version)),
+		Version::Prefix(prefix) => _pick_highest(releases, |release| prefix.matches_semver(&release.version)),
 		Version::Exact(exact) => {
 			let exact = exact.strip_prefix('v').unwrap_or(exact);
 			releases.find(|release| release.version.strip_prefix('v').unwrap_or(&release.version) == exact)
@@ -379,9 +379,11 @@ mod tests {
 		assert_eq!(pick("latest").as_deref(), Some("v26.13.1"));
 		assert_eq!(pick("26").as_deref(), Some("v26.13.1"));
 		assert_eq!(pick("26.12").as_deref(), Some("v26.12.1"));
+		// a full version is a prefix unless marked exact
+		assert_eq!(pick("26.12.0").as_deref(), Some("v26.12.0"));
 		// an exact version matches with or without the v
 		assert_eq!(pick("v26.12.0").as_deref(), Some("v26.12.0"));
-		assert_eq!(pick("26.12.0").as_deref(), Some("v26.12.0"));
+		assert_eq!(pick("=26.12.0").as_deref(), Some("v26.12.0"));
 		// a prerelease installs only by exact version
 		assert_eq!(pick("v27.0.0-alpha.0.1.0").as_deref(), Some("v27.0.0-alpha.0.1.0"));
 		// a version missing from the index picks nothing

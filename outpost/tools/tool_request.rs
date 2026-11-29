@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use regex::regex;
 
 use super::lock::{Identity, LockedTool};
-use super::version::{Version, split_lane};
+use super::version::Version;
 use crate::backend::python::PythonVariant;
 use crate::backend::{github, node, python};
 use crate::config::loader::{ConfigFile, ToolOptions};
@@ -94,34 +94,24 @@ impl RequestedTool {
 						key: key.to_owned(),
 					});
 				}
-				let (lane, value) = split_lane(table.version.trim());
-				if value.is_empty() {
+				let (lane, Some(version)) = Version::parse_with_lane(&table.version) else {
 					return Err(ToolRequestError::EmptyVersion {
 						path: path.to_path_buf(),
 						key: key.to_owned(),
 					});
-				}
+				};
 				Ok(Self::Github(GithubRequest {
 					api_url: table.api_url.clone(),
 					full_name: full_name.to_ascii_lowercase(),
 					lane: lane.to_owned(),
-					version: Version::parse(value),
+					version,
 					exposed: table.exposed.clone(),
 					rename_shims: table.rename_shims.clone(),
 				}))
 			}
-			ToolOptions::Node(table) => {
-				let version = table.version.trim();
-				if version.is_empty() {
-					return Err(ToolRequestError::EmptyVersion {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					});
-				}
-				Ok(Self::Node(NodeRequest {
-					version: Version::parse(version),
-				}))
-			}
+			ToolOptions::Node(table) => Ok(Self::Node(NodeRequest {
+				version: _version_without_lane(path, key, &table.version)?,
+			})),
 			ToolOptions::Python(table) => {
 				// each variant is its own key so both builds can be requested together
 				let variant = match key.split_once('+') {
@@ -131,19 +121,27 @@ impl RequestedTool {
 					})?,
 					None => PythonVariant::Default,
 				};
-				let version = table.version.trim();
-				if version.is_empty() {
-					return Err(ToolRequestError::EmptyVersion {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					});
-				}
 				Ok(Self::Python(PythonRequest {
-					version: Version::parse(version),
+					version: _version_without_lane(path, key, &table.version)?,
 					variant,
 				}))
 			}
 		}
+	}
+}
+
+// a lane on a tool without lanes is a mistake, not part of an exact version
+fn _version_without_lane(path: &Path, key: &str, input: &str) -> Result<Version, ToolRequestError> {
+	match Version::parse_with_lane(input) {
+		(lane, _) if !lane.is_empty() => Err(ToolRequestError::UnexpectedLane {
+			path: path.to_path_buf(),
+			key: key.to_owned(),
+		}),
+		(_, Some(version)) => Ok(version),
+		(_, None) => Err(ToolRequestError::EmptyVersion {
+			path: path.to_path_buf(),
+			key: key.to_owned(),
+		}),
 	}
 }
 
@@ -198,6 +196,7 @@ impl ToolRequestSet {
 #[derive(Debug)]
 pub(crate) enum ToolRequestError {
 	InvalidFullName { path: PathBuf, key: String },
+	UnexpectedLane { path: PathBuf, key: String },
 	EmptyVersion { path: PathBuf, key: String },
 	InvalidVariant { path: PathBuf, key: String },
 }
@@ -206,6 +205,7 @@ impl fmt::Display for ToolRequestError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Self::InvalidFullName { path, key } => write!(f, "invalid full name in '{key}' from '{}'", path.display()),
+			Self::UnexpectedLane { path, key } => write!(f, "'{key}' does not take a lane from '{}'", path.display()),
 			Self::EmptyVersion { path, key } => write!(f, "missing version for '{key}' from '{}'", path.display()),
 			Self::InvalidVariant { path, key } => write!(f, "unknown python variant in '{key}' from '{}'", path.display()),
 		}
@@ -255,7 +255,7 @@ mod tests {
 	fn parses_exact() {
 		let body = indoc! {r#"
 		[tools]
-		"github:owner/repo" = "0.26.0"
+		"github:owner/repo" = "=0.26.0"
 		"#};
 		let config = _config("outpost.toml", body);
 		assert_eq!(requests(&[config]).unwrap(), vec![_request("owner/repo", "", Version::Exact("0.26.0".to_owned()))]);
@@ -265,7 +265,7 @@ mod tests {
 	fn parses_lanes() {
 		let body = indoc! {r#"
 		[tools]
-		"github:owner/repo" = "cli/1.2.3"
+		"github:owner/repo" = "=cli/1.2.3"
 		"#};
 		let config = _config("outpost.toml", body);
 		assert_eq!(requests(&[config]).unwrap(), vec![_request(
@@ -295,8 +295,8 @@ mod tests {
 	fn parses_table_form() {
 		let body = indoc! {r#"
 		[tools]
-		"github:owner/repo" = { version = "0.26.0" }
-		"github:owner/other" = { version = "0.26.0", api_url = "http://127.0.0.1:8080", exposed = ["tool", "bin/*"], rename_shims = { "tool_*" = "tool" } }
+		"github:owner/repo" = { version = "=0.26.0" }
+		"github:owner/other" = { version = "=0.26.0", api_url = "http://127.0.0.1:8080", exposed = ["tool", "bin/*"], rename_shims = { "tool_*" = "tool" } }
 		"#};
 		let config = _config("outpost.toml", body);
 		let mut other = _request("owner/other", "", Version::Exact("0.26.0".to_owned()));
@@ -358,6 +358,18 @@ mod tests {
 				matches!(requests(&[config]), Err(ToolRequestError::InvalidFullName { .. })),
 				"{key} should be rejected"
 			);
+		}
+	}
+
+	#[test]
+	fn rejects_lane_for_core_tools() {
+		for key in ["core:node", "core:python"] {
+			let body = formatdoc! {r#"
+			[tools]
+			"{key}" = "lts-20"
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::UnexpectedLane { .. })), "{key}");
 		}
 	}
 

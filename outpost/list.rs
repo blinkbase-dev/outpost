@@ -21,7 +21,7 @@ pub(crate) fn list() -> Result<(), Error> {
 	let mut rows = Vec::with_capacity(report.requested.len() + report.unrequested.len());
 	for entry in &report.requested {
 		let (tool, requested, origin) = match &entry.tool {
-			RequestedTool::Github(req) => (format!("github:{}", req.full_name), format!("{}{}", req.lane, req.version), req.api_url.clone()),
+			RequestedTool::Github(req) => (format!("github:{}", req.full_name), req.version.display_with_lane(&req.lane), req.api_url.clone()),
 			RequestedTool::Node(req) => ("core:node".to_owned(), req.version.to_string(), String::new()),
 			RequestedTool::Python(req) => (format!("core:{}", python::full_name(req.variant)), req.version.to_string(), String::new()),
 		};

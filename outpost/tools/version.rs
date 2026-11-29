@@ -14,12 +14,36 @@ pub(crate) enum Version {
 impl Version {
 	pub(crate) fn parse(input: &str) -> Self {
 		let input = input.trim();
-		if input == "latest" {
+		let marked = input.strip_prefix('=');
+		Self::_parse(marked.unwrap_or(input), marked.is_some())
+	}
+
+	// the exact marker leads the whole value, as in =cli/1.2.3
+	pub(crate) fn parse_with_lane(input: &str) -> (&str, Option<Self>) {
+		let input = input.trim();
+		let marked = input.strip_prefix('=');
+		let (lane, value) = split_lane(marked.unwrap_or(input));
+		(lane, (!value.is_empty()).then(|| Self::_parse(value, marked.is_some())))
+	}
+
+	pub(crate) fn display_with_lane(&self, lane: &str) -> String {
+		let version = self.to_string();
+		match version.strip_prefix('=') {
+			Some(value) => format!("={lane}{value}"),
+			None => format!("{lane}{version}"),
+		}
+	}
+
+	// bare numbers are prefixes so only the marker pins a numeric version
+	fn _parse(value: &str, exact: bool) -> Self {
+		if exact {
+			Self::Exact(value.to_owned())
+		} else if value == "latest" {
 			Self::Latest
-		} else if let Some(prefix) = Prefix::parse(input) {
+		} else if let Some(prefix) = Prefix::parse(value) {
 			Self::Prefix(prefix)
 		} else {
-			Self::Exact(input.to_owned())
+			Self::Exact(value.to_owned())
 		}
 	}
 }
@@ -29,6 +53,8 @@ impl fmt::Display for Version {
 		match self {
 			Self::Latest => f.write_str("latest"),
 			Self::Prefix(prefix) => write!(f, "{prefix}"),
+			// print = when the value alone would read back as latest or a prefix
+			Self::Exact(value) if value == "latest" || Prefix::parse(value).is_some() => write!(f, "={value}"),
 			Self::Exact(value) => f.write_str(value),
 		}
 	}
@@ -59,14 +85,24 @@ pub(crate) struct Prefix {
 
 impl Prefix {
 	fn parse(input: &str) -> Option<Self> {
-		let parts = input.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>, _>>().ok()?;
-		(1..=2).contains(&parts.len()).then_some(Self { parts })
+		input
+			.split('.')
+			.map(|part| {
+				// u64 parsing accepts +2, so a part must be all digits to count as a number
+				if part.bytes().all(|byte| byte.is_ascii_digit()) {
+					part.parse().ok()
+				} else {
+					None
+				}
+			})
+			.collect::<Option<Vec<_>>>()
+			.map(|parts| Self { parts })
 	}
 
-	pub(crate) fn matches(&self, tag: &str) -> Option<Semver> {
+	// a prefix longer than three parts matches nothing
+	pub(crate) fn matches_semver(&self, tag: &str) -> Option<Semver> {
 		let version = tag_version(tag)?;
-		let components = [version.major, version.minor, version.patch];
-		(self.parts[..] == components[..self.parts.len()]).then_some(version)
+		[version.major, version.minor, version.patch].starts_with(&self.parts).then_some(version)
 	}
 }
 
@@ -118,6 +154,8 @@ mod tests {
 	fn parses_prefixes() {
 		assert_eq!(Version::parse("2"), Version::Prefix(Prefix { parts: vec![2] }));
 		assert_eq!(Version::parse("2.20"), Version::Prefix(Prefix { parts: vec![2, 20] }));
+		assert_eq!(Version::parse("2.20.1"), Version::Prefix(Prefix { parts: vec![2, 20, 1] }));
+		assert_eq!(Version::parse("2.20.1.0"), Version::Prefix(Prefix { parts: vec![2, 20, 1, 0] }));
 	}
 
 	#[test]
@@ -127,46 +165,82 @@ mod tests {
 
 	#[test]
 	fn parses_exact_strings() {
-		for value in ["2.20.1", "v2", "v2.20", "v2.20.1", "release-2.20.1", "2.20.1-rc.1", "2.x", "2.20.1.0"] {
+		for value in ["v2", "v2.20", "v2.20.1", "release-2.20.1", "2.20.1-rc.1", "2.x", "+2"] {
 			assert_eq!(Version::parse(value), Version::Exact(value.to_owned()), "{value}");
 		}
 	}
 
 	#[test]
-	fn matches_leading_components() {
-		assert!(Prefix { parts: vec![2] }.matches("v2.20.1").is_some());
-		assert!(Prefix { parts: vec![2] }.matches("2.0.0").is_some());
-		assert!(Prefix { parts: vec![2] }.matches("3.0.0").is_none());
+	fn parses_and_displays_exact_versions() {
+		// the marker is printed only when the value alone would read back as latest or a prefix
+		for (input, value, displayed) in [
+			("=2.20.1", "2.20.1", "=2.20.1"),
+			("=latest", "latest", "=latest"),
+			("=v2", "v2", "v2"),
+			("nightly", "nightly", "nightly"),
+		] {
+			let version = Version::parse(input);
+			assert_eq!(version, Version::Exact(value.to_owned()), "{input}");
+			assert_eq!(version.to_string(), displayed, "{input}");
+			// the lock stores the printed form, so it must parse back to the same version
+			assert_eq!(Version::parse(displayed), version, "{input}");
+		}
+	}
 
-		assert!(Prefix { parts: vec![2, 20] }.matches("v2.20.1").is_some());
-		assert!(Prefix { parts: vec![2, 20] }.matches("v2.200.1").is_none());
-		assert!(Prefix { parts: vec![2, 20] }.matches("v2.21.0").is_none());
+	#[test]
+	fn parses_and_displays_exact_lanes() {
+		// the marker leads the lane, as in =cli/1.2.3
+		for (input, lane, value, displayed) in [
+			("=cli/1.2.3", "cli/", "1.2.3", "=cli/1.2.3"),
+			("=1.2.3", "", "1.2.3", "=1.2.3"),
+			("=cli/latest", "cli/", "latest", "=cli/latest"),
+			("cli/v1.2.3", "cli/", "v1.2.3", "cli/v1.2.3"),
+		] {
+			let version = Version::Exact(value.to_owned());
+			assert_eq!(Version::parse_with_lane(input), (lane, Some(version.clone())), "{input}");
+			assert_eq!(version.display_with_lane(lane), displayed, "{input}");
+			// the lock stores the lane and version apart, but labels and specs use the joined form
+			assert_eq!(Version::parse_with_lane(displayed), (lane, Some(version)), "{input}");
+		}
+		// a marker or lane without a version has nothing to parse
+		assert_eq!(Version::parse_with_lane("=cli/"), ("cli/", None));
+	}
+
+	#[test]
+	fn matches_leading_components() {
+		assert!(Prefix { parts: vec![2] }.matches_semver("v2.20.1").is_some());
+		assert!(Prefix { parts: vec![2] }.matches_semver("2.0.0").is_some());
+		assert!(Prefix { parts: vec![2] }.matches_semver("3.0.0").is_none());
+
+		assert!(Prefix { parts: vec![2, 20] }.matches_semver("v2.20.1").is_some());
+		assert!(Prefix { parts: vec![2, 20] }.matches_semver("v2.200.1").is_none());
+		assert!(Prefix { parts: vec![2, 20] }.matches_semver("v2.21.0").is_none());
 	}
 
 	#[test]
 	fn matches_prerelease_and_build_metadata() {
-		let version = Prefix { parts: vec![2, 20] }.matches("v2.20.1-rc.1").unwrap();
+		let version = Prefix { parts: vec![2, 20] }.matches_semver("v2.20.1-rc.1").unwrap();
 		assert_eq!(version.pre.as_str(), "rc.1");
-		let version = Prefix { parts: vec![2, 20] }.matches("v2.20.1+build.5").unwrap();
+		let version = Prefix { parts: vec![2, 20] }.matches_semver("v2.20.1+build.5").unwrap();
 		assert_eq!(version.build.as_str(), "build.5");
 	}
 
 	#[test]
 	fn matches_non_semver_numeric_tags() {
-		assert_eq!(Prefix { parts: vec![2, 20] }.matches("v2.20").unwrap(), Semver::new(2, 20, 0));
-		assert_eq!(Prefix { parts: vec![2] }.matches("v02").unwrap(), Semver::new(2, 0, 0));
-		assert_eq!(Prefix { parts: vec![2] }.matches("02").unwrap(), Semver::new(2, 0, 0));
+		assert_eq!(Prefix { parts: vec![2, 20] }.matches_semver("v2.20").unwrap(), Semver::new(2, 20, 0));
+		assert_eq!(Prefix { parts: vec![2] }.matches_semver("v02").unwrap(), Semver::new(2, 0, 0));
+		assert_eq!(Prefix { parts: vec![2] }.matches_semver("02").unwrap(), Semver::new(2, 0, 0));
 	}
 
 	#[test]
 	fn rejects_extra_components() {
-		assert_eq!(Version::parse("2.20.1.0"), Version::Exact("2.20.1.0".to_owned()));
+		assert!(Prefix { parts: vec![2, 20, 1, 0] }.matches_semver("v2.20.1").is_none());
 	}
 
 	#[test]
 	fn rejects_unparsable_tags() {
 		for tag in ["nightly", "2.20.1.0", "v", ""] {
-			assert!(Prefix { parts: vec![2] }.matches(tag).is_none(), "{tag}");
+			assert!(Prefix { parts: vec![2] }.matches_semver(tag).is_none(), "{tag}");
 		}
 	}
 

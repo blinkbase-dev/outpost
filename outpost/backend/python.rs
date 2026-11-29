@@ -75,7 +75,7 @@ impl PythonBackend {
 fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a DownloadMetadata>, version: &Version) -> Option<&'a DownloadMetadata> {
 	match version {
 		Version::Latest => _pick_highest(downloads, |_| true),
-		Version::Prefix(prefix) => _pick_highest(downloads, |download| prefix.matches(&download.version()).is_some()),
+		Version::Prefix(prefix) => _pick_highest(downloads, |download| prefix.matches_semver(&download.version()).is_some()),
 		Version::Exact(exact) => downloads.find(|download| download.version() == *exact),
 	}
 }
@@ -498,7 +498,9 @@ mod tests {
 		assert_eq!(pick("3.1"), None);
 		// a minor with only prereleases picks nothing by prefix
 		assert_eq!(pick("3.16"), None);
+		// a full version is a prefix unless marked exact
 		assert_eq!(pick("3.13.5").as_deref(), Some("3.13.5"));
+		assert_eq!(pick("=3.13.5").as_deref(), Some("3.13.5"));
 		// a prerelease installs only by exact version
 		assert_eq!(pick("3.16.0a2").as_deref(), Some("3.16.0a2"));
 		// a version missing from the metadata picks nothing

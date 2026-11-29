@@ -132,7 +132,7 @@ fn skips_installed_tools() {
 	let (asset, _) = runtime.block_on(_mock_release(&server, "1.0.0"));
 	let config = formatdoc! {r#"
 	[tools]
-	"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 	"#};
 	let fixture = Fixture::new(&config, None);
 	let first = fixture.run(None);
@@ -155,7 +155,7 @@ fn installs_github_release_asset() {
 	// install against the mock server
 	let config = formatdoc! {r#"
 	[tools]
-	"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 	"#};
 	let fixture = Fixture::new(&config, None);
 	let output = fixture.run(None);
@@ -177,7 +177,7 @@ fn installs_github_release_asset() {
 	api_url = "{api_url}"
 	full_name = "owner/repo"
 	lane = ""
-	requested = "1.0.0"
+	requested = "=1.0.0"
 	tag_name = "v1.0.0"
 	install_path = "{install_path}"
 	"#};
@@ -200,7 +200,7 @@ fn installs_github_release_asset() {
 	api_url = "{api_url}"
 	full_name = "owner/repo"
 	lane = ""
-	requested = "1.0.0"
+	requested = "=1.0.0"
 	install_path = "{install_path}"
 	binary = {helper_toml}
 
@@ -209,7 +209,7 @@ fn installs_github_release_asset() {
 	api_url = "{api_url}"
 	full_name = "owner/repo"
 	lane = ""
-	requested = "1.0.0"
+	requested = "=1.0.0"
 	install_path = "{install_path}"
 	binary = "{binary}"
 	"#};
@@ -231,11 +231,11 @@ fn installs_two_versions_of_same_tool() {
 	runtime.block_on(_mock_release(&server, "2.0.0"));
 	let one = formatdoc! {r#"
 	[tools]
-	"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 	"#};
 	let two = formatdoc! {r#"
 	[tools]
-	"github:owner/repo" = {{ version = "2.0.0", api_url = "{api_url}" }}
+	"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
 	"#};
 	let fixture = Fixture::new(&one, None);
 	std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
@@ -261,7 +261,7 @@ fn installs_two_versions_of_same_tool() {
 	api_url = "{api_url}"
 	full_name = "owner/repo"
 	lane = ""
-	requested = "1.0.0"
+	requested = "=1.0.0"
 	tag_name = "v1.0.0"
 	install_path = "{one_path}"
 
@@ -270,7 +270,7 @@ fn installs_two_versions_of_same_tool() {
 	api_url = "{api_url}"
 	full_name = "owner/repo"
 	lane = ""
-	requested = "2.0.0"
+	requested = "=2.0.0"
 	tag_name = "v2.0.0"
 	install_path = "{two_path}"
 	"#};
@@ -298,14 +298,14 @@ fn reports_failed_install_per_origin() {
 	let api_url = server.uri();
 	let config = formatdoc! {r#"
 	[tools]
-	"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 	"#};
 	let fixture = Fixture::new(&config, None);
 	std::fs::write(fixture.config_dir.join("outpost.dev.toml"), config).unwrap();
 	let output = fixture.run(None);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
-	assert!(stderr.contains("github:owner/repo 1.0.0: no release found"), "{stderr}");
+	assert!(stderr.contains("github:owner/repo =1.0.0: no release found"), "{stderr}");
 	// a failed resolve names every config that requested the tool
 	let system = std::fs::canonicalize(fixture.config_dir.join("outpost.toml")).unwrap().display().to_string();
 	let dev = std::fs::canonicalize(fixture.config_dir.join("outpost.dev.toml"))
@@ -572,7 +572,7 @@ mod resolution_cache {
 	fn reinstalls_from_cached_resolution() {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		for (requested, resolution_path) in [
-			("1.0.0", "/repos/owner/repo/releases/tags/1.0.0"),
+			("=1.0.0", "/repos/owner/repo/releases/tags/1.0.0"),
 			("latest", "/repos/owner/repo/releases/latest"),
 			("1", "/repos/owner/repo/releases"),
 		] {
@@ -613,7 +613,7 @@ mod resolution_cache {
 	fn refreshes_stale_resolutions() {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		for (requested, resolution_path) in [
-			("1.0.0", "/repos/owner/repo/releases/tags/1.0.0"),
+			("=1.0.0", "/repos/owner/repo/releases/tags/1.0.0"),
 			("latest", "/repos/owner/repo/releases/latest"),
 			("1", "/repos/owner/repo/releases"),
 		] {
@@ -666,11 +666,11 @@ mod resolution_cache {
 		runtime.block_on(_mock_release(&server, "2.0.0"));
 		let one = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
 		let two = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "2.0.0", api_url = "{api_url}" }}
+		"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
 		"#};
 		let fixture = Fixture::new(&one, None);
 		// the first install caches 1.0.0
@@ -717,7 +717,7 @@ mod resolution_cache {
 		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
 		let fixture = Fixture::new(&config, None);
 		// the first install writes the cache for the current target
@@ -764,7 +764,7 @@ mod resolution_cache {
 		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}" }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
 		let fixture = Fixture::new(&config, None);
 		// the first install writes the cache
@@ -811,7 +811,7 @@ mod exposed {
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}", exposed = ["*"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["*"] }}
 		"#};
 		let fixture = Fixture::new(&config, None);
 		let output = fixture.run(None);
@@ -831,7 +831,7 @@ mod exposed {
 		api_url = "{api_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{install_path}"
 		binary = "{binary}"
 		"#};
@@ -850,7 +850,7 @@ mod exposed {
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}", exposed = ["**/{helper}"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["**/{helper}"] }}
 		"#};
 		let fixture = Fixture::new(&config, None);
 		let output = fixture.run(None);
@@ -875,7 +875,7 @@ mod exposed {
 		api_url = "{api_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{install_path}"
 		binary = {nested_binary}
 		"#};
@@ -895,7 +895,7 @@ mod exposed {
 		// both requests resolve to the same artifact
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{api_url}", exposed = ["{binary}"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["{binary}"] }}
 		"#};
 		let env = formatdoc! {r#"
 		[tools]
@@ -927,7 +927,7 @@ mod exposed {
 		api_url = "{api_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{install_path}"
 		binary = {nested_binary}
 
@@ -945,7 +945,7 @@ mod exposed {
 		api_url = "{api_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{install_path}"
 		binary = "{binary}"
 
@@ -978,11 +978,11 @@ mod rename_shims {
 		runtime.block_on(_mock_release(&two_server, "1.0.0"));
 		let one = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{one_url}" }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{one_url}" }}
 		"#};
 		let two = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{two_url}", rename_shims = {{ "tool*" = "tool-two", "**/helper*" = "helper-two" }} }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{two_url}", rename_shims = {{ "tool*" = "tool-two", "**/helper*" = "helper-two" }} }}
 		"#};
 		let fixture = Fixture::new(&one, None);
 		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
@@ -1006,7 +1006,7 @@ mod rename_shims {
 			api_url = "{api_url}"
 			full_name = "owner/repo"
 			lane = ""
-			requested = "1.0.0"
+			requested = "=1.0.0"
 			tag_name = "v1.0.0"
 			install_path = "{install_path}"
 			"#};
@@ -1043,7 +1043,7 @@ mod rename_shims {
 		api_url = "{one_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{one_path}"
 		binary = {nested_binary}
 
@@ -1052,7 +1052,7 @@ mod rename_shims {
 		api_url = "{two_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{two_path}"
 		binary = {nested_binary}
 
@@ -1061,7 +1061,7 @@ mod rename_shims {
 		api_url = "{one_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{one_path}"
 		binary = "{binary}"
 
@@ -1070,7 +1070,7 @@ mod rename_shims {
 		api_url = "{two_url}"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "1.0.0"
+		requested = "=1.0.0"
 		install_path = "{two_path}"
 		binary = "{binary}"
 		"#};
@@ -1110,11 +1110,11 @@ mod rename_shims {
 		runtime.block_on(_mock_release(&two_server, "1.0.0"));
 		let one = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{one_url}" }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{one_url}" }}
 		"#};
 		let two = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "1.0.0", api_url = "{two_url}" }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{two_url}" }}
 		"#};
 		let fixture = Fixture::new(&one, None);
 		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
