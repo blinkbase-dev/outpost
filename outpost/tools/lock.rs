@@ -174,7 +174,7 @@ impl fmt::Display for Identity {
 				lane,
 				version,
 			} => {
-				write!(f, "github:{full_name}@{lane}{version}")?;
+				write!(f, "github:{full_name}@{}", version.display_with_lane(lane))?;
 				if !api_url.is_empty() {
 					write!(f, " ({api_url})")?;
 				}

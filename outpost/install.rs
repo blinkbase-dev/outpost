@@ -97,7 +97,7 @@ pub(crate) fn install() -> Result<(), Error> {
 		for request in requests {
 			match &request.tool {
 				RequestedTool::Github(req) => {
-					eprintln!("github:{} {}{}: {error}", req.full_name, req.lane, req.version);
+					eprintln!("github:{} {}: {error}", req.full_name, req.version.display_with_lane(&req.lane));
 				}
 				RequestedTool::Node(req) => {
 					eprintln!("core:node {}: {error}", req.version);
@@ -213,7 +213,7 @@ fn _progress_list(requests: &[ToolRequestSet]) -> (Arc<progress_list::ProgressLi
 	let labels = requests
 		.iter()
 		.map(|request| match &request.tool {
-			RequestedTool::Github(request) => format!("github:{} {}{}", request.full_name, request.lane, request.version),
+			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, request.version.display_with_lane(&request.lane)),
 			RequestedTool::Node(request) => format!("core:node {}", request.version),
 			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), request.version),
 		})

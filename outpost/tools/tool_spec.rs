@@ -3,7 +3,7 @@ use std::fmt;
 use regex::regex;
 
 use super::tool_request::RequestedTool;
-use super::version::{Version, split_lane};
+use super::version::Version;
 use crate::backend::python::PythonVariant;
 
 #[derive(Debug, PartialEq)]
@@ -27,11 +27,11 @@ impl ToolSpec {
 				}
 				let (lane, version) = match version {
 					Some(version) => {
-						let (lane, value) = split_lane(version.trim());
-						if lane.is_empty() && value.is_empty() {
+						let (lane, version) = Version::parse_with_lane(version);
+						if lane.is_empty() && version.is_none() {
 							return Err(ToolSpecError::EmptyVersion(spec.to_owned()));
 						}
-						(lane.to_owned(), (!value.is_empty()).then(|| Version::parse(value)))
+						(lane.to_owned(), version)
 					}
 					None => (String::new(), None),
 				};
@@ -43,13 +43,16 @@ impl ToolSpec {
 			}
 			"core" => {
 				let (name, version) = match rest.split_once('@') {
-					Some((name, version)) => (name, Some(version.trim())),
+					Some((name, version)) => (name, Some(version)),
 					None => (rest, None),
 				};
-				if version.is_some_and(str::is_empty) {
-					return Err(ToolSpecError::EmptyVersion(spec.to_owned()));
-				}
-				let version = version.map(Version::parse);
+				let version = match version.map(Version::parse_with_lane) {
+					// a lane on a tool without lanes is a mistake, not part of an exact version
+					Some((lane, _)) if !lane.is_empty() => return Err(ToolSpecError::UnexpectedLane(spec.to_owned())),
+					Some((_, None)) => return Err(ToolSpecError::EmptyVersion(spec.to_owned())),
+					Some((_, version)) => version,
+					None => None,
+				};
 				match name {
 					"node" => Ok(Self::Node(NodeSpec { version })),
 					name if name == "python" || name.starts_with("python+") => {
@@ -104,6 +107,7 @@ pub(crate) enum ToolSpecError {
 	MissingBackend(String),
 	UnsupportedBackend(String),
 	InvalidFullName(String),
+	UnexpectedLane(String),
 	EmptyVersion(String),
 	InvalidVariant(String),
 }
@@ -114,6 +118,7 @@ impl fmt::Display for ToolSpecError {
 			Self::MissingBackend(spec) => write!(f, "invalid tool spec '{spec}': expected '<backend>:<tool>[@<version>]'"),
 			Self::UnsupportedBackend(backend) => write!(f, "unsupported backend '{backend}'"),
 			Self::InvalidFullName(name) => write!(f, "invalid tool name '{name}'"),
+			Self::UnexpectedLane(spec) => write!(f, "invalid tool spec '{spec}': this tool does not take a lane"),
 			Self::EmptyVersion(spec) => write!(f, "invalid tool spec '{spec}': empty version"),
 			Self::InvalidVariant(spec) => write!(f, "invalid tool spec '{spec}': unknown python variant"),
 		}
@@ -149,13 +154,15 @@ mod tests {
 	#[test]
 	fn parses_specs() {
 		let latest = Some(Version::Latest);
+		let prefix = Some(Version::parse("1.2.3"));
 		let exact = Some(Version::Exact("1.2.3".to_owned()));
 		assert_eq!(ToolSpec::parse("github:owner/repo").unwrap(), _spec("", None));
 		assert_eq!(ToolSpec::parse("github:owner/repo@cli/").unwrap(), _spec("cli/", None));
 		assert_eq!(ToolSpec::parse("github:owner/repo@latest").unwrap(), _spec("", latest.clone()));
 		assert_eq!(ToolSpec::parse("github:owner/repo@cli/latest").unwrap(), _spec("cli/", latest));
-		assert_eq!(ToolSpec::parse("github:owner/repo@cli/1.2.3").unwrap(), _spec("cli/", exact.clone()));
-		assert_eq!(ToolSpec::parse("github:owner/repo@cli@1.2.3").unwrap(), _spec("cli@", exact));
+		assert_eq!(ToolSpec::parse("github:owner/repo@cli/1.2.3").unwrap(), _spec("cli/", prefix));
+		assert_eq!(ToolSpec::parse("github:owner/repo@=cli/1.2.3").unwrap(), _spec("cli/", exact.clone()));
+		assert_eq!(ToolSpec::parse("github:owner/repo@=cli@1.2.3").unwrap(), _spec("cli@", exact));
 	}
 
 	#[test]
@@ -173,7 +180,7 @@ mod tests {
 		assert!(any.matches(&latest_req));
 		assert!(any.matches(&exact_req));
 		// lane and exact version matches only the lane request
-		let lane = ToolSpec::parse("github:owner/repo@cli/1.0.0").unwrap();
+		let lane = ToolSpec::parse("github:owner/repo@=cli/1.0.0").unwrap();
 		assert!(lane.matches(&lane_req));
 		assert!(!lane.matches(&exact_req));
 		// lane without a version matches any version in that lane
@@ -193,6 +200,8 @@ mod tests {
 			"github:@1",
 			"github:.@1",
 			"github:owner repo@1",
+			"core:node@lts-20",
+			"core:node@=",
 		];
 		let errors = vec![
 			ToolSpecError::MissingBackend("owner/repo@1".to_owned()),
@@ -201,6 +210,8 @@ mod tests {
 			ToolSpecError::InvalidFullName(String::new()),
 			ToolSpecError::InvalidFullName(".".to_owned()),
 			ToolSpecError::InvalidFullName("owner repo".to_owned()),
+			ToolSpecError::UnexpectedLane("core:node@lts-20".to_owned()),
+			ToolSpecError::EmptyVersion("core:node@=".to_owned()),
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");

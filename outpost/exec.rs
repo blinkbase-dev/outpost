@@ -146,7 +146,7 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 	let mut message = format!("'{name}' is provided by tools that the current config does not request:");
 	for entry in shims {
 		message.push_str(&match entry {
-			ShimEntry::Github(shim) => format!("\n  github:{} {}{}", shim.full_name, shim.lane, shim.requested),
+			ShimEntry::Github(shim) => format!("\n  github:{} {}", shim.full_name, shim.requested.display_with_lane(&shim.lane)),
 			ShimEntry::Node(shim) => format!("\n  core:node {}", shim.requested),
 			ShimEntry::Python(shim) => format!("\n  core:{} {}", python::full_name(shim.variant), shim.requested),
 		});

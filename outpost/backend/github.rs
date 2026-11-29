@@ -167,7 +167,7 @@ fn _pick_release_from_prefix(releases: Vec<Release>, lane: &str, prefix: &Prefix
 		if tag_lane != lane {
 			continue;
 		}
-		let Some(version) = prefix.matches(version) else {
+		let Some(version) = prefix.matches_semver(version) else {
 			continue;
 		};
 		if !version.pre.is_empty() {
@@ -519,6 +519,7 @@ mod tests {
 			("1", "v1.14.0"),
 			("1.14", "v1.14.0"),
 			("2.20", "v2.20.2"),
+			("2.20.2", "v2.20.2"),
 			("0.6", "v0.6.4"),
 			("0", "v0.12.0"),
 		] {
