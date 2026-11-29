@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::java::JavaDistribution;
 use crate::backend::python::PythonVariant;
 use crate::tools::lock::Identity;
 use crate::tools::version::Version;
@@ -75,6 +76,7 @@ impl Default for State {
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum ShimEntry {
 	Github(GithubShim),
+	Java(JavaShim),
 	Node(NodeShim),
 	Python(PythonShim),
 }
@@ -87,6 +89,10 @@ impl ShimEntry {
 				full_name: shim.full_name.clone(),
 				lane: shim.lane.clone(),
 				version: shim.requested.clone(),
+			},
+			Self::Java(shim) => Identity::Java {
+				version: shim.requested.clone(),
+				distribution: shim.distribution,
 			},
 			Self::Node(shim) => Identity::Node {
 				version: shim.requested.clone(),
@@ -101,6 +107,7 @@ impl ShimEntry {
 	pub(crate) fn install_path(&self) -> &Path {
 		match self {
 			Self::Github(shim) => &shim.install_path,
+			Self::Java(shim) => &shim.install_path,
 			Self::Node(shim) => &shim.install_path,
 			Self::Python(shim) => &shim.install_path,
 		}
@@ -109,6 +116,7 @@ impl ShimEntry {
 	pub(crate) fn binary(&self) -> &Path {
 		match self {
 			Self::Github(shim) => &shim.binary,
+			Self::Java(shim) => &shim.binary,
 			Self::Node(shim) => &shim.binary,
 			Self::Python(shim) => &shim.binary,
 		}
@@ -122,6 +130,14 @@ pub(crate) struct GithubShim {
 	pub(crate) full_name: String,
 	pub(crate) lane: String,
 	pub(crate) requested: Version,
+	pub(crate) install_path: PathBuf,
+	pub(crate) binary: PathBuf,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct JavaShim {
+	pub(crate) requested: Version,
+	pub(crate) distribution: JavaDistribution,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }

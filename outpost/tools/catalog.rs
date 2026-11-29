@@ -92,6 +92,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse(version),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),

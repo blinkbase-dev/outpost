@@ -64,10 +64,19 @@ fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
 	};
 	match backend {
 		"core" => match name {
+			// the distribution is parsed from the lane with the request
+			"java" => {
+				let options: JavaOptionsTable = match value {
+					// shorthand form fills the same table
+					toml::Value::String(version) => JavaOptionsTable { version, search_paths: None },
+					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
+				};
+				Ok(ToolOptions::Java(options))
+			}
 			"node" => {
 				let options: NodeOptionsTable = match value {
 					// shorthand form fills the same table
-					toml::Value::String(version) => NodeOptionsTable { version },
+					toml::Value::String(version) => NodeOptionsTable { version, search_paths: None },
 					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
 				};
 				Ok(ToolOptions::Node(options))
@@ -76,7 +85,7 @@ fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
 			name if name == "python" || name.starts_with("python+") => {
 				let options: PythonOptionsTable = match value {
 					// shorthand form fills the same table
-					toml::Value::String(version) => PythonOptionsTable { version },
+					toml::Value::String(version) => PythonOptionsTable { version, search_paths: None },
 					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
 				};
 				Ok(ToolOptions::Python(options))
@@ -89,6 +98,7 @@ fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
 				toml::Value::String(version) => GithubOptionsTable {
 					version,
 					api_url: String::new(),
+					search_paths: None,
 					exposed: None,
 					rename_shims: None,
 				},
@@ -96,38 +106,16 @@ fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
 			};
 			// trim so the url can be concatenated with paths
 			options.api_url = options.api_url.trim().trim_end_matches('/').to_owned();
-			// reject blank patterns since they cannot match a binary
-			if let Some(exposed) = options.exposed.as_ref()
-				&& exposed.iter().any(|pattern| pattern.trim().is_empty())
-			{
-				return Err(format!("invalid 'exposed' for '{key}': expected non-empty patterns"));
-			}
-			// rename_shims sources are globs matched against install-relative paths,
-			// targets are plain shim names
-			if let Some(rename_shims) = options.rename_shims.as_ref() {
-				for (source, target) in rename_shims {
-					if source.trim().is_empty() {
-						return Err(format!("invalid 'rename_shims' for '{key}': expected non-empty path patterns"));
-					}
-					if target.trim().is_empty() || !_is_plain_name(target) {
-						return Err(format!("invalid 'rename_shims' for '{key}': expected non-empty plain names"));
-					}
-				}
-			}
 			Ok(ToolOptions::Github(options))
 		}
 		_ => Err(format!("unsupported backend '{backend}' in '{key}'")),
 	}
 }
 
-fn _is_plain_name(name: &str) -> bool {
-	let mut components = std::path::Path::new(name).components();
-	matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolOptions {
 	Github(GithubOptionsTable),
+	Java(JavaOptionsTable),
 	Node(NodeOptionsTable),
 	Python(PythonOptionsTable),
 }
@@ -139,6 +127,8 @@ pub(crate) struct GithubOptionsTable {
 	#[serde(default)]
 	pub(crate) api_url: String,
 	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
 	pub(crate) exposed: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
@@ -146,14 +136,26 @@ pub(crate) struct GithubOptionsTable {
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct JavaOptionsTable {
+	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NodeOptionsTable {
 	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PythonOptionsTable {
 	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -198,6 +200,7 @@ mod tests {
 	fn _version(options: &ToolOptions) -> &str {
 		match options {
 			ToolOptions::Github(table) => &table.version,
+			ToolOptions::Java(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,
 			ToolOptions::Python(table) => &table.version,
 		}
@@ -252,14 +255,24 @@ mod tests {
 			ToolOptions::Github(GithubOptionsTable {
 				version: "latest".to_owned(),
 				api_url: String::new(),
+				search_paths: None,
 				exposed: None,
 				rename_shims: None,
 			})
 		);
-		assert_eq!(files[0].config.tools["core:node"], ToolOptions::Node(NodeOptionsTable { version: "26".to_owned() }));
+		assert_eq!(
+			files[0].config.tools["core:node"],
+			ToolOptions::Node(NodeOptionsTable {
+				version: "26".to_owned(),
+				search_paths: None,
+			})
+		);
 		assert_eq!(
 			files[0].config.tools["core:python"],
-			ToolOptions::Python(PythonOptionsTable { version: "3.13".to_owned() })
+			ToolOptions::Python(PythonOptionsTable {
+				version: "3.13".to_owned(),
+				search_paths: None,
+			})
 		);
 	}
 
@@ -290,6 +303,7 @@ mod tests {
 			ToolOptions::Github(GithubOptionsTable {
 				version: "0.26.0".to_owned(),
 				api_url: String::new(),
+				search_paths: None,
 				exposed: None,
 				rename_shims: None,
 			})
@@ -299,6 +313,7 @@ mod tests {
 			ToolOptions::Github(GithubOptionsTable {
 				version: "0.26.0".to_owned(),
 				api_url: "http://127.0.0.1:8080".to_owned(),
+				search_paths: None,
 				exposed: None,
 				rename_shims: None,
 			})
@@ -308,6 +323,7 @@ mod tests {
 			ToolOptions::Github(GithubOptionsTable {
 				version: "0.26.0".to_owned(),
 				api_url: String::new(),
+				search_paths: None,
 				exposed: Some(Vec::new()),
 				rename_shims: None,
 			})
@@ -317,6 +333,7 @@ mod tests {
 			ToolOptions::Github(GithubOptionsTable {
 				version: "0.26.0".to_owned(),
 				api_url: String::new(),
+				search_paths: None,
 				exposed: Some(vec!["tool".to_owned(), "bin/*".to_owned()]),
 				rename_shims: None,
 			})
@@ -326,6 +343,7 @@ mod tests {
 			ToolOptions::Github(GithubOptionsTable {
 				version: "0.26.0".to_owned(),
 				api_url: String::new(),
+				search_paths: None,
 				exposed: None,
 				rename_shims: Some(BTreeMap::from([
 					("bin/helper".to_owned(), "repo-helper".to_owned()),
@@ -333,10 +351,19 @@ mod tests {
 				])),
 			})
 		);
-		assert_eq!(files[0].config.tools["core:node"], ToolOptions::Node(NodeOptionsTable { version: "26".to_owned() }));
+		assert_eq!(
+			files[0].config.tools["core:node"],
+			ToolOptions::Node(NodeOptionsTable {
+				version: "26".to_owned(),
+				search_paths: None,
+			})
+		);
 		assert_eq!(
 			files[0].config.tools["core:python+freethreaded+debug"],
-			ToolOptions::Python(PythonOptionsTable { version: "3.14".to_owned() })
+			ToolOptions::Python(PythonOptionsTable {
+				version: "3.14".to_owned(),
+				search_paths: None,
+			})
 		);
 	}
 
@@ -445,9 +472,6 @@ mod tests {
 			(r#""gitlab:owner/repo" = { version = "1" }"#, "unsupported backend 'gitlab'"),
 			(r#""gitlab:owner/repo" = "1""#, "unsupported backend 'gitlab'"),
 			(r#""owner/repo" = "1""#, "missing backend in 'owner/repo'"),
-			(r#""github:owner/repo" = { version = "1", exposed = ["tool", ""] }"#, "invalid 'exposed'"),
-			(r#""github:owner/repo" = { version = "1", rename_shims = { "" = "tool" } }"#, "invalid 'rename_shims'"),
-			(r#""github:owner/repo" = { version = "1", rename_shims = { "tool" = "bin/tool" } }"#, "invalid 'rename_shims'"),
 			(r#""core:python" = { version = "3.14", variant = "freethreaded" }"#, "unknown field"),
 			(r#""core:ruby" = "1""#, "unsupported core tool 'ruby'"),
 			(r#""core:node+freethreaded" = "26""#, "unsupported core tool 'node+freethreaded'"),

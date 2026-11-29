@@ -242,6 +242,7 @@ impl<R: Seek> Seek for ProgressReader<'_, R> {
 
 pub(crate) enum ToolResolution {
 	Github(GithubResolution),
+	Java(JavaResolution),
 	Node(NodeResolution),
 	Python(PythonResolution),
 }
@@ -250,6 +251,7 @@ impl ToolResolution {
 	pub(crate) fn version(&self) -> &str {
 		match self {
 			Self::Github(resolution) => &resolution.tag_name,
+			Self::Java(resolution) => &resolution.version,
 			Self::Node(resolution) => &resolution.version,
 			Self::Python(resolution) => &resolution.version,
 		}
@@ -258,6 +260,7 @@ impl ToolResolution {
 	pub(crate) fn url(&self) -> &str {
 		match self {
 			Self::Github(resolution) => &resolution.url,
+			Self::Java(resolution) => &resolution.url,
 			Self::Node(resolution) => &resolution.url,
 			Self::Python(resolution) => &resolution.url,
 		}
@@ -266,6 +269,7 @@ impl ToolResolution {
 	pub(crate) fn size(&self) -> u64 {
 		match self {
 			Self::Github(resolution) => resolution.size,
+			Self::Java(resolution) => resolution.size,
 			Self::Node(resolution) => resolution.size,
 			Self::Python(resolution) => resolution.size,
 		}
@@ -274,6 +278,7 @@ impl ToolResolution {
 	pub(crate) fn format(&self) -> &ArchiveFormat {
 		match self {
 			Self::Github(resolution) => &resolution.format,
+			Self::Java(resolution) => &resolution.format,
 			Self::Node(resolution) => &resolution.format,
 			Self::Python(resolution) => &resolution.format,
 		}
@@ -282,6 +287,7 @@ impl ToolResolution {
 	pub(crate) fn checksum(&self) -> &str {
 		match self {
 			Self::Github(resolution) => &resolution.sha256,
+			Self::Java(resolution) => &resolution.sha256,
 			Self::Node(resolution) => &resolution.sha256,
 			Self::Python(resolution) => &resolution.sha256,
 		}
@@ -294,6 +300,14 @@ pub(crate) struct GithubResolution {
 	pub(crate) size: u64,
 	pub(crate) format: ArchiveFormat,
 	pub(crate) sha256: String, // empty when the server published no digest
+}
+
+pub(crate) struct JavaResolution {
+	pub(crate) version: String,
+	pub(crate) url: String,
+	pub(crate) size: u64,
+	pub(crate) format: ArchiveFormat,
+	pub(crate) sha256: String,
 }
 
 pub(crate) struct NodeResolution {
@@ -427,6 +441,7 @@ mod install_parallel_tests {
 				full_name: full_name.to_owned(),
 				lane: String::new(),
 				version: Version::parse(version),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -924,6 +939,7 @@ mod resolution_group_tests {
 				full_name: full_name.to_owned(),
 				lane: String::new(),
 				version: Version::parse(version),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),

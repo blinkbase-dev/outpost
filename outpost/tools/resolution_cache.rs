@@ -49,7 +49,7 @@ impl ResolutionCache {
 					cache.github.insert(path, file);
 				}
 				// core resolutions skip the cache
-				RequestedTool::Node(_) | RequestedTool::Python(_) => {}
+				RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => {}
 			}
 		}
 		cache
@@ -83,7 +83,7 @@ impl ResolutionCache {
 						})
 					})
 			}
-			RequestedTool::Node(_) | RequestedTool::Python(_) => None,
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => None,
 		}
 	}
 
