@@ -5,7 +5,6 @@ use std::{fmt, fs, io};
 use serde::Deserialize;
 
 use super::locate::ConfigPaths;
-use crate::backend::python::PythonVariant;
 
 pub(crate) fn load(paths: &ConfigPaths, registered: &[PathBuf]) -> Result<Vec<ConfigFile>, LoadError> {
 	// a registered path can point at a config that is already discovered
@@ -73,13 +72,11 @@ fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
 				};
 				Ok(ToolOptions::Node(options))
 			}
-			"python" => {
+			// the variant is parsed from the key with the request
+			name if name == "python" || name.starts_with("python+") => {
 				let options: PythonOptionsTable = match value {
 					// shorthand form fills the same table
-					toml::Value::String(version) => PythonOptionsTable {
-						version,
-						variant: PythonVariant::Default,
-					},
+					toml::Value::String(version) => PythonOptionsTable { version },
 					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
 				};
 				Ok(ToolOptions::Python(options))
@@ -157,8 +154,6 @@ pub(crate) struct NodeOptionsTable {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PythonOptionsTable {
 	pub(crate) version: String,
-	#[serde(default)]
-	pub(crate) variant: PythonVariant,
 }
 
 #[derive(Debug)]
@@ -264,10 +259,7 @@ mod tests {
 		assert_eq!(files[0].config.tools["core:node"], ToolOptions::Node(NodeOptionsTable { version: "26".to_owned() }));
 		assert_eq!(
 			files[0].config.tools["core:python"],
-			ToolOptions::Python(PythonOptionsTable {
-				version: "3.13".to_owned(),
-				variant: PythonVariant::Default,
-			})
+			ToolOptions::Python(PythonOptionsTable { version: "3.13".to_owned() })
 		);
 	}
 
@@ -281,7 +273,7 @@ mod tests {
 		"github:owner/exposed" = { version = "0.26.0", exposed = ["tool", "bin/*"] }
 		"github:owner/renamed" = { version = "0.26.0", rename_shims = { "tool_*" = "tool", "bin/helper" = "repo-helper" } }
 		"core:node" = { version = "26" }
-		"core:python" = { version = "3.14", variant = "freethreaded+debug" }
+		"core:python+freethreaded+debug" = { version = "3.14" }
 		"#};
 		let path = _config(tmp.path(), "outpost.toml", tools);
 		let files = load(
@@ -343,11 +335,8 @@ mod tests {
 		);
 		assert_eq!(files[0].config.tools["core:node"], ToolOptions::Node(NodeOptionsTable { version: "26".to_owned() }));
 		assert_eq!(
-			files[0].config.tools["core:python"],
-			ToolOptions::Python(PythonOptionsTable {
-				version: "3.14".to_owned(),
-				variant: PythonVariant::FreethreadedDebug,
-			})
+			files[0].config.tools["core:python+freethreaded+debug"],
+			ToolOptions::Python(PythonOptionsTable { version: "3.14".to_owned() })
 		);
 	}
 
@@ -459,8 +448,9 @@ mod tests {
 			(r#""github:owner/repo" = { version = "1", exposed = ["tool", ""] }"#, "invalid 'exposed'"),
 			(r#""github:owner/repo" = { version = "1", rename_shims = { "" = "tool" } }"#, "invalid 'rename_shims'"),
 			(r#""github:owner/repo" = { version = "1", rename_shims = { "tool" = "bin/tool" } }"#, "invalid 'rename_shims'"),
-			(r#""core:python" = { version = "3.14", variant = "freethread" }"#, "unknown variant"),
+			(r#""core:python" = { version = "3.14", variant = "freethreaded" }"#, "unknown field"),
 			(r#""core:ruby" = "1""#, "unsupported core tool 'ruby'"),
+			(r#""core:node+freethreaded" = "26""#, "unsupported core tool 'node+freethreaded'"),
 		];
 		for (tools, needle) in cases {
 			let tmp = tempfile::tempdir().unwrap();

@@ -144,6 +144,27 @@ pub(crate) enum Identity {
 	},
 }
 
+impl Identity {
+	// identifies a tool across versions and variants, so shim building rejects a name only when
+	// different tools provide the same binary
+	pub(crate) fn identity_key(&self) -> String {
+		match self {
+			Self::Github { api_url, full_name, lane, .. } => format!("github:{api_url}:{full_name}@{lane}"),
+			Self::Node { .. } => "core:node".to_owned(),
+			Self::Python { .. } => "core:python".to_owned(),
+		}
+	}
+
+	// identifies a tool across versions only, so shim resolution reports a missing install only
+	// when the same variant is installed at another version
+	pub(crate) fn variant_key(&self) -> String {
+		match self {
+			Self::Python { variant, .. } if *variant != PythonVariant::Default => format!("core:python+{variant}"),
+			_ => self.identity_key(),
+		}
+	}
+}
+
 impl fmt::Display for Identity {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
@@ -160,7 +181,7 @@ impl fmt::Display for Identity {
 				Ok(())
 			}
 			Self::Node { version } => write!(f, "core:node@{version}"),
-			Self::Python { version, variant } => write!(f, "core:python@{}", python::version_label(version, *variant)),
+			Self::Python { version, variant } => write!(f, "core:{}@{version}", python::full_name(*variant)),
 		}
 	}
 }
