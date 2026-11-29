@@ -138,6 +138,9 @@ pub(crate) fn find_binaries_by_tool<'a>(tools_dir: &Path, install_paths: impl In
 	Ok(index)
 }
 
+// windows runs a file as a binary only with one of these extensions
+pub(crate) const EXE_EXTENSIONS: [&str; 3] = ["exe", "bat", "cmd"];
+
 fn _binary_matches(file_name: &OsStr, name: &str) -> bool {
 	let Some(file_name) = file_name.to_str() else {
 		return false;
@@ -149,7 +152,7 @@ fn _binary_matches(file_name: &OsStr, name: &str) -> bool {
 		if !(stem.eq_ignore_ascii_case(name) || file_name.eq_ignore_ascii_case(name)) {
 			return false;
 		}
-		["exe", "bat", "cmd"].iter().any(|candidate| extension.eq_ignore_ascii_case(candidate))
+		EXE_EXTENSIONS.iter().any(|candidate| extension.eq_ignore_ascii_case(candidate))
 	} else {
 		file_name == name
 	}
@@ -163,7 +166,7 @@ fn _binary_matches_any(file_name: &OsStr) -> bool {
 		let Some((_, extension)) = file_name.rsplit_once('.') else {
 			return false;
 		};
-		["exe", "bat", "cmd"].iter().any(|candidate| extension.eq_ignore_ascii_case(candidate))
+		EXE_EXTENSIONS.iter().any(|candidate| extension.eq_ignore_ascii_case(candidate))
 	} else {
 		true
 	}

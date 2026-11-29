@@ -285,7 +285,7 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 		// a name provided by more than one tool cannot be shimmed unambiguously
 		let mut tools: HashSet<String> = HashSet::new();
 		for entry in entries {
-			tools.insert(entry.identity_key());
+			tools.insert(entry.identity().identity_key());
 		}
 		if tools.len() > 1 || conflicts.contains_key(name) {
 			conflicts

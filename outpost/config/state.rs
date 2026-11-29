@@ -98,16 +98,6 @@ impl ShimEntry {
 		}
 	}
 
-	// key identifies a tool, so a shim name is rejected when more than one tool
-	// provides the same binary, and the names would collide
-	pub(crate) fn identity_key(&self) -> String {
-		match self {
-			Self::Github(shim) => format!("github:{}:{}@{}", shim.api_url, shim.full_name, shim.lane),
-			Self::Node(_) => "core:node".to_owned(),
-			Self::Python(_) => "core:python".to_owned(),
-		}
-	}
-
 	pub(crate) fn install_path(&self) -> &Path {
 		match self {
 			Self::Github(shim) => &shim.install_path,

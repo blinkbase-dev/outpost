@@ -115,16 +115,17 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 	let mut shims_map: HashMap<lock::Identity, &ShimEntry> = HashMap::with_capacity(shims.len());
 	let mut tools = HashSet::with_capacity(shims.len());
 	for entry in shims {
+		let identity = entry.identity();
+		tools.insert(identity.variant_key());
 		// keep the first entry if a state file has duplicates
-		shims_map.entry(entry.identity()).or_insert(entry);
-		tools.insert(entry.identity_key());
+		shims_map.entry(identity).or_insert(entry);
 	}
 	// several versions can share a name, so the first request in config precedence order wins
 	for request in &requests {
 		let identity = request.tool.identity();
 		let Some(entry) = shims_map.get(&identity) else {
 			// the entry exists for another version of this tool
-			if tools.contains(&request.tool.identity_key()) {
+			if tools.contains(&identity.variant_key()) {
 				return Err(format!("'{name}' is not installed for '{identity}'\nrun 'op install' to install it").into());
 			}
 			continue;
@@ -147,16 +148,23 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 		message.push_str(&match entry {
 			ShimEntry::Github(shim) => format!("\n  github:{} {}{}", shim.full_name, shim.lane, shim.requested),
 			ShimEntry::Node(shim) => format!("\n  core:node {}", shim.requested),
-			ShimEntry::Python(shim) => format!("\n  core:python {}", python::version_label(&shim.requested, shim.variant)),
+			ShimEntry::Python(shim) => format!("\n  core:{} {}", python::full_name(shim.variant), shim.requested),
 		});
 	}
 	Err(message.into())
 }
 
-// windows strips .exe and lowercases, unix keeps the full file name
+// windows strips an executable extension and lowercases, unix keeps the full file name
 #[cfg(windows)]
 fn _shim_name(shim: &OsStr) -> Result<String, Error> {
-	let name = Path::new(shim).file_stem().and_then(OsStr::to_str).ok_or("invalid shim name")?;
+	let path = Path::new(shim);
+	// only executable extensions are stripped so dotted names like python3.14t survive
+	let is_executable = path
+		.extension()
+		.and_then(OsStr::to_str)
+		.is_some_and(|extension| candidates::EXE_EXTENSIONS.iter().any(|known| extension.eq_ignore_ascii_case(known)));
+	let name = if is_executable { path.file_stem() } else { path.file_name() };
+	let name = name.and_then(OsStr::to_str).ok_or("invalid shim name")?;
 	Ok(name.to_ascii_lowercase())
 }
 

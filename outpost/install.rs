@@ -81,8 +81,9 @@ pub(crate) fn install() -> Result<(), Error> {
 			LockedTool::Github(lock) => println!("github:{} {} {}", lock.full_name, lock.tag_name, tools_dir.join(&lock.install_path).display()),
 			LockedTool::Node(lock) => println!("core:node {} {}", lock.version, tools_dir.join(&lock.install_path).display()),
 			LockedTool::Python(lock) => println!(
-				"core:python {} {}",
-				python::version_label(&lock.version, lock.variant),
+				"core:{} {} {}",
+				python::full_name(lock.variant),
+				lock.version,
 				tools_dir.join(&lock.install_path).display()
 			),
 		}
@@ -102,7 +103,7 @@ pub(crate) fn install() -> Result<(), Error> {
 					eprintln!("core:node {}: {error}", req.version);
 				}
 				RequestedTool::Python(req) => {
-					eprintln!("core:python {}: {error}", python::version_label(&req.version, req.variant));
+					eprintln!("core:{} {}: {error}", python::full_name(req.variant), req.version);
 				}
 			}
 			for origin in &request.origins {
@@ -214,7 +215,7 @@ fn _progress_list(requests: &[ToolRequestSet]) -> (Arc<progress_list::ProgressLi
 		.map(|request| match &request.tool {
 			RequestedTool::Github(request) => format!("github:{} {}{}", request.full_name, request.lane, request.version),
 			RequestedTool::Node(request) => format!("core:node {}", request.version),
-			RequestedTool::Python(request) => format!("core:python {}", python::version_label(&request.version, request.variant)),
+			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), request.version),
 		})
 		.collect::<Vec<_>>();
 	let list = Arc::new(progress_list::ProgressList::new(labels));
@@ -239,7 +240,7 @@ fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBa
 		.map(|group| match &group.requests[0].tool {
 			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, group.resolution.version()),
 			RequestedTool::Node(_) => format!("core:node {}", group.resolution.version()),
-			RequestedTool::Python(request) => format!("core:python {}", python::version_label(group.resolution.version(), request.variant)),
+			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), group.resolution.version()),
 		})
 		.collect::<Vec<_>>();
 	let bar = Arc::new(progress::ProgressBar::new(labels));

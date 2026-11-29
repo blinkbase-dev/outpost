@@ -603,3 +603,121 @@ mod github_shims {
 		assert!(stderr.contains(&missing.display().to_string()), "{stderr}");
 	}
 }
+
+mod python_shims {
+	use indoc::formatdoc;
+
+	use super::*;
+
+	fn _binary(name: &str) -> String {
+		if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() }
+	}
+
+	#[test]
+	fn runs_binary_from_the_variant_selected_by_precedence() {
+		let default_path = "core_python/3.14.10";
+		let freethreaded_path = "core_python/3.14.10_freethreaded";
+		let (python3, python3t) = (_binary("python3"), _binary("python3.14t"));
+		let config = indoc! {r#"
+		[tools]
+		"core:python" = "3.14"
+		"core:python+freethreaded" = "3.14"
+		"#};
+		let lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "python"
+		requested = "3.14"
+		version = "3.14.10"
+		build = "20261124"
+		variant = ""
+		install_path = "{default_path}"
+
+		[[tool]]
+		backend = "python"
+		requested = "3.14"
+		version = "3.14.10"
+		build = "20261124"
+		variant = "freethreaded"
+		install_path = "{freethreaded_path}"
+		"#};
+		let state = formatdoc! {r#"
+		version = 1
+		[[shims.python3]]
+		backend = "python"
+		requested = "3.14"
+		variant = ""
+		install_path = "{default_path}"
+		binary = "{python3}"
+
+		[[shims.python3]]
+		backend = "python"
+		requested = "3.14"
+		variant = "freethreaded"
+		install_path = "{freethreaded_path}"
+		binary = "{python3}"
+
+		[[shims."python3.14t"]]
+		backend = "python"
+		requested = "3.14"
+		variant = "freethreaded"
+		install_path = "{freethreaded_path}"
+		binary = "{python3t}"
+		"#};
+		let fixture = Fixture::new(config, &lock);
+		fixture.script(default_path, &python3, 7);
+		fixture.script(freethreaded_path, &python3, 8);
+		fixture.script(freethreaded_path, &python3t, 9);
+		std::fs::write(fixture.config_dir.join("state.toml"), &state).unwrap();
+		// the default build comes first in the config
+		let output = fixture.run(&["exec", "--shim", "--", "python3"], None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert_eq!(output.status.code(), Some(7), "{stderr}");
+		// the default build lacks this name, so the freethreaded build provides it
+		let output = fixture.run(&["exec", "--shim", "--", "python3.14t"], None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert_eq!(output.status.code(), Some(9), "{stderr}");
+		let output = fixture.run(&["exec", "core:python+freethreaded@3.14", "--", "python3"], None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert_eq!(output.status.code(), Some(8), "{stderr}");
+	}
+
+	#[test]
+	fn fails_when_the_requested_version_of_the_variant_is_not_installed() {
+		let install_path = "core_python/3.13.5";
+		let python3 = _binary("python3");
+		let config = indoc! {r#"
+		[tools]
+		"core:python" = "3.14"
+		"#};
+		let lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "python"
+		requested = "3.13"
+		version = "3.13.5"
+		build = "20261124"
+		variant = ""
+		install_path = "{install_path}"
+		"#};
+		let state = formatdoc! {r#"
+		version = 1
+		[[shims.python3]]
+		backend = "python"
+		requested = "3.13"
+		variant = ""
+		install_path = "{install_path}"
+		binary = "{python3}"
+		"#};
+		let fixture = Fixture::new(config, &lock);
+		fixture.script(install_path, &python3, 7);
+		std::fs::write(fixture.config_dir.join("state.toml"), &state).unwrap();
+		let output = fixture.run(&["exec", "--shim", "--", "python3"], None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(!output.status.success(), "{stderr}");
+		assert_ne!(output.status.code(), Some(7), "{stderr}");
+		assert!(stderr.contains("'python3' is not installed for 'core:python@3.14'"), "{stderr}");
+	}
+}

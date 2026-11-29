@@ -53,14 +53,6 @@ impl RequestedTool {
 		}
 	}
 
-	pub(crate) fn identity_key(&self) -> String {
-		match self {
-			Self::Github(req) => format!("github:{}:{}@{}", req.api_url, req.full_name, req.lane),
-			Self::Node(_) => "core:node".to_owned(),
-			Self::Python(_) => "core:python".to_owned(),
-		}
-	}
-
 	pub(crate) fn install_path(&self, version: &str) -> PathBuf {
 		match self {
 			Self::Github(req) => github::install_path(&req.api_url, &req.full_name, version),
@@ -131,6 +123,14 @@ impl RequestedTool {
 				}))
 			}
 			ToolOptions::Python(table) => {
+				// each variant is its own key so both builds can be requested together
+				let variant = match key.split_once('+') {
+					Some((_, variant)) => variant.parse().map_err(|()| ToolRequestError::InvalidVariant {
+						path: path.to_path_buf(),
+						key: key.to_owned(),
+					})?,
+					None => PythonVariant::Default,
+				};
 				let version = table.version.trim();
 				if version.is_empty() {
 					return Err(ToolRequestError::EmptyVersion {
@@ -140,7 +140,7 @@ impl RequestedTool {
 				}
 				Ok(Self::Python(PythonRequest {
 					version: Version::parse(version),
-					variant: table.variant,
+					variant,
 				}))
 			}
 		}
@@ -199,6 +199,7 @@ impl ToolRequestSet {
 pub(crate) enum ToolRequestError {
 	InvalidFullName { path: PathBuf, key: String },
 	EmptyVersion { path: PathBuf, key: String },
+	InvalidVariant { path: PathBuf, key: String },
 }
 
 impl fmt::Display for ToolRequestError {
@@ -206,6 +207,7 @@ impl fmt::Display for ToolRequestError {
 		match self {
 			Self::InvalidFullName { path, key } => write!(f, "invalid full name in '{key}' from '{}'", path.display()),
 			Self::EmptyVersion { path, key } => write!(f, "missing version for '{key}' from '{}'", path.display()),
+			Self::InvalidVariant { path, key } => write!(f, "unknown python variant in '{key}' from '{}'", path.display()),
 		}
 	}
 }
@@ -232,7 +234,7 @@ mod tests {
 		}
 	}
 
-	fn _config(path: &str, body: &str) -> ConfigFile {
+	pub(super) fn _config(path: &str, body: &str) -> ConfigFile {
 		ConfigFile {
 			path: PathBuf::from(path),
 			config: toml::from_str(body).unwrap(),
@@ -367,6 +369,53 @@ mod tests {
 		"#};
 		let config = _config("outpost.toml", body);
 		assert!(matches!(requests(&[config]), Err(ToolRequestError::EmptyVersion { .. })));
+	}
+}
+
+#[cfg(test)]
+mod python_tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::tests::_config;
+	use super::*;
+
+	fn _request(version: Version, variant: PythonVariant) -> ToolRequest {
+		ToolRequest {
+			origin: PathBuf::from("outpost.toml"),
+			tool: RequestedTool::Python(PythonRequest { version, variant }),
+		}
+	}
+
+	#[test]
+	fn parses_python_variants() {
+		let body = indoc! {r#"
+		[tools]
+		"core:python" = "3.14"
+		"core:python+freethreaded" = "3.14"
+		"core:python+freethreaded+debug" = { version = "3.14" }
+		"#};
+		let config = _config("outpost.toml", body);
+		let version = Version::parse("3.14");
+		assert_eq!(requests(&[config]).unwrap(), vec![
+			_request(version.clone(), PythonVariant::Default),
+			_request(version.clone(), PythonVariant::Freethreaded),
+			_request(version, PythonVariant::FreethreadedDebug),
+		]);
+	}
+
+	#[test]
+	fn rejects_invalid_variant() {
+		for key in ["core:python+", "core:python+freethread", "core:python+debug+freethreaded"] {
+			let body = formatdoc! {r#"
+			[tools]
+			"{key}" = "3.14"
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(
+				matches!(requests(&[config]), Err(ToolRequestError::InvalidVariant { .. })),
+				"{key} should be rejected"
+			);
+		}
 	}
 }
 

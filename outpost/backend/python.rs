@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::{env, fmt};
 
 use reqwest::header::CONTENT_LENGTH;
@@ -94,11 +95,11 @@ pub(crate) fn install_path(version: &str, variant: PythonVariant) -> PathBuf {
 	}
 }
 
-// the default variant stays out of labels
-pub(crate) fn version_label(version: impl fmt::Display, variant: PythonVariant) -> String {
+// names a variant the way its config key does
+pub(crate) fn full_name(variant: PythonVariant) -> String {
 	match variant {
-		PythonVariant::Default => version.to_string(),
-		variant => format!("{version} ({variant})"),
+		PythonVariant::Default => "python".to_owned(),
+		variant => format!("python+{variant}"),
 	}
 }
 
@@ -122,6 +123,20 @@ impl fmt::Display for PythonVariant {
 			Self::Freethreaded => "freethreaded",
 			Self::FreethreadedDebug => "freethreaded+debug",
 		})
+	}
+}
+
+// the default variant has no name so only suffixes parse
+impl FromStr for PythonVariant {
+	type Err = ();
+
+	fn from_str(variant: &str) -> Result<Self, Self::Err> {
+		match variant {
+			"debug" => Ok(Self::Debug),
+			"freethreaded" => Ok(Self::Freethreaded),
+			"freethreaded+debug" => Ok(Self::FreethreadedDebug),
+			_ => Err(()),
+		}
 	}
 }
 

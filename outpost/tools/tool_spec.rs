@@ -4,6 +4,7 @@ use regex::regex;
 
 use super::tool_request::RequestedTool;
 use super::version::{Version, split_lane};
+use crate::backend::python::PythonVariant;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpec {
@@ -51,7 +52,14 @@ impl ToolSpec {
 				let version = version.map(Version::parse);
 				match name {
 					"node" => Ok(Self::Node(NodeSpec { version })),
-					"python" => Ok(Self::Python(PythonSpec { version })),
+					name if name == "python" || name.starts_with("python+") => {
+						// a spec without a variant means the default build
+						let variant = match name.split_once('+') {
+							Some((_, variant)) => variant.parse().map_err(|()| ToolSpecError::InvalidVariant(spec.to_owned()))?,
+							None => PythonVariant::Default,
+						};
+						Ok(Self::Python(PythonSpec { version, variant }))
+					}
 					_ => Err(ToolSpecError::InvalidFullName(name.to_owned())),
 				}
 			}
@@ -67,7 +75,7 @@ impl ToolSpec {
 					&& spec.version.as_ref().is_none_or(|version| version == &req.version)
 			}
 			(Self::Node(spec), RequestedTool::Node(req)) => spec.version.as_ref().is_none_or(|version| version == &req.version),
-			(Self::Python(spec), RequestedTool::Python(req)) => spec.version.as_ref().is_none_or(|version| version == &req.version),
+			(Self::Python(spec), RequestedTool::Python(req)) => spec.variant == req.variant && spec.version.as_ref().is_none_or(|version| version == &req.version),
 			_ => false,
 		}
 	}
@@ -88,6 +96,7 @@ pub(crate) struct NodeSpec {
 #[derive(Debug, PartialEq)]
 pub(crate) struct PythonSpec {
 	version: Option<Version>,
+	variant: PythonVariant,
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,6 +105,7 @@ pub(crate) enum ToolSpecError {
 	UnsupportedBackend(String),
 	InvalidFullName(String),
 	EmptyVersion(String),
+	InvalidVariant(String),
 }
 
 impl fmt::Display for ToolSpecError {
@@ -105,6 +115,7 @@ impl fmt::Display for ToolSpecError {
 			Self::UnsupportedBackend(backend) => write!(f, "unsupported backend '{backend}'"),
 			Self::InvalidFullName(name) => write!(f, "invalid tool name '{name}'"),
 			Self::EmptyVersion(spec) => write!(f, "invalid tool spec '{spec}': empty version"),
+			Self::InvalidVariant(spec) => write!(f, "invalid tool spec '{spec}': unknown python variant"),
 		}
 	}
 }
@@ -190,6 +201,64 @@ mod tests {
 			ToolSpecError::InvalidFullName(String::new()),
 			ToolSpecError::InvalidFullName(".".to_owned()),
 			ToolSpecError::InvalidFullName("owner repo".to_owned()),
+		];
+		for (spec, error) in specs.into_iter().zip(errors) {
+			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
+		}
+	}
+}
+
+#[cfg(test)]
+mod python_tests {
+	use super::*;
+	use crate::tools::tool_request::PythonRequest;
+
+	fn _spec(version: Option<Version>, variant: PythonVariant) -> ToolSpec {
+		ToolSpec::Python(PythonSpec { version, variant })
+	}
+
+	fn _request(variant: PythonVariant) -> RequestedTool {
+		RequestedTool::Python(PythonRequest {
+			version: Version::parse("3.14"),
+			variant,
+		})
+	}
+
+	#[test]
+	fn parses_python_specs() {
+		let version = Some(Version::parse("3.14"));
+		assert_eq!(ToolSpec::parse("core:python").unwrap(), _spec(None, PythonVariant::Default));
+		assert_eq!(ToolSpec::parse("core:python@3.14").unwrap(), _spec(version.clone(), PythonVariant::Default));
+		assert_eq!(
+			ToolSpec::parse("core:python+freethreaded@3.14").unwrap(),
+			_spec(version, PythonVariant::Freethreaded)
+		);
+		assert_eq!(
+			ToolSpec::parse("core:python+freethreaded+debug").unwrap(),
+			_spec(None, PythonVariant::FreethreadedDebug)
+		);
+	}
+
+	#[test]
+	fn matches_python_variants() {
+		let default_req = _request(PythonVariant::Default);
+		let freethreaded_req = _request(PythonVariant::Freethreaded);
+		// a spec without a variant matches only the default build
+		let default = ToolSpec::parse("core:python@3.14").unwrap();
+		assert!(default.matches(&default_req));
+		assert!(!default.matches(&freethreaded_req));
+		let freethreaded = ToolSpec::parse("core:python+freethreaded").unwrap();
+		assert!(freethreaded.matches(&freethreaded_req));
+		assert!(!freethreaded.matches(&default_req));
+	}
+
+	#[test]
+	fn rejects_invalid_variant() {
+		let specs = vec!["core:python+", "core:python+freethread@3.14", "core:node+freethreaded"];
+		let errors = vec![
+			ToolSpecError::InvalidVariant("core:python+".to_owned()),
+			ToolSpecError::InvalidVariant("core:python+freethread@3.14".to_owned()),
+			ToolSpecError::InvalidFullName("node+freethreaded".to_owned()),
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
