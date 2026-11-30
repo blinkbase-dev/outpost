@@ -226,18 +226,7 @@ impl std::error::Error for ToolSpecError {}
 
 #[cfg(test)]
 mod tests {
-	use std::path::PathBuf;
-
 	use super::*;
-	use crate::tools::tool_request::GithubRequest;
-
-	fn _spec(lane: &str, version: Option<Version>) -> ToolSpec {
-		ToolSpec::Github(GithubSpec {
-			full_name: "owner/repo".to_owned(),
-			lane: lane.to_owned(),
-			version,
-		})
-	}
 
 	pub(super) fn _key_error(spec: &str, error: ToolKeyError) -> ToolSpecError {
 		ToolSpecError::Key { spec: spec.to_owned(), error }
@@ -245,58 +234,6 @@ mod tests {
 
 	pub(super) fn _version_error(spec: &str, error: ParseVersionError) -> ToolSpecError {
 		ToolSpecError::Version { spec: spec.to_owned(), error }
-	}
-
-	fn _request(lane: &str, version: Version) -> RequestedTool {
-		RequestedTool::Github(GithubRequest {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: lane.to_owned(),
-			version,
-			search_paths: vec![PathBuf::new()],
-			exposed: None,
-			rename_shims: None,
-		})
-	}
-
-	#[test]
-	fn parses_specs() {
-		let latest = Some(Version::Latest);
-		let prefix = Some(Version::parse("1.2.3"));
-		let exact = Some(Version::Exact("1.2.3".to_owned()));
-		assert_eq!(ToolSpec::parse("github:owner/repo").unwrap(), _spec("", None));
-		assert_eq!(ToolSpec::parse("github:owner/repo@cli/").unwrap(), _spec("cli/", None));
-		assert_eq!(ToolSpec::parse("github:owner/repo@latest").unwrap(), _spec("", latest.clone()));
-		assert_eq!(ToolSpec::parse("github:owner/repo@cli/latest").unwrap(), _spec("cli/", latest));
-		assert_eq!(ToolSpec::parse("github:owner/repo@cli/1.2.3").unwrap(), _spec("cli/", prefix));
-		assert_eq!(ToolSpec::parse("github:owner/repo@=cli/1.2.3").unwrap(), _spec("cli/", exact.clone()));
-		assert_eq!(ToolSpec::parse("github:owner/repo@=cli@1.2.3").unwrap(), _spec("cli@", exact));
-	}
-
-	#[test]
-	fn matches_requests() {
-		let exact = Version::Exact("1.0.0".to_owned());
-		let latest_req = _request("", Version::Latest);
-		let exact_req = _request("", exact.clone());
-		let lane_req = _request("cli/", exact);
-		// latest matches only the latest request
-		let latest = ToolSpec::parse("github:owner/repo@latest").unwrap();
-		assert!(latest.matches(&latest_req));
-		assert!(!latest.matches(&exact_req));
-		// any version matches both requests
-		let any = ToolSpec::parse("github:owner/repo").unwrap();
-		assert!(any.matches(&latest_req));
-		assert!(any.matches(&exact_req));
-		// lane and exact version matches only the lane request
-		let lane = ToolSpec::parse("github:owner/repo@=cli/1.0.0").unwrap();
-		assert!(lane.matches(&lane_req));
-		assert!(!lane.matches(&exact_req));
-		// lane without a version matches any version in that lane
-		let any_lane_version = ToolSpec::parse("github:owner/repo@cli/").unwrap();
-		assert!(any_lane_version.matches(&lane_req));
-		assert!(any_lane_version.matches(&_request("cli/", Version::Latest)));
-		assert!(!any_lane_version.matches(&exact_req));
-		assert!(!any_lane_version.matches(&_request("other/", Version::Latest)));
 	}
 
 	#[test]
@@ -326,6 +263,74 @@ mod tests {
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
 		}
+	}
+}
+
+#[cfg(test)]
+mod github_tests {
+	use std::path::PathBuf;
+
+	use super::*;
+	use crate::tools::tool_request::GithubRequest;
+
+	fn _spec(lane: &str, version: Option<Version>) -> ToolSpec {
+		ToolSpec::Github(GithubSpec {
+			full_name: "owner/repo".to_owned(),
+			lane: lane.to_owned(),
+			version,
+		})
+	}
+
+	fn _request(lane: &str, version: Version) -> RequestedTool {
+		RequestedTool::Github(GithubRequest {
+			api_url: String::new(),
+			full_name: "owner/repo".to_owned(),
+			lane: lane.to_owned(),
+			version,
+			search_paths: vec![PathBuf::new()],
+			exposed: None,
+			rename_shims: None,
+		})
+	}
+
+	#[test]
+	fn parses_github_specs() {
+		let latest = Some(Version::Latest);
+		let prefix = Some(Version::parse("1.2.3"));
+		let exact = Some(Version::Exact("1.2.3".to_owned()));
+		assert_eq!(ToolSpec::parse("github:owner/repo").unwrap(), _spec("", None));
+		assert_eq!(ToolSpec::parse("github:owner/repo@cli/").unwrap(), _spec("cli/", None));
+		assert_eq!(ToolSpec::parse("github:owner/repo@latest").unwrap(), _spec("", latest.clone()));
+		assert_eq!(ToolSpec::parse("github:owner/repo@cli/latest").unwrap(), _spec("cli/", latest));
+		assert_eq!(ToolSpec::parse("github:owner/repo@cli/1.2.3").unwrap(), _spec("cli/", prefix));
+		assert_eq!(ToolSpec::parse("github:owner/repo@=cli/1.2.3").unwrap(), _spec("cli/", exact.clone()));
+		assert_eq!(ToolSpec::parse("github:owner/repo@=cli@1.2.3").unwrap(), _spec("cli@", exact));
+	}
+
+	#[test]
+	fn matches_github_requests() {
+		let exact = Version::Exact("1.0.0".to_owned());
+		let latest_req = _request("", Version::Latest);
+		let exact_req = _request("", exact.clone());
+		let lane_req = _request("cli/", exact);
+		// latest matches only the latest request
+		let latest = ToolSpec::parse("github:owner/repo@latest").unwrap();
+		assert!(latest.matches(&latest_req));
+		assert!(!latest.matches(&exact_req));
+		// any version matches both requests
+		let any = ToolSpec::parse("github:owner/repo").unwrap();
+		assert!(any.matches(&latest_req));
+		assert!(any.matches(&exact_req));
+		// lane and exact version matches only the lane request
+		let lane = ToolSpec::parse("github:owner/repo@=cli/1.0.0").unwrap();
+		assert!(lane.matches(&lane_req));
+		assert!(!lane.matches(&exact_req));
+		// lane without a version matches any version in that lane
+		let any_lane_version = ToolSpec::parse("github:owner/repo@cli/").unwrap();
+		assert!(any_lane_version.matches(&lane_req));
+		assert!(any_lane_version.matches(&_request("cli/", Version::Latest)));
+		assert!(!any_lane_version.matches(&exact_req));
+		assert!(!any_lane_version.matches(&_request("other/", Version::Latest)));
 	}
 }
 
