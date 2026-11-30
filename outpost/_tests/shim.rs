@@ -387,6 +387,126 @@ mod force {
 	}
 }
 
+mod search_paths {
+	use indoc::{formatdoc, indoc};
+
+	use super::*;
+
+	const LOCK: &str = indoc! {r#"
+	version = 1
+
+	[[tool]]
+	backend = "github"
+	full_name = "a/repo"
+	lane = ""
+	requested = "1"
+	tag_name = "v1.0.0"
+	install_path = "github_a_repo/1.0.0"
+	"#};
+
+	#[test]
+	fn shims_only_under_search_paths() {
+		let (binary, hidden) = if cfg!(windows) { ("tool.cmd", "hidden.cmd") } else { ("tool", "hidden") };
+		let (tool_shim, hidden_shim) = if cfg!(windows) { ("tool.exe", "hidden.exe") } else { ("tool", "hidden") };
+		let config = indoc! {r#"
+		[tools]
+		"github:a/repo" = { version = "1", search_paths = ["app/bin"] }
+		"#};
+		let fixture = Fixture::new(config, LOCK);
+		fixture.script("github_a_repo/1.0.0", hidden);
+		fixture.script("github_a_repo/1.0.0", &format!("app/bin/{binary}"));
+		let output = fixture.run(&fixture.config_dir, &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let shims = fixture.config_dir.join("shims");
+		assert!(shims.join(tool_shim).exists());
+		assert!(!shims.join(hidden_shim).exists());
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let binary_toml = if cfg!(windows) {
+			format!("'app\\bin\\{binary}'")
+		} else {
+			format!("\"app/bin/{binary}\"")
+		};
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries]
+		"github_a_repo/1.0.0" = [{binary_toml}]
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = {binary_toml}
+		"#};
+		assert_eq!(state, expected);
+		// the shim runs the binary found under the search path
+		let output = fixture.run_shim(&fixture.config_dir, &shims.join(tool_shim), &["one", "two"]);
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert_eq!(output.status.code(), Some(7), "{stderr}");
+		assert!(stdout.contains("one two"), "{stdout}");
+	}
+
+	#[test]
+	fn shims_the_root_with_a_dot() {
+		let (binary, hidden) = if cfg!(windows) { ("tool.cmd", "hidden.cmd") } else { ("tool", "hidden") };
+		let (tool_shim, hidden_shim) = if cfg!(windows) { ("tool.exe", "hidden.exe") } else { ("tool", "hidden") };
+		let config = indoc! {r#"
+		[tools]
+		"github:a/repo" = { version = "1", search_paths = [".", "app/bin"] }
+		"#};
+		let fixture = Fixture::new(config, LOCK);
+		fixture.script("github_a_repo/1.0.0", hidden);
+		fixture.script("github_a_repo/1.0.0", &format!("app/bin/{binary}"));
+		let output = fixture.run(&fixture.config_dir, &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let shims = fixture.config_dir.join("shims");
+		assert!(shims.join(tool_shim).exists());
+		assert!(shims.join(hidden_shim).exists());
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let binary_toml = if cfg!(windows) {
+			format!("'app\\bin\\{binary}'")
+		} else {
+			format!("\"app/bin/{binary}\"")
+		};
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries]
+		"github_a_repo/1.0.0" = [
+		    "{hidden}",
+		    {binary_toml},
+		]
+
+		[[shims.hidden]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = "{hidden}"
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = {binary_toml}
+		"#};
+		assert_eq!(state, expected);
+	}
+}
+
 mod exposed {
 	use indoc::{formatdoc, indoc};
 
