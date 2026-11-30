@@ -331,6 +331,139 @@ fn reports_failed_install_per_origin() {
 	assert_eq!(std::fs::read_dir(fixture.config_dir.join("tools")).unwrap().count(), 0);
 }
 
+mod java {
+	use wiremock::matchers::query_param;
+
+	use super::*;
+
+	#[test]
+	fn installs_temurin_release() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		// the mac archive keeps the jdk in contents/home and info.plist keeps contents intact
+		let (wrapper, java, javac, extra) = if cfg!(windows) {
+			("jdk-21.0.13.1+2", "bin/java.exe", "bin/javac.exe", "lib/server/jvm.dll")
+		} else if cfg!(target_os = "macos") {
+			("jdk-21.0.13.1+2/Contents", "Home/bin/java", "Home/bin/javac", "Info.plist")
+		} else {
+			("jdk-21.0.13.1+2", "bin/java", "bin/javac", "lib/server/libjvm.so")
+		};
+		let (java_toml, javac_toml) = if cfg!(windows) {
+			(r"'bin\java.exe'".to_owned(), r"'bin\javac.exe'".to_owned())
+		} else {
+			(format!("\"{java}\""), format!("\"{javac}\""))
+		};
+		let (java_entry, javac_entry, extra_entry) = (format!("{wrapper}/{java}"), format!("{wrapper}/{javac}"), format!("{wrapper}/{extra}"));
+		let bytes = _tarball(&[
+			(java_entry.as_str(), b"java 21.0.13.1+2".as_slice()),
+			(javac_entry.as_str(), b"javac 21.0.13.1+2".as_slice()),
+			(extra_entry.as_str(), b"".as_slice()),
+		]);
+		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+		// the query names this host the way temurin does
+		let os = match std::env::consts::OS {
+			"linux" if cfg!(target_env = "musl") => "alpine-linux",
+			"macos" => "mac",
+			os => os,
+		};
+		let arch = match std::env::consts::ARCH {
+			"x86_64" => "x64",
+			arch => arch,
+		};
+		let name = format!("OpenJDK21U-jdk_{arch}_{os}_hotspot_21.0.13.1_2.tar.gz");
+		let archive_path = format!("/{name}");
+		let releases = json!([{
+			"release_name": "jdk-21.0.13.1+2",
+			"binaries": [{
+				"package": {
+					"name": name,
+					"link": format!("{}{archive_path}", server.uri()),
+					"checksum": checksum,
+					"size": bytes.len(),
+				},
+			}],
+			"version_data": { "major": 21, "minor": 0, "security": 13, "patch": 1 },
+		}]);
+		runtime.block_on(async {
+			Mock::given(method("GET"))
+				.and(path("/v3/assets/feature_releases/21/ga"))
+				.and(query_param("os", os))
+				.and(query_param("architecture", arch))
+				.respond_with(ResponseTemplate::new(200).set_body_json(releases))
+				.mount(&server)
+				.await;
+			Mock::given(method("GET"))
+				.and(path(&archive_path))
+				.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
+				.mount(&server)
+				.await;
+		});
+		let config = formatdoc! {r#"
+		[tools]
+		"core:java" = "temurin-21"
+		"#};
+		let fixture = Fixture::new(&config, None);
+		let output = fixture.run(Some(&[("OUTPOST_TEMURIN_API_URL", api_url.as_str())]));
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		assert!(stdout.contains("core:java temurin-21.0.13.1+2"), "{stdout}");
+		// the jdk directory is stripped so the binaries sit under the install path
+		let install_dir = fixture.config_dir.join("tools/core_java/temurin_21.0.13.1+2");
+		assert_eq!(std::fs::read(install_dir.join(java)).unwrap(), b"java 21.0.13.1+2".as_slice());
+		// the lock records the distribution with the requested prefix and the resolved version
+		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let expected_lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "java"
+		distribution = "temurin"
+		requested = "21"
+		version = "21.0.13.1+2"
+		install_path = "core_java/temurin_21.0.13.1+2"
+		"#};
+		assert_eq!(lock, expected_lock);
+		// both binaries are indexed under the default search path and get shims
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let expected_state = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries]
+		"core_java/temurin_21.0.13.1+2" = [
+		    {java_toml},
+		    {javac_toml},
+		]
+
+		[[shims.java]]
+		backend = "java"
+		distribution = "temurin"
+		requested = "21"
+		install_path = "core_java/temurin_21.0.13.1+2"
+		binary = {java_toml}
+
+		[[shims.javac]]
+		backend = "java"
+		distribution = "temurin"
+		requested = "21"
+		install_path = "core_java/temurin_21.0.13.1+2"
+		binary = {javac_toml}
+		"#};
+		assert_eq!(state, expected_state);
+		let shims = fixture.config_dir.join("shims");
+		let (java_shim, javac_shim) = if cfg!(windows) { ("java.exe", "javac.exe") } else { ("java", "javac") };
+		assert!(shims.join(java_shim).exists());
+		assert!(shims.join(javac_shim).exists());
+		// the size comes from the api so the archive is fetched without a head request
+		let requests = runtime.block_on(server.received_requests()).unwrap();
+		let calls: Vec<String> = requests.iter().map(|request| format!("{} {}", request.method, request.url.path())).collect();
+		let expected_calls = ["GET /v3/assets/feature_releases/21/ga".to_owned(), format!("GET {archive_path}")];
+		assert_eq!(calls, expected_calls);
+	}
+}
+
 mod node {
 	use super::*;
 
