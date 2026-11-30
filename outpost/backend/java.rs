@@ -129,7 +129,7 @@ fn _release_name(version: &str) -> String {
 	}
 }
 
-pub(crate) fn install_path(version: &str, distribution: JavaDistribution) -> PathBuf {
+pub(crate) fn install_path(distribution: JavaDistribution, version: &str) -> PathBuf {
 	PathBuf::from(format!("core_java/{}", tag_component(&format!("{distribution}-{version}"))))
 }
 

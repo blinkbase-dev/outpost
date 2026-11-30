@@ -55,7 +55,7 @@ impl ToolSpec {
 					.map(parse_plain_version)
 					.transpose()
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
-				Self::Python(PythonSpec { version, variant })
+				Self::Python(PythonSpec { variant, version })
 			}
 		})
 	}
@@ -97,8 +97,8 @@ pub(crate) struct NodeSpec {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct PythonSpec {
-	version: Option<Version>,
 	variant: PythonVariant,
+	version: Option<Version>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -399,14 +399,14 @@ mod python_tests {
 	use crate::backend::python;
 	use crate::tools::tool_request::PythonRequest;
 
-	fn _spec(version: Option<Version>, variant: PythonVariant) -> ToolSpec {
-		ToolSpec::Python(PythonSpec { version, variant })
+	fn _spec(variant: PythonVariant, version: Option<Version>) -> ToolSpec {
+		ToolSpec::Python(PythonSpec { variant, version })
 	}
 
 	fn _request(variant: PythonVariant) -> RequestedTool {
 		RequestedTool::Python(PythonRequest {
-			version: Version::parse("3.14"),
 			variant,
+			version: Version::parse("3.14"),
 			search_paths: python::search_paths(variant),
 		})
 	}
@@ -414,15 +414,15 @@ mod python_tests {
 	#[test]
 	fn parses_python_specs() {
 		let version = Some(Version::parse("3.14"));
-		assert_eq!(ToolSpec::parse("core:python").unwrap(), _spec(None, PythonVariant::Default));
-		assert_eq!(ToolSpec::parse("core:python@3.14").unwrap(), _spec(version.clone(), PythonVariant::Default));
+		assert_eq!(ToolSpec::parse("core:python").unwrap(), _spec(PythonVariant::Default, None));
+		assert_eq!(ToolSpec::parse("core:python@3.14").unwrap(), _spec(PythonVariant::Default, version.clone()));
 		assert_eq!(
 			ToolSpec::parse("core:python+freethreaded@3.14").unwrap(),
-			_spec(version, PythonVariant::Freethreaded)
+			_spec(PythonVariant::Freethreaded, version)
 		);
 		assert_eq!(
 			ToolSpec::parse("core:python+freethreaded+debug").unwrap(),
-			_spec(None, PythonVariant::FreethreadedDebug)
+			_spec(PythonVariant::FreethreadedDebug, None)
 		);
 	}
 

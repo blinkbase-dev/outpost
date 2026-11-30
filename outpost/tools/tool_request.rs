@@ -61,9 +61,9 @@ impl RequestedTool {
 	pub(crate) fn install_path(&self, version: &str) -> PathBuf {
 		match self {
 			Self::Github(req) => github::install_path(&req.api_url, &req.full_name, version),
-			Self::Java(req) => java::install_path(version, req.distribution),
+			Self::Java(req) => java::install_path(req.distribution, version),
 			Self::Node(_) => node::install_path(version),
-			Self::Python(req) => python::install_path(version, req.variant),
+			Self::Python(req) => python::install_path(req.variant, version),
 		}
 	}
 
@@ -149,8 +149,8 @@ impl RequestedTool {
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?,
 			})),
 			(&ToolKey::Python { variant }, ToolOptions::Python(table)) => Ok(Self::Python(PythonRequest {
-				version: parse_plain_version(&table.version).map_err(invalid_version)?,
 				variant,
+				version: parse_plain_version(&table.version).map_err(invalid_version)?,
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
 			})),
 			_ => unreachable!("the loader picks the options from the key"),
@@ -218,8 +218,8 @@ pub(crate) struct NodeRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PythonRequest {
-	pub(crate) version: Version,
 	pub(crate) variant: PythonVariant,
+	pub(crate) version: Version,
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 
@@ -568,12 +568,12 @@ mod python_tests {
 	use super::tests::_config;
 	use super::*;
 
-	fn _request(version: Version, variant: PythonVariant) -> ToolRequest {
+	fn _request(variant: PythonVariant, version: Version) -> ToolRequest {
 		ToolRequest {
 			origin: PathBuf::from("outpost.toml"),
 			tool: RequestedTool::Python(PythonRequest {
-				version,
 				variant,
+				version,
 				search_paths: python::search_paths(variant),
 			}),
 		}
@@ -590,9 +590,9 @@ mod python_tests {
 		let config = _config("outpost.toml", body);
 		let version = Version::parse("3.14");
 		assert_eq!(requests(&[config]).unwrap(), vec![
-			_request(version.clone(), PythonVariant::Default),
-			_request(version.clone(), PythonVariant::Freethreaded),
-			_request(version, PythonVariant::FreethreadedDebug),
+			_request(PythonVariant::Default, version.clone()),
+			_request(PythonVariant::Freethreaded, version.clone()),
+			_request(PythonVariant::FreethreadedDebug, version),
 		]);
 	}
 

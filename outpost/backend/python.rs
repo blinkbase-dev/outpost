@@ -83,7 +83,7 @@ fn _pick_highest<'a>(downloads: impl Iterator<Item = &'a DownloadMetadata>, keep
 		.max_by_key(|download| (download.major, download.minor, download.patch))
 }
 
-pub(crate) fn install_path(version: &str, variant: PythonVariant) -> PathBuf {
+pub(crate) fn install_path(variant: PythonVariant, version: &str) -> PathBuf {
 	match variant {
 		PythonVariant::Default => PathBuf::from(format!("core_python/{}", tag_component(version))),
 		// a variant installs beside the default build of the same version
@@ -345,8 +345,8 @@ mod tests {
 			.mount(&server)
 			.await;
 		let request = PythonRequest {
-			version: Version::parse("3.14.10"),
 			variant: PythonVariant::Default,
+			version: Version::parse("3.14.10"),
 			search_paths: search_paths(PythonVariant::Default),
 		};
 		let targets = [
@@ -426,8 +426,8 @@ mod tests {
 			target: _target("linux", "x86_64", "gnu"),
 		});
 		let request = |variant| PythonRequest {
-			version: Version::parse("3.14.10"),
 			variant,
+			version: Version::parse("3.14.10"),
 			search_paths: search_paths(variant),
 		};
 		// freethreaded ships an install only archive like the default build
@@ -478,8 +478,8 @@ mod tests {
 			target: _target("linux", "x86_64", "gnu"),
 		});
 		let request = |version| PythonRequest {
-			version: Version::parse(version),
 			variant: PythonVariant::Default,
+			version: Version::parse(version),
 			search_paths: search_paths(PythonVariant::Default),
 		};
 		let (exact, prefix) = (request("3.14.10"), request("3.13"));
