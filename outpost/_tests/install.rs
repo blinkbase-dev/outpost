@@ -146,189 +146,193 @@ fn skips_installed_tools() {
 	assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}"),]);
 }
 
-#[test]
-fn installs_github_release_asset() {
-	let runtime = tokio::runtime::Runtime::new().unwrap();
-	let server = runtime.block_on(MockServer::start());
-	let api_url = server.uri();
-	let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
-	// install against the mock server
-	let config = formatdoc! {r#"
-	[tools]
-	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
-	"#};
-	let fixture = Fixture::new(&config, None);
-	let output = fixture.run(None);
-	let stderr = String::from_utf8(output.stderr).unwrap();
-	assert!(output.status.success(), "{stderr}");
-	let stdout = String::from_utf8(output.stdout).unwrap();
-	assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
-	// the binary is extracted into the origin/repo/tag directory
-	let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
-	let installed = fixture.config_dir.join("tools").join(&install_path).join(binary);
-	assert_eq!(std::fs::read(&installed).unwrap(), b"binary 1.0.0".as_slice());
-	// the lock records the origin, resolved tag and install path
-	let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
-	let expected_lock = formatdoc! {r#"
-	version = 1
+mod github {
+	use super::*;
 
-	[[tool]]
-	backend = "github"
-	api_url = "{api_url}"
-	full_name = "owner/repo"
-	lane = ""
-	requested = "=1.0.0"
-	tag_name = "v1.0.0"
-	install_path = "{install_path}"
-	"#};
-	assert_eq!(lock, expected_lock);
-	// the binary is indexed and a shim is generated for it
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-	let helper_toml = if cfg!(windows) { "'bin\\helper.exe'" } else { "\"bin/helper\"" };
-	let expected_state = formatdoc! {r#"
-	version = 1
-	registered_paths = []
+	#[test]
+	fn installs_github_release() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		// install against the mock server
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&config, None);
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
+		// the binary is extracted into the origin/repo/tag directory
+		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
+		let installed = fixture.config_dir.join("tools").join(&install_path).join(binary);
+		assert_eq!(std::fs::read(&installed).unwrap(), b"binary 1.0.0".as_slice());
+		// the lock records the origin, resolved tag and install path
+		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let expected_lock = formatdoc! {r#"
+		version = 1
 
-	[binaries]
-	"{install_path}" = [
-	    "{binary}",
-	    {helper_toml},
-	]
+		[[tool]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		tag_name = "v1.0.0"
+		install_path = "{install_path}"
+		"#};
+		assert_eq!(lock, expected_lock);
+		// the binary is indexed and a shim is generated for it
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let helper_toml = if cfg!(windows) { "'bin\\helper.exe'" } else { "\"bin/helper\"" };
+		let expected_state = formatdoc! {r#"
+		version = 1
+		registered_paths = []
 
-	[[shims.helper]]
-	backend = "github"
-	api_url = "{api_url}"
-	full_name = "owner/repo"
-	lane = ""
-	requested = "=1.0.0"
-	install_path = "{install_path}"
-	binary = {helper_toml}
+		[binaries]
+		"{install_path}" = [
+		    "{binary}",
+		    {helper_toml},
+		]
 
-	[[shims.tool]]
-	backend = "github"
-	api_url = "{api_url}"
-	full_name = "owner/repo"
-	lane = ""
-	requested = "=1.0.0"
-	install_path = "{install_path}"
-	binary = "{binary}"
-	"#};
-	assert_eq!(state, expected_state);
-	let shim = fixture.config_dir.join("shims").join(binary);
-	assert!(shim.exists());
-	// the first tag candidate resolves, so the fallback is never requested
-	let requests = runtime.block_on(server.received_requests()).unwrap();
-	let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
-	assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}"),]);
-}
+		[[shims.helper]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		install_path = "{install_path}"
+		binary = {helper_toml}
 
-#[test]
-fn installs_two_versions_of_same_tool() {
-	let runtime = tokio::runtime::Runtime::new().unwrap();
-	let server = runtime.block_on(MockServer::start());
-	let api_url = server.uri();
-	let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
-	runtime.block_on(_mock_release(&server, "2.0.0"));
-	let one = formatdoc! {r#"
-	[tools]
-	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
-	"#};
-	let two = formatdoc! {r#"
-	[tools]
-	"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
-	"#};
-	let fixture = Fixture::new(&one, None);
-	std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
-	let output = fixture.run(None);
-	let stderr = String::from_utf8(output.stderr).unwrap();
-	assert!(output.status.success(), "{stderr}");
-	let stdout = String::from_utf8(output.stdout).unwrap();
-	assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
-	assert!(stdout.contains("github:owner/repo v2.0.0"), "{stdout}");
-	// each version is extracted into its own directory
-	let one_path = _install_path(&api_url, "owner_repo", "1.0.0");
-	let two_path = _install_path(&api_url, "owner_repo", "2.0.0");
-	let tools = fixture.config_dir.join("tools");
-	assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-	assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 2.0.0".as_slice());
-	// the lock carries a row per requested version
-	let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
-	let expected_lock = formatdoc! {r#"
-	version = 1
+		[[shims.tool]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		install_path = "{install_path}"
+		binary = "{binary}"
+		"#};
+		assert_eq!(state, expected_state);
+		let shim = fixture.config_dir.join("shims").join(binary);
+		assert!(shim.exists());
+		// the first tag candidate resolves, so the fallback is never requested
+		let requests = runtime.block_on(server.received_requests()).unwrap();
+		let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
+		assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}"),]);
+	}
 
-	[[tool]]
-	backend = "github"
-	api_url = "{api_url}"
-	full_name = "owner/repo"
-	lane = ""
-	requested = "=1.0.0"
-	tag_name = "v1.0.0"
-	install_path = "{one_path}"
+	#[test]
+	fn installs_two_versions_of_same_tool() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_release(&server, "2.0.0"));
+		let one = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let two = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&one, None);
+		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
+		assert!(stdout.contains("github:owner/repo v2.0.0"), "{stdout}");
+		// each version is extracted into its own directory
+		let one_path = _install_path(&api_url, "owner_repo", "1.0.0");
+		let two_path = _install_path(&api_url, "owner_repo", "2.0.0");
+		let tools = fixture.config_dir.join("tools");
+		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 2.0.0".as_slice());
+		// the lock carries a row per requested version
+		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let expected_lock = formatdoc! {r#"
+		version = 1
 
-	[[tool]]
-	backend = "github"
-	api_url = "{api_url}"
-	full_name = "owner/repo"
-	lane = ""
-	requested = "=2.0.0"
-	tag_name = "v2.0.0"
-	install_path = "{two_path}"
-	"#};
-	assert_eq!(lock, expected_lock);
-	// both releases are resolved and downloaded
-	let mut paths: Vec<String> = runtime
-		.block_on(server.received_requests())
-		.unwrap()
-		.iter()
-		.map(|request| request.url.path().to_owned())
-		.collect();
-	paths.sort();
-	assert_eq!(paths, vec![
-		format!("/download/1.0.0/{asset}"),
-		format!("/download/2.0.0/{asset}"),
-		"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
-		"/repos/owner/repo/releases/tags/2.0.0".to_owned(),
-	]);
-}
+		[[tool]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		tag_name = "v1.0.0"
+		install_path = "{one_path}"
 
-#[test]
-fn reports_failed_install_per_origin() {
-	let runtime = tokio::runtime::Runtime::new().unwrap();
-	let server = runtime.block_on(MockServer::start());
-	let api_url = server.uri();
-	let config = formatdoc! {r#"
-	[tools]
-	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
-	"#};
-	let fixture = Fixture::new(&config, None);
-	std::fs::write(fixture.config_dir.join("outpost.dev.toml"), config).unwrap();
-	let output = fixture.run(None);
-	let stderr = String::from_utf8(output.stderr).unwrap();
-	assert!(!output.status.success(), "{stderr}");
-	assert!(stderr.contains("github:owner/repo =1.0.0: no release found"), "{stderr}");
-	// a failed resolve names every config that requested the tool
-	let system = std::fs::canonicalize(fixture.config_dir.join("outpost.toml")).unwrap().display().to_string();
-	let dev = std::fs::canonicalize(fixture.config_dir.join("outpost.dev.toml"))
-		.unwrap()
-		.display()
-		.to_string();
-	assert!(stderr.contains(&format!("  from {system}")), "{stderr}");
-	assert!(stderr.contains(&format!("  from {dev}")), "{stderr}");
-	// both tag candidates are tried, and nothing is installed
-	let mut paths: Vec<String> = runtime
-		.block_on(server.received_requests())
-		.unwrap()
-		.iter()
-		.map(|request| request.url.path().to_owned())
-		.collect();
-	paths.sort();
-	assert_eq!(paths, vec![
-		"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
-		"/repos/owner/repo/releases/tags/v1.0.0".to_owned(),
-	]);
-	let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
-	assert!(!lock.contains("[[tool]]"), "{lock}");
-	assert_eq!(std::fs::read_dir(fixture.config_dir.join("tools")).unwrap().count(), 0);
+		[[tool]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=2.0.0"
+		tag_name = "v2.0.0"
+		install_path = "{two_path}"
+		"#};
+		assert_eq!(lock, expected_lock);
+		// both releases are resolved and downloaded
+		let mut paths: Vec<String> = runtime
+			.block_on(server.received_requests())
+			.unwrap()
+			.iter()
+			.map(|request| request.url.path().to_owned())
+			.collect();
+		paths.sort();
+		assert_eq!(paths, vec![
+			format!("/download/1.0.0/{asset}"),
+			format!("/download/2.0.0/{asset}"),
+			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+			"/repos/owner/repo/releases/tags/2.0.0".to_owned(),
+		]);
+	}
+
+	#[test]
+	fn reports_failed_install_per_origin() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&config, None);
+		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), config).unwrap();
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(!output.status.success(), "{stderr}");
+		assert!(stderr.contains("github:owner/repo =1.0.0: no release found"), "{stderr}");
+		// a failed resolve names every config that requested the tool
+		let system = std::fs::canonicalize(fixture.config_dir.join("outpost.toml")).unwrap().display().to_string();
+		let dev = std::fs::canonicalize(fixture.config_dir.join("outpost.dev.toml"))
+			.unwrap()
+			.display()
+			.to_string();
+		assert!(stderr.contains(&format!("  from {system}")), "{stderr}");
+		assert!(stderr.contains(&format!("  from {dev}")), "{stderr}");
+		// both tag candidates are tried, and nothing is installed
+		let mut paths: Vec<String> = runtime
+			.block_on(server.received_requests())
+			.unwrap()
+			.iter()
+			.map(|request| request.url.path().to_owned())
+			.collect();
+		paths.sort();
+		assert_eq!(paths, vec![
+			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+			"/repos/owner/repo/releases/tags/v1.0.0".to_owned(),
+		]);
+		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		assert!(!lock.contains("[[tool]]"), "{lock}");
+		assert_eq!(std::fs::read_dir(fixture.config_dir.join("tools")).unwrap().count(), 0);
+	}
 }
 
 mod java {
