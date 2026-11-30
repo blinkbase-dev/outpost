@@ -256,6 +256,61 @@ mod tests {
 }
 
 #[cfg(test)]
+mod java_tests {
+	use super::*;
+	use crate::backend::java;
+	use crate::tools::tool_request::JavaRequest;
+
+	fn _spec(distribution: Option<JavaDistribution>, version: Option<Version>) -> ToolSpec {
+		ToolSpec::Java(JavaSpec { distribution, version })
+	}
+
+	fn _request(version: Version) -> RequestedTool {
+		RequestedTool::Java(JavaRequest {
+			distribution: JavaDistribution::Temurin,
+			version,
+			search_paths: java::search_paths(),
+		})
+	}
+
+	#[test]
+	fn parses_java_specs() {
+		let temurin = Some(JavaDistribution::Temurin);
+		assert_eq!(ToolSpec::parse("core:java").unwrap(), _spec(None, None));
+		assert_eq!(ToolSpec::parse("core:java@temurin-").unwrap(), _spec(temurin, None));
+		assert_eq!(ToolSpec::parse("core:java@temurin-21").unwrap(), _spec(temurin, Some(Version::parse("21"))));
+		assert_eq!(
+			ToolSpec::parse("core:java@=temurin-21.0.13.1+2").unwrap(),
+			_spec(temurin, Some(Version::Exact("21.0.13.1+2".to_owned())))
+		);
+	}
+
+	#[test]
+	fn matches_java_distributions() {
+		let prefix_req = _request(Version::parse("21"));
+		let latest_req = _request(Version::Latest);
+		// a spec without a distribution or version matches any java request
+		let any = ToolSpec::parse("core:java").unwrap();
+		assert!(any.matches(&prefix_req));
+		assert!(any.matches(&latest_req));
+		// a distribution without a version matches any version of it
+		let any_version = ToolSpec::parse("core:java@temurin-").unwrap();
+		assert!(any_version.matches(&prefix_req));
+		assert!(any_version.matches(&latest_req));
+		let prefix = ToolSpec::parse("core:java@temurin-21").unwrap();
+		assert!(prefix.matches(&prefix_req));
+		assert!(!prefix.matches(&latest_req));
+	}
+
+	#[test]
+	fn rejects_invalid_distribution() {
+		for spec in ["core:java@21", "core:java@openjdk-21"] {
+			assert_eq!(ToolSpec::parse(spec), Err(ToolSpecError::InvalidDistribution(spec.to_owned())), "{spec}");
+		}
+	}
+}
+
+#[cfg(test)]
 mod python_tests {
 	use super::*;
 	use crate::backend::python;
