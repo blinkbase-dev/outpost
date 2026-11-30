@@ -517,10 +517,10 @@ mod python {
 
 		[[tool]]
 		backend = "python"
+		variant = ""
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
-		variant = ""
 		install_path = "core_python/3.13.5"
 		"#};
 		assert_eq!(lock, expected_lock);
@@ -536,8 +536,8 @@ mod python {
 
 		[[shims.{shim_name}]]
 		backend = "python"
-		requested = "3.13"
 		variant = ""
+		requested = "3.13"
 		install_path = "core_python/3.13.5"
 		binary = {binary_toml}
 		"#};

@@ -91,15 +91,15 @@ impl ShimEntry {
 				version: shim.requested.clone(),
 			},
 			Self::Java(shim) => Identity::Java {
-				version: shim.requested.clone(),
 				distribution: shim.distribution,
+				version: shim.requested.clone(),
 			},
 			Self::Node(shim) => Identity::Node {
 				version: shim.requested.clone(),
 			},
 			Self::Python(shim) => Identity::Python {
-				version: shim.requested.clone(),
 				variant: shim.variant,
+				version: shim.requested.clone(),
 			},
 		}
 	}
@@ -136,8 +136,8 @@ pub(crate) struct GithubShim {
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct JavaShim {
-	pub(crate) requested: Version,
 	pub(crate) distribution: JavaDistribution,
+	pub(crate) requested: Version,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }
@@ -151,8 +151,8 @@ pub(crate) struct NodeShim {
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct PythonShim {
-	pub(crate) requested: Version,
 	pub(crate) variant: PythonVariant,
+	pub(crate) requested: Version,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }

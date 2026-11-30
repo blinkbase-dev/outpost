@@ -628,40 +628,40 @@ mod python_shims {
 
 		[[tool]]
 		backend = "python"
+		variant = ""
 		requested = "3.14"
 		version = "3.14.10"
 		build = "20261124"
-		variant = ""
 		install_path = "{default_path}"
 
 		[[tool]]
 		backend = "python"
+		variant = "freethreaded"
 		requested = "3.14"
 		version = "3.14.10"
 		build = "20261124"
-		variant = "freethreaded"
 		install_path = "{freethreaded_path}"
 		"#};
 		let state = formatdoc! {r#"
 		version = 1
 		[[shims.python3]]
 		backend = "python"
-		requested = "3.14"
 		variant = ""
+		requested = "3.14"
 		install_path = "{default_path}"
 		binary = "{python3}"
 
 		[[shims.python3]]
 		backend = "python"
-		requested = "3.14"
 		variant = "freethreaded"
+		requested = "3.14"
 		install_path = "{freethreaded_path}"
 		binary = "{python3}"
 
 		[[shims."python3.14t"]]
 		backend = "python"
-		requested = "3.14"
 		variant = "freethreaded"
+		requested = "3.14"
 		install_path = "{freethreaded_path}"
 		binary = "{python3t}"
 		"#};
@@ -696,18 +696,18 @@ mod python_shims {
 
 		[[tool]]
 		backend = "python"
+		variant = ""
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
-		variant = ""
 		install_path = "{install_path}"
 		"#};
 		let state = formatdoc! {r#"
 		version = 1
 		[[shims.python3]]
 		backend = "python"
-		requested = "3.13"
 		variant = ""
+		requested = "3.13"
 		install_path = "{install_path}"
 		binary = "{python3}"
 		"#};

@@ -282,9 +282,9 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Java(req) => LockedTool::Java(JavaLock {
+			distribution: req.distribution,
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
-			distribution: req.distribution,
 			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Node(req) => LockedTool::Node(NodeLock {
@@ -293,13 +293,13 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Python(req) => LockedTool::Python(PythonLock {
+			variant: req.variant,
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
 			build: match &res.resolution {
 				ToolResolution::Python(resolution) => resolution.build.clone(),
 				_ => unreachable!("a python request resolves to a python build"),
 			},
-			variant: req.variant,
 			install_path: res.install_path.clone(),
 		}),
 	};

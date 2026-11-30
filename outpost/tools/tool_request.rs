@@ -48,13 +48,13 @@ impl RequestedTool {
 				version: req.version.clone(),
 			},
 			Self::Java(req) => Identity::Java {
-				version: req.version.clone(),
 				distribution: req.distribution,
+				version: req.version.clone(),
 			},
 			Self::Node(req) => Identity::Node { version: req.version.clone() },
 			Self::Python(req) => Identity::Python {
-				version: req.version.clone(),
 				variant: req.variant,
+				version: req.version.clone(),
 			},
 		}
 	}

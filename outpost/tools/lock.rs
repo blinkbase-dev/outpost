@@ -137,15 +137,15 @@ pub(crate) enum Identity {
 		version: Version,
 	},
 	Java {
-		version: Version,
 		distribution: JavaDistribution,
+		version: Version,
 	},
 	Node {
 		version: Version,
 	},
 	Python {
-		version: Version,
 		variant: PythonVariant,
+		version: Version,
 	},
 }
 
@@ -187,9 +187,9 @@ impl fmt::Display for Identity {
 				}
 				Ok(())
 			}
-			Self::Java { version, distribution } => write!(f, "core:java@{}", version.display_with_lane(&format!("{distribution}-"))),
+			Self::Java { distribution, version } => write!(f, "core:java@{}", version.display_with_lane(&format!("{distribution}-"))),
 			Self::Node { version } => write!(f, "core:node@{version}"),
-			Self::Python { version, variant } => write!(f, "core:{}@{version}", python::full_name(*variant)),
+			Self::Python { variant, version } => write!(f, "core:{}@{version}", python::full_name(*variant)),
 		}
 	}
 }
@@ -213,15 +213,15 @@ impl LockedTool {
 				version: lock.requested.clone(),
 			},
 			Self::Java(lock) => Identity::Java {
-				version: lock.requested.clone(),
 				distribution: lock.distribution,
+				version: lock.requested.clone(),
 			},
 			Self::Node(lock) => Identity::Node {
 				version: lock.requested.clone(),
 			},
 			Self::Python(lock) => Identity::Python {
-				version: lock.requested.clone(),
 				variant: lock.variant,
+				version: lock.requested.clone(),
 			},
 		}
 	}
@@ -277,9 +277,9 @@ pub(crate) struct GithubLock {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct JavaLock {
+	pub(crate) distribution: JavaDistribution,
 	pub(crate) requested: Version,
 	pub(crate) version: String,
-	pub(crate) distribution: JavaDistribution,
 	pub(crate) install_path: PathBuf,
 }
 
@@ -292,10 +292,10 @@ pub(crate) struct NodeLock {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PythonLock {
+	pub(crate) variant: PythonVariant,
 	pub(crate) requested: Version,
 	pub(crate) version: String,
 	pub(crate) build: String,
-	pub(crate) variant: PythonVariant,
 	pub(crate) install_path: PathBuf,
 }
 

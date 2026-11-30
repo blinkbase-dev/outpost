@@ -42,7 +42,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			matches.then_some((&lock.install_path, &lock.tag_name))
 		}
 		(RequestedTool::Java(req), lock::LockedTool::Java(lock)) => {
-			let matches = lock.requested == req.version && lock.distribution == req.distribution;
+			let matches = lock.distribution == req.distribution && lock.requested == req.version;
 			matches.then_some((&lock.install_path, &lock.version))
 		}
 		(RequestedTool::Node(req), lock::LockedTool::Node(lock)) => {
@@ -50,7 +50,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			matches.then_some((&lock.install_path, &lock.version))
 		}
 		(RequestedTool::Python(req), lock::LockedTool::Python(lock)) => {
-			let matches = lock.requested == req.version && lock.variant == req.variant;
+			let matches = lock.variant == req.variant && lock.requested == req.version;
 			matches.then_some((&lock.install_path, &lock.version))
 		}
 		_ => None,

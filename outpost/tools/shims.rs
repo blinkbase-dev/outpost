@@ -281,8 +281,8 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 					}
 					LockedTool::Java(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Java(JavaShim {
-							requested: lock.requested.clone(),
 							distribution: lock.distribution,
+							requested: lock.requested.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
@@ -296,8 +296,8 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 					}
 					LockedTool::Python(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Python(PythonShim {
-							requested: lock.requested.clone(),
 							variant: lock.variant,
+							requested: lock.requested.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
