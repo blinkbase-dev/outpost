@@ -2,22 +2,21 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use regex::regex;
-
 use super::lock::{Identity, LockedTool};
+use super::tool_spec::{ParseVersionError, ToolKey, parse_github_version, parse_java_version, parse_plain_version};
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
 use crate::backend::python::PythonVariant;
 use crate::backend::{github, java, node, python};
-use crate::config::loader::{ConfigFile, ToolOptions};
+use crate::config::loader::{ConfigFile, ToolOptions, ToolTable};
 
 pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolRequestError> {
 	let mut requests = Vec::new();
 	for file in files {
-		for (key, options) in &file.config.tools {
+		for (key, tool) in &file.config.tools {
 			requests.push(ToolRequest {
 				origin: file.path.clone(),
-				tool: RequestedTool::parse(&file.path, key, options)?,
+				tool: RequestedTool::parse(&file.path, key, tool)?,
 			});
 		}
 	}
@@ -97,27 +96,16 @@ impl RequestedTool {
 		}
 	}
 
-	fn parse(path: &Path, key: &str, options: &ToolOptions) -> Result<Self, ToolRequestError> {
-		match options {
-			ToolOptions::Github(table) => {
-				let Some((_, full_name)) = key.split_once(':') else {
-					return Err(ToolRequestError::InvalidFullName {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					});
-				};
-				if regex!(r"^(?:\.{1,2})?$|[^a-zA-Z0-9_./-]").is_match(full_name) {
-					return Err(ToolRequestError::InvalidFullName {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					});
-				}
-				let (lane, Some(version)) = Version::parse_with_lane(&table.version) else {
-					return Err(ToolRequestError::EmptyVersion {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					});
-				};
+	fn parse(path: &Path, key: &str, tool: &ToolTable) -> Result<Self, ToolRequestError> {
+		let invalid_version = |error| ToolRequestError::Version {
+			path: path.to_path_buf(),
+			key: key.to_owned(),
+			error,
+		};
+		match (&tool.key, &tool.options) {
+			(ToolKey::Github { full_name }, ToolOptions::Github(table)) => {
+				let (lane, version) = parse_github_version(&table.version).map_err(invalid_version)?;
+				let version = version.ok_or_else(|| invalid_version(ParseVersionError::EmptyVersion))?;
 				let search_paths = _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?;
 				// reject blank patterns since they cannot match a binary
 				for pattern in table.exposed.iter().flatten() {
@@ -139,7 +127,7 @@ impl RequestedTool {
 				}
 				Ok(Self::Github(GithubRequest {
 					api_url: table.api_url.clone(),
-					full_name: full_name.to_ascii_lowercase(),
+					full_name: full_name.clone(),
 					lane: lane.to_owned(),
 					version,
 					search_paths,
@@ -147,60 +135,26 @@ impl RequestedTool {
 					rename_shims: table.rename_shims.clone(),
 				}))
 			}
-			ToolOptions::Java(table) => {
-				// the lane names the distribution as in temurin-21
-				let (lane, version) = Version::parse_with_lane(&table.version);
-				let distribution = JavaDistribution::from_lane(lane).ok_or_else(|| ToolRequestError::InvalidDistribution {
-					path: path.to_path_buf(),
-					key: key.to_owned(),
-				})?;
-				let Some(version) = version else {
-					return Err(ToolRequestError::EmptyVersion {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					});
-				};
+			(ToolKey::Java, ToolOptions::Java(table)) => {
+				let (distribution, version) = parse_java_version(&table.version).map_err(invalid_version)?;
+				let version = version.ok_or_else(|| invalid_version(ParseVersionError::EmptyVersion))?;
 				Ok(Self::Java(JavaRequest {
 					distribution,
 					version,
 					search_paths: _search_paths(path, key, table.search_paths.as_deref(), java::search_paths)?,
 				}))
 			}
-			ToolOptions::Node(table) => Ok(Self::Node(NodeRequest {
-				version: _version_without_lane(path, key, &table.version)?,
+			(ToolKey::Node, ToolOptions::Node(table)) => Ok(Self::Node(NodeRequest {
+				version: parse_plain_version(&table.version).map_err(invalid_version)?,
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?,
 			})),
-			ToolOptions::Python(table) => {
-				// each variant is its own key so both builds can be requested together
-				let variant = match key.split_once('+') {
-					Some((_, variant)) => variant.parse().map_err(|()| ToolRequestError::InvalidVariant {
-						path: path.to_path_buf(),
-						key: key.to_owned(),
-					})?,
-					None => PythonVariant::Default,
-				};
-				Ok(Self::Python(PythonRequest {
-					version: _version_without_lane(path, key, &table.version)?,
-					variant,
-					search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
-				}))
-			}
+			(&ToolKey::Python { variant }, ToolOptions::Python(table)) => Ok(Self::Python(PythonRequest {
+				version: parse_plain_version(&table.version).map_err(invalid_version)?,
+				variant,
+				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
+			})),
+			_ => unreachable!("the loader picks the options from the key"),
 		}
-	}
-}
-
-// a lane on a tool without lanes is a mistake, not part of an exact version
-fn _version_without_lane(path: &Path, key: &str, input: &str) -> Result<Version, ToolRequestError> {
-	match Version::parse_with_lane(input) {
-		(lane, _) if !lane.is_empty() => Err(ToolRequestError::UnexpectedLane {
-			path: path.to_path_buf(),
-			key: key.to_owned(),
-		}),
-		(_, Some(version)) => Ok(version),
-		(_, None) => Err(ToolRequestError::EmptyVersion {
-			path: path.to_path_buf(),
-			key: key.to_owned(),
-		}),
 	}
 }
 
@@ -298,11 +252,7 @@ impl ToolRequestSet {
 
 #[derive(Debug)]
 pub(crate) enum ToolRequestError {
-	InvalidFullName { path: PathBuf, key: String },
-	UnexpectedLane { path: PathBuf, key: String },
-	EmptyVersion { path: PathBuf, key: String },
-	InvalidDistribution { path: PathBuf, key: String },
-	InvalidVariant { path: PathBuf, key: String },
+	Version { path: PathBuf, key: String, error: ParseVersionError },
 	InvalidSearchPaths { path: PathBuf, key: String },
 	InvalidExposed { path: PathBuf, key: String },
 	InvalidRenameShims { path: PathBuf, key: String },
@@ -311,11 +261,7 @@ pub(crate) enum ToolRequestError {
 impl fmt::Display for ToolRequestError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::InvalidFullName { path, key } => write!(f, "invalid full name in '{key}' from '{}'", path.display()),
-			Self::UnexpectedLane { path, key } => write!(f, "'{key}' does not take a lane from '{}'", path.display()),
-			Self::EmptyVersion { path, key } => write!(f, "missing version for '{key}' from '{}'", path.display()),
-			Self::InvalidDistribution { path, key } => write!(f, "missing or unknown java distribution in '{key}' from '{}'", path.display()),
-			Self::InvalidVariant { path, key } => write!(f, "unknown python variant in '{key}' from '{}'", path.display()),
+			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}': {error}", path.display()),
 			Self::InvalidSearchPaths { path, key } => write!(
 				f,
 				"invalid 'search_paths' for '{key}' from '{}': expected relative paths inside the install folder",
@@ -338,6 +284,7 @@ mod tests {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
+	use crate::config::loader::Config;
 
 	pub(super) fn _request(full_name: &str, lane: &str, version: Version) -> ToolRequest {
 		ToolRequest {
@@ -357,7 +304,14 @@ mod tests {
 	pub(super) fn _config(path: &str, body: &str) -> ConfigFile {
 		ConfigFile {
 			path: PathBuf::from(path),
-			config: toml::from_str(body).unwrap(),
+			config: Config::parse(Path::new(path), body).unwrap(),
+		}
+	}
+
+	pub(super) fn _version_error(config: ConfigFile) -> Option<ParseVersionError> {
+		match requests(&[config]) {
+			Err(ToolRequestError::Version { error, .. }) => Some(error),
+			_ => None,
 		}
 	}
 
@@ -467,21 +421,6 @@ mod tests {
 	}
 
 	#[test]
-	fn rejects_invalid_full_name() {
-		for key in ["github:", "github:.", "github:..", r"github:a\b"] {
-			let body = formatdoc! {r#"
-			[tools]
-			'{key}' = "latest"
-			"#};
-			let config = _config("outpost.toml", &body);
-			assert!(
-				matches!(requests(&[config]), Err(ToolRequestError::InvalidFullName { .. })),
-				"{key} should be rejected"
-			);
-		}
-	}
-
-	#[test]
 	fn rejects_lane_for_core_tools() {
 		for key in ["core:node", "core:python"] {
 			let body = formatdoc! {r#"
@@ -489,7 +428,7 @@ mod tests {
 			"{key}" = "lts-20"
 			"#};
 			let config = _config("outpost.toml", &body);
-			assert!(matches!(requests(&[config]), Err(ToolRequestError::UnexpectedLane { .. })), "{key}");
+			assert_eq!(_version_error(config), Some(ParseVersionError::UnexpectedLane), "{key}");
 		}
 	}
 
@@ -500,7 +439,7 @@ mod tests {
 		"github:owner/repo" = ""
 		"#};
 		let config = _config("outpost.toml", body);
-		assert!(matches!(requests(&[config]), Err(ToolRequestError::EmptyVersion { .. })));
+		assert_eq!(_version_error(config), Some(ParseVersionError::EmptyVersion));
 	}
 
 	#[test]
@@ -572,7 +511,7 @@ mod search_paths_tests {
 mod java_tests {
 	use indoc::{formatdoc, indoc};
 
-	use super::tests::_config;
+	use super::tests::{_config, _version_error};
 	use super::*;
 
 	fn _request(version: Version) -> ToolRequest {
@@ -611,20 +550,20 @@ mod java_tests {
 			"core:java" = "{version}"
 			"#};
 			let config = _config("outpost.toml", &body);
-			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidDistribution { .. })), "{version}");
+			assert_eq!(_version_error(config), Some(ParseVersionError::InvalidDistribution), "{version}");
 		}
 		let body = indoc! {r#"
 		[tools]
 		"core:java" = "temurin-"
 		"#};
 		let config = _config("outpost.toml", body);
-		assert!(matches!(requests(&[config]), Err(ToolRequestError::EmptyVersion { .. })));
+		assert_eq!(_version_error(config), Some(ParseVersionError::EmptyVersion));
 	}
 }
 
 #[cfg(test)]
 mod python_tests {
-	use indoc::{formatdoc, indoc};
+	use indoc::indoc;
 
 	use super::tests::_config;
 	use super::*;
@@ -658,21 +597,6 @@ mod python_tests {
 	}
 
 	#[test]
-	fn rejects_invalid_variant() {
-		for key in ["core:python+", "core:python+freethread", "core:python+debug+freethreaded"] {
-			let body = formatdoc! {r#"
-			[tools]
-			"{key}" = "3.14"
-			"#};
-			let config = _config("outpost.toml", &body);
-			assert!(
-				matches!(requests(&[config]), Err(ToolRequestError::InvalidVariant { .. })),
-				"{key} should be rejected"
-			);
-		}
-	}
-
-	#[test]
 	fn replaces_default_search_paths() {
 		let body = indoc! {r#"
 		[tools]
@@ -688,7 +612,7 @@ mod python_tests {
 }
 
 #[cfg(test)]
-mod set_tests {
+mod requests_set_tests {
 	use super::tests::_request;
 	use super::*;
 

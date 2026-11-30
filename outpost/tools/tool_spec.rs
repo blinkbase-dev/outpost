@@ -17,69 +17,47 @@ pub(crate) enum ToolSpec {
 
 impl ToolSpec {
 	pub(crate) fn parse(spec: &str) -> Result<Self, ToolSpecError> {
-		let (backend, rest) = spec.split_once(':').ok_or_else(|| ToolSpecError::MissingBackend(spec.to_owned()))?;
-		match backend {
-			"github" => {
-				let (full_name, version) = match rest.split_once('@') {
-					Some((full_name, version)) => (full_name, Some(version)),
-					None => (rest, None),
-				};
-				if regex!(r"^(?:\.{1,2})?$|[^a-zA-Z0-9_./-]").is_match(full_name) {
-					return Err(ToolSpecError::InvalidFullName(full_name.to_owned()));
-				}
-				let (lane, version) = match version {
-					Some(version) => {
-						let (lane, version) = Version::parse_with_lane(version);
-						if lane.is_empty() && version.is_none() {
-							return Err(ToolSpecError::EmptyVersion(spec.to_owned()));
-						}
-						(lane.to_owned(), version)
-					}
-					None => (String::new(), None),
-				};
-				Ok(Self::Github(GithubSpec {
-					full_name: full_name.to_ascii_lowercase(),
-					lane,
+		let (key, version) = match spec.split_once('@') {
+			Some((key, version)) => (key, Some(version)),
+			None => (spec, None),
+		};
+		Ok(match ToolKey::parse(key).map_err(|error| ToolSpecError::Key { spec: spec.to_owned(), error })? {
+			ToolKey::Github { full_name } => {
+				let (lane, version) = version
+					.map(parse_github_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?
+					.unwrap_or_default();
+				Self::Github(GithubSpec {
+					full_name,
+					lane: lane.to_owned(),
 					version,
-				}))
+				})
 			}
-			"core" => {
-				let (name, version) = match rest.split_once('@') {
-					Some((name, version)) => (name, Some(version)),
-					None => (rest, None),
-				};
-				let version = version.map(Version::parse_with_lane);
-				match name {
-					// the lane names the distribution as in temurin-21
-					"java" => {
-						let (distribution, version) = match version {
-							Some((lane, version)) => {
-								let distribution = JavaDistribution::from_lane(lane).ok_or_else(|| ToolSpecError::InvalidDistribution(spec.to_owned()))?;
-								(Some(distribution), version)
-							}
-							None => (None, None),
-						};
-						Ok(Self::Java(JavaSpec { distribution, version }))
-					}
-					"node" => Ok(Self::Node(NodeSpec {
-						version: _version_without_lane(spec, version)?,
-					})),
-					name if name == "python" || name.starts_with("python+") => {
-						// a spec without a variant means the default build
-						let variant = match name.split_once('+') {
-							Some((_, variant)) => variant.parse().map_err(|()| ToolSpecError::InvalidVariant(spec.to_owned()))?,
-							None => PythonVariant::Default,
-						};
-						Ok(Self::Python(PythonSpec {
-							version: _version_without_lane(spec, version)?,
-							variant,
-						}))
-					}
-					_ => Err(ToolSpecError::InvalidFullName(name.to_owned())),
-				}
+			ToolKey::Java => {
+				let (distribution, version) = version
+					.map(parse_java_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?
+					.map(|(distribution, version)| (Some(distribution), version))
+					.unwrap_or_default();
+				Self::Java(JavaSpec { distribution, version })
 			}
-			_ => Err(ToolSpecError::UnsupportedBackend(backend.to_owned())),
-		}
+			ToolKey::Node => {
+				let version = version
+					.map(parse_plain_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
+				Self::Node(NodeSpec { version })
+			}
+			ToolKey::Python { variant } => {
+				let version = version
+					.map(parse_plain_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
+				Self::Python(PythonSpec { version, variant })
+			}
+		})
 	}
 
 	pub(crate) fn matches(&self, request: &RequestedTool) -> bool {
@@ -96,16 +74,6 @@ impl ToolSpec {
 			(Self::Python(spec), RequestedTool::Python(req)) => spec.variant == req.variant && spec.version.as_ref().is_none_or(|version| version == &req.version),
 			_ => false,
 		}
-	}
-}
-
-// a lane on a tool without lanes is a mistake, not part of an exact version
-fn _version_without_lane(spec: &str, version: Option<(&str, Option<Version>)>) -> Result<Option<Version>, ToolSpecError> {
-	match version {
-		Some((lane, _)) if !lane.is_empty() => Err(ToolSpecError::UnexpectedLane(spec.to_owned())),
-		Some((_, None)) => Err(ToolSpecError::EmptyVersion(spec.to_owned())),
-		Some((_, version)) => Ok(version),
-		None => Ok(None),
 	}
 }
 
@@ -133,27 +101,123 @@ pub(crate) struct PythonSpec {
 	variant: PythonVariant,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ToolKey {
+	Github { full_name: String },
+	Java,
+	Node,
+	Python { variant: PythonVariant },
+}
+
+impl ToolKey {
+	pub(crate) fn parse(key: &str) -> Result<Self, ToolKeyError> {
+		let Some((backend, name)) = key.split_once(':') else {
+			return Err(ToolKeyError::MissingBackend);
+		};
+		match backend {
+			"github" => {
+				if regex!(r"^(?:\.{1,2})?$|[^a-zA-Z0-9_./-]").is_match(name) {
+					return Err(ToolKeyError::InvalidFullName);
+				}
+				Ok(Self::Github {
+					full_name: name.to_ascii_lowercase(),
+				})
+			}
+			"core" => match name {
+				"java" => Ok(Self::Java),
+				"node" => Ok(Self::Node),
+				"python" => Ok(Self::Python {
+					variant: PythonVariant::Default,
+				}),
+				// each variant is its own key so both builds can be requested together
+				name if let Some(variant) = name.strip_prefix("python+") => Ok(Self::Python {
+					variant: variant.parse().map_err(|()| ToolKeyError::InvalidVariant)?,
+				}),
+				_ => Err(ToolKeyError::UnsupportedCoreTool(name.to_owned())),
+			},
+			_ => Err(ToolKeyError::UnsupportedBackend(backend.to_owned())),
+		}
+	}
+}
+
+// a lane alone is a version while nothing at all is empty
+pub(crate) fn parse_github_version(input: &str) -> Result<(&str, Option<Version>), ParseVersionError> {
+	let (lane, version) = Version::parse_with_lane(input);
+	if lane.is_empty() && version.is_none() {
+		return Err(ParseVersionError::EmptyVersion);
+	}
+	Ok((lane, version))
+}
+
+// the lane names the distribution as in temurin-21
+pub(crate) fn parse_java_version(input: &str) -> Result<(JavaDistribution, Option<Version>), ParseVersionError> {
+	let (lane, version) = Version::parse_with_lane(input);
+	let distribution = JavaDistribution::from_lane(lane).ok_or(ParseVersionError::InvalidDistribution)?;
+	Ok((distribution, version))
+}
+
+// a lane on a tool without lanes is a mistake, not part of an exact version
+pub(crate) fn parse_plain_version(input: &str) -> Result<Version, ParseVersionError> {
+	match Version::parse_with_lane(input) {
+		(lane, _) if !lane.is_empty() => Err(ParseVersionError::UnexpectedLane),
+		(_, Some(version)) => Ok(version),
+		(_, None) => Err(ParseVersionError::EmptyVersion),
+	}
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ToolKeyError {
+	MissingBackend,
+	UnsupportedBackend(String),
+	UnsupportedCoreTool(String),
+	InvalidFullName,
+	InvalidVariant,
+}
+
+impl fmt::Display for ToolKeyError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::MissingBackend => write!(f, "missing backend, expected '<backend>:<tool>'"),
+			Self::UnsupportedBackend(backend) => write!(f, "unsupported backend '{backend}'"),
+			Self::UnsupportedCoreTool(name) => write!(f, "unsupported core tool '{name}'"),
+			Self::InvalidFullName => write!(f, "invalid full name"),
+			Self::InvalidVariant => write!(f, "unknown python variant"),
+		}
+	}
+}
+
+impl std::error::Error for ToolKeyError {}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ParseVersionError {
+	EmptyVersion,
+	InvalidDistribution,
+	UnexpectedLane,
+}
+
+impl fmt::Display for ParseVersionError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::EmptyVersion => write!(f, "empty version"),
+			Self::InvalidDistribution => write!(f, "missing or unknown java distribution"),
+			Self::UnexpectedLane => write!(f, "this tool does not take a lane"),
+		}
+	}
+}
+
+impl std::error::Error for ParseVersionError {}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpecError {
-	MissingBackend(String),
-	UnsupportedBackend(String),
-	InvalidFullName(String),
-	UnexpectedLane(String),
-	EmptyVersion(String),
-	InvalidDistribution(String),
-	InvalidVariant(String),
+	Key { spec: String, error: ToolKeyError },
+	Version { spec: String, error: ParseVersionError },
 }
 
 impl fmt::Display for ToolSpecError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::MissingBackend(spec) => write!(f, "invalid tool spec '{spec}': expected '<backend>:<tool>[@<version>]'"),
-			Self::UnsupportedBackend(backend) => write!(f, "unsupported backend '{backend}'"),
-			Self::InvalidFullName(name) => write!(f, "invalid tool name '{name}'"),
-			Self::UnexpectedLane(spec) => write!(f, "invalid tool spec '{spec}': this tool does not take a lane"),
-			Self::EmptyVersion(spec) => write!(f, "invalid tool spec '{spec}': empty version"),
-			Self::InvalidDistribution(spec) => write!(f, "invalid tool spec '{spec}': missing or unknown java distribution"),
-			Self::InvalidVariant(spec) => write!(f, "invalid tool spec '{spec}': unknown python variant"),
+			Self::Key { spec, error } => write!(f, "invalid tool spec '{spec}': {error}"),
+			Self::Version { spec, error } => write!(f, "invalid tool spec '{spec}': {error}"),
 		}
 	}
 }
@@ -173,6 +237,14 @@ mod tests {
 			lane: lane.to_owned(),
 			version,
 		})
+	}
+
+	pub(super) fn _key_error(spec: &str, error: ToolKeyError) -> ToolSpecError {
+		ToolSpecError::Key { spec: spec.to_owned(), error }
+	}
+
+	pub(super) fn _version_error(spec: &str, error: ParseVersionError) -> ToolSpecError {
+		ToolSpecError::Version { spec: spec.to_owned(), error }
 	}
 
 	fn _request(lane: &str, version: Version) -> RequestedTool {
@@ -232,22 +304,24 @@ mod tests {
 		let specs = vec![
 			"owner/repo@1",
 			"gitlab:owner/repo@1",
-			"github:owner/repo@",
+			"core:ruby@1",
 			"github:@1",
 			"github:.@1",
 			"github:owner repo@1",
-			"core:node@lts-20",
+			"github:owner/repo@",
 			"core:node@=",
+			"core:node@lts-20",
 		];
 		let errors = vec![
-			ToolSpecError::MissingBackend("owner/repo@1".to_owned()),
-			ToolSpecError::UnsupportedBackend("gitlab".to_owned()),
-			ToolSpecError::EmptyVersion("github:owner/repo@".to_owned()),
-			ToolSpecError::InvalidFullName(String::new()),
-			ToolSpecError::InvalidFullName(".".to_owned()),
-			ToolSpecError::InvalidFullName("owner repo".to_owned()),
-			ToolSpecError::UnexpectedLane("core:node@lts-20".to_owned()),
-			ToolSpecError::EmptyVersion("core:node@=".to_owned()),
+			_key_error("owner/repo@1", ToolKeyError::MissingBackend),
+			_key_error("gitlab:owner/repo@1", ToolKeyError::UnsupportedBackend("gitlab".to_owned())),
+			_key_error("core:ruby@1", ToolKeyError::UnsupportedCoreTool("ruby".to_owned())),
+			_key_error("github:@1", ToolKeyError::InvalidFullName),
+			_key_error("github:.@1", ToolKeyError::InvalidFullName),
+			_key_error("github:owner repo@1", ToolKeyError::InvalidFullName),
+			_version_error("github:owner/repo@", ParseVersionError::EmptyVersion),
+			_version_error("core:node@=", ParseVersionError::EmptyVersion),
+			_version_error("core:node@lts-20", ParseVersionError::UnexpectedLane),
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
@@ -257,6 +331,7 @@ mod tests {
 
 #[cfg(test)]
 mod java_tests {
+	use super::tests::_version_error;
 	use super::*;
 	use crate::backend::java;
 	use crate::tools::tool_request::JavaRequest;
@@ -305,13 +380,14 @@ mod java_tests {
 	#[test]
 	fn rejects_invalid_distribution() {
 		for spec in ["core:java@21", "core:java@openjdk-21"] {
-			assert_eq!(ToolSpec::parse(spec), Err(ToolSpecError::InvalidDistribution(spec.to_owned())), "{spec}");
+			assert_eq!(ToolSpec::parse(spec), Err(_version_error(spec, ParseVersionError::InvalidDistribution)), "{spec}");
 		}
 	}
 }
 
 #[cfg(test)]
 mod python_tests {
+	use super::tests::_key_error;
 	use super::*;
 	use crate::backend::python;
 	use crate::tools::tool_request::PythonRequest;
@@ -360,9 +436,9 @@ mod python_tests {
 	fn rejects_invalid_variant() {
 		let specs = vec!["core:python+", "core:python+freethread@3.14", "core:node+freethreaded"];
 		let errors = vec![
-			ToolSpecError::InvalidVariant("core:python+".to_owned()),
-			ToolSpecError::InvalidVariant("core:python+freethread@3.14".to_owned()),
-			ToolSpecError::InvalidFullName("node+freethreaded".to_owned()),
+			_key_error("core:python+", ToolKeyError::InvalidVariant),
+			_key_error("core:python+freethread@3.14", ToolKeyError::InvalidVariant),
+			_key_error("core:node+freethreaded", ToolKeyError::UnsupportedCoreTool("node+freethreaded".to_owned())),
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
