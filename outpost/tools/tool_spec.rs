@@ -242,9 +242,6 @@ mod tests {
 			"owner/repo@1",
 			"gitlab:owner/repo@1",
 			"core:ruby@1",
-			"github:@1",
-			"github:.@1",
-			"github:owner repo@1",
 			"github:owner/repo@",
 			"core:node@=",
 			"core:node@lts-20",
@@ -253,9 +250,6 @@ mod tests {
 			_key_error("owner/repo@1", ToolKeyError::MissingBackend),
 			_key_error("gitlab:owner/repo@1", ToolKeyError::UnsupportedBackend("gitlab".to_owned())),
 			_key_error("core:ruby@1", ToolKeyError::UnsupportedCoreTool("ruby".to_owned())),
-			_key_error("github:@1", ToolKeyError::InvalidFullName),
-			_key_error("github:.@1", ToolKeyError::InvalidFullName),
-			_key_error("github:owner repo@1", ToolKeyError::InvalidFullName),
 			_version_error("github:owner/repo@", ParseVersionError::EmptyVersion),
 			_version_error("core:node@=", ParseVersionError::EmptyVersion),
 			_version_error("core:node@lts-20", ParseVersionError::UnexpectedLane),
@@ -270,6 +264,7 @@ mod tests {
 mod github_tests {
 	use std::path::PathBuf;
 
+	use super::tests::_key_error;
 	use super::*;
 	use crate::tools::tool_request::GithubRequest;
 
@@ -331,6 +326,13 @@ mod github_tests {
 		assert!(any_lane_version.matches(&_request("cli/", Version::Latest)));
 		assert!(!any_lane_version.matches(&exact_req));
 		assert!(!any_lane_version.matches(&_request("other/", Version::Latest)));
+	}
+
+	#[test]
+	fn rejects_invalid_full_name() {
+		for spec in ["github:@1", "github:.@1", "github:..@1", "github:owner repo@1", "github:owner\\repo@1"] {
+			assert_eq!(ToolSpec::parse(spec), Err(_key_error(spec, ToolKeyError::InvalidFullName)), "{spec}");
+		}
 	}
 }
 
