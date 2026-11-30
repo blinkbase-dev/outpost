@@ -235,6 +235,7 @@ mod tests {
 		let tmp = tempfile::tempdir().unwrap();
 		let tools = indoc! {r#"
 		"github:owner/repo" = "latest"
+		"core:java" = "temurin-21"
 		"core:node" = "26"
 		"core:python" = "3.13"
 		"#};
@@ -258,6 +259,13 @@ mod tests {
 				search_paths: None,
 				exposed: None,
 				rename_shims: None,
+			})
+		);
+		assert_eq!(
+			files[0].config.tools["core:java"],
+			ToolOptions::Java(JavaOptionsTable {
+				version: "temurin-21".to_owned(),
+				search_paths: None,
 			})
 		);
 		assert_eq!(
@@ -285,6 +293,7 @@ mod tests {
 		"github:owner/empty" = { version = "0.26.0", exposed = [] }
 		"github:owner/exposed" = { version = "0.26.0", exposed = ["tool", "bin/*"] }
 		"github:owner/renamed" = { version = "0.26.0", rename_shims = { "tool_*" = "tool", "bin/helper" = "repo-helper" } }
+		"core:java" = { version = "temurin-21", search_paths = ["home", "."] }
 		"core:node" = { version = "26" }
 		"core:python+freethreaded+debug" = { version = "3.14" }
 		"#};
@@ -349,6 +358,13 @@ mod tests {
 					("bin/helper".to_owned(), "repo-helper".to_owned()),
 					("tool_*".to_owned(), "tool".to_owned())
 				])),
+			})
+		);
+		assert_eq!(
+			files[0].config.tools["core:java"],
+			ToolOptions::Java(JavaOptionsTable {
+				version: "temurin-21".to_owned(),
+				search_paths: Some(vec!["home".to_owned(), ".".to_owned()]),
 			})
 		);
 		assert_eq!(

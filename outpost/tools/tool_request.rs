@@ -504,18 +504,6 @@ mod tests {
 	}
 
 	#[test]
-	fn rejects_invalid_search_paths() {
-		for search_paths in [r#"[""]"#, r#"["../bin"]"#, r#"["bin/.."]"#, r#"["/opt"]"#] {
-			let body = formatdoc! {r#"
-			[tools]
-			"github:owner/repo" = {{ version = "1", search_paths = {search_paths} }}
-			"#};
-			let config = _config("outpost.toml", &body);
-			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidSearchPaths { .. })), "{search_paths}");
-		}
-	}
-
-	#[test]
 	fn rejects_invalid_exposed() {
 		let body = indoc! {r#"
 		[tools]
@@ -535,6 +523,102 @@ mod tests {
 			let config = _config("outpost.toml", &body);
 			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidRenameShims { .. })), "{rename_shims}");
 		}
+	}
+}
+
+#[cfg(test)]
+mod search_paths_tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::tests::_config;
+	use super::*;
+
+	#[test]
+	fn parses_search_paths() {
+		let body = indoc! {r#"
+		[tools]
+		"github:owner/mixed" = { version = "1", search_paths = [".", "./bin"] }
+		"github:owner/nested" = { version = "1", search_paths = ["./bin", "lib/bin"] }
+		"github:owner/root" = { version = "1", search_paths = ["."] }
+		"github:owner/unset" = { version = "1", search_paths = [] }
+		"#};
+		let config = _config("outpost.toml", body);
+		let requests = requests(&[config]).unwrap();
+		let search_paths: Vec<_> = requests.iter().map(|request| request.tool.search_paths()).collect();
+		// dots are dropped so . is the install root and an empty list keeps the default
+		let expected: [&[PathBuf]; 4] = [
+			&[PathBuf::new(), PathBuf::from("bin")],
+			&[PathBuf::from("bin"), PathBuf::from("lib/bin")],
+			&[PathBuf::new()],
+			&[PathBuf::new()],
+		];
+		assert_eq!(search_paths, expected);
+	}
+
+	#[test]
+	fn rejects_invalid_search_paths() {
+		for search_paths in [r#"[""]"#, r#"["../bin"]"#, r#"["bin/.."]"#, r#"["/opt"]"#] {
+			let body = formatdoc! {r#"
+			[tools]
+			"github:owner/repo" = {{ version = "1", search_paths = {search_paths} }}
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidSearchPaths { .. })), "{search_paths}");
+		}
+	}
+}
+
+#[cfg(test)]
+mod java_tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::tests::_config;
+	use super::*;
+
+	fn _request(version: Version) -> ToolRequest {
+		ToolRequest {
+			origin: PathBuf::from("outpost.toml"),
+			tool: RequestedTool::Java(JavaRequest {
+				distribution: JavaDistribution::Temurin,
+				version,
+				search_paths: java::search_paths(),
+			}),
+		}
+	}
+
+	#[test]
+	fn parses_java_distributions() {
+		for (input, version) in [
+			(r#""temurin-21""#, Version::parse("21")),
+			(r#""temurin-latest""#, Version::Latest),
+			(r#""=temurin-21.0.13.1+2""#, Version::Exact("21.0.13.1+2".to_owned())),
+			(r#"{ version = "temurin-21" }"#, Version::parse("21")),
+		] {
+			let body = formatdoc! {r#"
+			[tools]
+			"core:java" = {input}
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert_eq!(requests(&[config]).unwrap(), vec![_request(version)], "{input}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_distribution() {
+		for version in ["21", "temurin", "openjdk-21"] {
+			let body = formatdoc! {r#"
+			[tools]
+			"core:java" = "{version}"
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidDistribution { .. })), "{version}");
+		}
+		let body = indoc! {r#"
+		[tools]
+		"core:java" = "temurin-"
+		"#};
+		let config = _config("outpost.toml", body);
+		assert!(matches!(requests(&[config]), Err(ToolRequestError::EmptyVersion { .. })));
 	}
 }
 
@@ -586,6 +670,20 @@ mod python_tests {
 				"{key} should be rejected"
 			);
 		}
+	}
+
+	#[test]
+	fn replaces_default_search_paths() {
+		let body = indoc! {r#"
+		[tools]
+		"core:python+debug" = "3.14"
+		"core:python+freethreaded+debug" = { version = "3.14", search_paths = ["install/bin"] }
+		"#};
+		let config = _config("outpost.toml", body);
+		let requests = requests(&[config]).unwrap();
+		// debug builds default to the install folder of the full archive
+		assert_eq!(requests[0].tool.search_paths(), [PathBuf::from("install")]);
+		assert_eq!(requests[1].tool.search_paths(), [PathBuf::from("install/bin")]);
 	}
 }
 

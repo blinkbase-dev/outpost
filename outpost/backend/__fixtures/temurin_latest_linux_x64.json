@@ -1,0 +1,54 @@
+[
+	{
+		"binaries": [
+			{
+				"architecture": "x64",
+				"download_count": 128125,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "linux",
+				"package": {
+					"checksum": "005e57ee860978acfeeff1be2b30f770664fe2b941e9b803c61c76992086d107",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 128125,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 142746421
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-18T10:09:13Z"
+			}
+		],
+		"download_count": 191140,
+		"id": "RE_kwDOQ0GVfs4az3Cg.v1dbqPypLUDo1w==",
+		"release_link": "https://github.com/adoptium/temurin27-binaries/releases/tag/jdk-27.0.1.1%2B4",
+		"release_name": "jdk-27.0.1.1+4",
+		"release_notes": {
+			"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27-jdk-release-notes_27.0.1.1_4.json",
+			"name": "OpenJDK27-jdk-release-notes_27.0.1.1_4.json",
+			"size": 5768
+		},
+		"release_type": "ga",
+		"source": {
+			"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk-sources_27.0.1.1_4.tar.gz",
+			"name": "OpenJDK27U-jdk-sources_27.0.1.1_4.tar.gz",
+			"size": 122473478
+		},
+		"timestamp": "2026-11-18T10:08:11Z",
+		"updated_at": "2026-11-30T14:12:47Z",
+		"vendor": "eclipse",
+		"version_data": {
+			"build": 4,
+			"major": 27,
+			"minor": 0,
+			"openjdk_version": "27.0.1.1+4",
+			"patch": 1,
+			"security": 1,
+			"semver": "27.0.1+100000004"
+		}
+	}
+]

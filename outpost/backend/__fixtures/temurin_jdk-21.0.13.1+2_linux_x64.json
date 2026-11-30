@@ -1,0 +1,53 @@
+{
+	"binaries": [
+		{
+			"architecture": "x64",
+			"download_count": 968312,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "linux",
+			"package": {
+				"checksum": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 968312,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 207869899
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-18T21:07:44Z"
+		}
+	],
+	"download_count": 2485517,
+	"id": "RE_kwDOI-qQc84a1XTg.F5WAdUVANxCMdQ==",
+	"release_link": "https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2",
+	"release_name": "jdk-21.0.13.1+2",
+	"release_notes": {
+		"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21-jdk-release-notes_21.0.13.1_2.json",
+		"name": "OpenJDK21-jdk-release-notes_21.0.13.1_2.json",
+		"size": 6473
+	},
+	"release_type": "ga",
+	"source": {
+		"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+		"name": "OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+		"size": 115300994
+	},
+	"timestamp": "2026-11-18T15:41:19Z",
+	"updated_at": "2026-11-21T12:15:12Z",
+	"vendor": "eclipse",
+	"version_data": {
+		"build": 2,
+		"major": 21,
+		"minor": 0,
+		"openjdk_version": "21.0.13.1+2-LTS",
+		"optional": "LTS",
+		"patch": 1,
+		"security": 13,
+		"semver": "21.0.13+100000002.0.LTS"
+	}
+}
