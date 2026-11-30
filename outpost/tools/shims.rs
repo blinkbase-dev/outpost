@@ -9,7 +9,7 @@ use super::archive::ToolResolutionSet;
 use super::catalog::{InstallationItem, Installations};
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
-use crate::config::state::{GithubShim, NodeShim, PythonShim, ShimEntry, State, StateError};
+use crate::config::state::{GithubShim, JavaShim, NodeShim, PythonShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -30,7 +30,12 @@ use windows_import::*;
 pub(crate) fn index_installed_binaries(
 	state: &mut State, tools_dir: &Path, installations: &Installations<'_>, groups: &[ToolResolutionSet],
 ) -> Result<(), ShimError> {
-	let mut indexed = candidates::find_binaries_by_tool(tools_dir, groups.iter().map(|group| group.install_path.as_path()))?;
+	// bundle each new install with its search paths
+	let installs = groups.iter().filter_map(|group| {
+		let (install_path, items) = installations.get_key_value(group.install_path.as_path())?;
+		Some((*install_path, _search_paths(items)))
+	});
+	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
 	for (install_path, binaries) in &mut indexed {
 		let Some(items) = installations.get(install_path.as_path()) else {
 			continue;
@@ -43,7 +48,8 @@ pub(crate) fn index_installed_binaries(
 }
 
 pub(crate) fn index_binaries(state: &mut State, tools_dir: &Path, installations: &Installations<'_>) -> Result<(), ShimError> {
-	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installations.keys().copied())?;
+	let installs = installations.iter().map(|(install_path, items)| (*install_path, _search_paths(items)));
+	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
 	for (install_path, items) in installations {
 		let Some(binaries) = indexed.get_mut(*install_path) else {
 			continue;
@@ -52,6 +58,19 @@ pub(crate) fn index_binaries(state: &mut State, tools_dir: &Path, installations:
 	}
 	state.binaries = indexed;
 	Ok(())
+}
+
+fn _search_paths<'a>(items: &[InstallationItem<'a>]) -> Vec<&'a Path> {
+	let mut search_paths = Vec::new();
+	// an install shared by several requests is searched under every path any of them lists
+	for request in items.iter().flat_map(|item| item.requests.iter().copied()) {
+		search_paths.extend(request.tool.search_paths().iter().map(PathBuf::as_path)); // duplicates are fine since the walk skips visited directories
+	}
+	// a locked install with no request falls back to the install root
+	if search_paths.is_empty() {
+		search_paths.push(Path::new(""));
+	}
+	search_paths
 }
 
 fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> Option<Vec<(&'a ToolRequest, &'a str)>> {
@@ -67,7 +86,7 @@ fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) ->
 				specified = true;
 				patterns.extend(exposed.iter().map(|pattern| (request, pattern.as_str())));
 			}
-			RequestedTool::Node(_) | RequestedTool::Python(_) => {}
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => {}
 		}
 	}
 	specified.then_some(patterns)
@@ -260,6 +279,14 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 							binary: binary.to_path_buf(),
 						}));
 					}
+					LockedTool::Java(lock) => {
+						shims.entry(name.clone()).or_default().push(ShimEntry::Java(JavaShim {
+							distribution: lock.distribution,
+							requested: lock.requested.clone(),
+							install_path: install_path.to_path_buf(),
+							binary: binary.to_path_buf(),
+						}));
+					}
 					LockedTool::Node(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Node(NodeShim {
 							requested: lock.requested.clone(),
@@ -269,8 +296,8 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 					}
 					LockedTool::Python(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Python(PythonShim {
-							requested: lock.requested.clone(),
 							variant: lock.variant,
+							requested: lock.requested.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
@@ -309,7 +336,7 @@ fn _compile_rename_shims(items: &[InstallationItem<'_>]) -> Result<Option<(GlobS
 		for request in &item.requests {
 			let rename_shims = match &request.tool {
 				RequestedTool::Github(req) => req.rename_shims.as_ref(),
-				RequestedTool::Node(_) | RequestedTool::Python(_) => None,
+				RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => None,
 			};
 			let Some(rename_shims) = rename_shims else {
 				continue;

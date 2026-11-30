@@ -6,12 +6,13 @@ use reqwest::Client;
 use tokio::sync::Semaphore;
 
 use crate::backend::github::{GithubBackend, GithubOptions};
+use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
 use crate::backend::python::{self, PythonBackend, PythonOptions};
 use crate::config::{loader, locate, state};
 use crate::tools::archive::{self, ToolResolution, ToolResolutionSet};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, GithubLock, Identity, Lock, LockedTool, NodeLock, PythonLock};
+use crate::tools::lock::{self, GithubLock, Identity, JavaLock, Lock, LockedTool, NodeLock, PythonLock};
 use crate::tools::resolution_cache::{ResolutionCache, ResolutionCacheError};
 use crate::tools::tool_request::{self, RequestedTool, ToolRequestSet};
 use crate::tools::{shims, status};
@@ -79,6 +80,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	for tool in &lock.tools[lock.tools.len() - installed.len()..] {
 		match tool {
 			LockedTool::Github(lock) => println!("github:{} {} {}", lock.full_name, lock.tag_name, tools_dir.join(&lock.install_path).display()),
+			LockedTool::Java(lock) => println!("core:java {}-{} {}", lock.distribution, lock.version, tools_dir.join(&lock.install_path).display()),
 			LockedTool::Node(lock) => println!("core:node {} {}", lock.version, tools_dir.join(&lock.install_path).display()),
 			LockedTool::Python(lock) => println!(
 				"core:{} {} {}",
@@ -98,6 +100,9 @@ pub(crate) fn install() -> Result<(), Error> {
 			match &request.tool {
 				RequestedTool::Github(req) => {
 					eprintln!("github:{} {}: {error}", req.full_name, req.version.display_with_lane(&req.lane));
+				}
+				RequestedTool::Java(req) => {
+					eprintln!("core:java {}: {error}", req.version.display_with_lane(&format!("{}-", req.distribution)));
 				}
 				RequestedTool::Node(req) => {
 					eprintln!("core:node {}: {error}", req.version);
@@ -132,6 +137,7 @@ async fn resolve_parallel(
 	let semaphore = Arc::new(Semaphore::new(8));
 	let mut handles = Vec::with_capacity(requests.len());
 	let github_options = Arc::new(GithubOptions::from_process());
+	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()));
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()));
 	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()));
 	for (index, request) in requests.into_iter().enumerate() {
@@ -153,6 +159,7 @@ async fn resolve_parallel(
 		let semaphore = Arc::clone(&semaphore);
 		let http = http.clone();
 		let github_options = Arc::clone(&github_options);
+		let java_backend = Arc::clone(&java_backend);
 		let node_backend = Arc::clone(&node_backend);
 		let python_backend = Arc::clone(&python_backend);
 		let progress = Arc::clone(&progress);
@@ -170,6 +177,7 @@ async fn resolve_parallel(
 						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(&req.api_url));
 						backend.resolve(req).await.map_err(Error::from)
 					}
+					RequestedTool::Java(req) => java_backend.resolve(req).await.map_err(Error::from),
 					RequestedTool::Node(req) => node_backend.resolve(req).await.map_err(Error::from),
 					RequestedTool::Python(req) => python_backend.resolve(req).await.map_err(Error::from),
 				},
@@ -214,6 +222,7 @@ fn _progress_list(requests: &[ToolRequestSet]) -> (Arc<progress_list::ProgressLi
 		.iter()
 		.map(|request| match &request.tool {
 			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, request.version.display_with_lane(&request.lane)),
+			RequestedTool::Java(request) => format!("core:java {}", request.version.display_with_lane(&format!("{}-", request.distribution))),
 			RequestedTool::Node(request) => format!("core:node {}", request.version),
 			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), request.version),
 		})
@@ -239,6 +248,7 @@ fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBa
 		.iter()
 		.map(|group| match &group.requests[0].tool {
 			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, group.resolution.version()),
+			RequestedTool::Java(request) => format!("core:java {}-{}", request.distribution, group.resolution.version()),
 			RequestedTool::Node(_) => format!("core:node {}", group.resolution.version()),
 			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), group.resolution.version()),
 		})
@@ -271,19 +281,25 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 			tag_name: res.resolution.version().to_owned(),
 			install_path: res.install_path.clone(),
 		}),
+		RequestedTool::Java(req) => LockedTool::Java(JavaLock {
+			distribution: req.distribution,
+			requested: req.version.clone(),
+			version: res.resolution.version().to_owned(),
+			install_path: res.install_path.clone(),
+		}),
 		RequestedTool::Node(req) => LockedTool::Node(NodeLock {
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
 			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Python(req) => LockedTool::Python(PythonLock {
+			variant: req.variant,
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
 			build: match &res.resolution {
 				ToolResolution::Python(resolution) => resolution.build.clone(),
 				_ => unreachable!("a python request resolves to a python build"),
 			},
-			variant: req.variant,
 			install_path: res.install_path.clone(),
 		}),
 	};
@@ -308,6 +324,7 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 
 #[cfg(test)]
 mod resolve_tests {
+	use std::path::PathBuf;
 	use std::sync::Mutex;
 
 	use serde_json::json;
@@ -332,6 +349,7 @@ mod resolve_tests {
 				full_name: full_name.to_owned(),
 				lane: String::new(),
 				version: Version::parse("latest"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -435,6 +453,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse("1.0.0"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -481,6 +500,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse("latest"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -526,6 +546,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse("1.0.0"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -584,6 +605,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse("1.0.0"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -623,6 +645,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse("latest"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -634,6 +657,7 @@ mod tests {
 				full_name: "owner/repo".to_owned(),
 				lane: String::new(),
 				version: Version::parse("1.0.0"),
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),

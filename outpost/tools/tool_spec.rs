@@ -4,11 +4,13 @@ use regex::regex;
 
 use super::tool_request::RequestedTool;
 use super::version::Version;
+use crate::backend::java::JavaDistribution;
 use crate::backend::python::PythonVariant;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpec {
 	Github(GithubSpec),
+	Java(JavaSpec),
 	Node(NodeSpec),
 	Python(PythonSpec),
 }
@@ -46,22 +48,32 @@ impl ToolSpec {
 					Some((name, version)) => (name, Some(version)),
 					None => (rest, None),
 				};
-				let version = match version.map(Version::parse_with_lane) {
-					// a lane on a tool without lanes is a mistake, not part of an exact version
-					Some((lane, _)) if !lane.is_empty() => return Err(ToolSpecError::UnexpectedLane(spec.to_owned())),
-					Some((_, None)) => return Err(ToolSpecError::EmptyVersion(spec.to_owned())),
-					Some((_, version)) => version,
-					None => None,
-				};
+				let version = version.map(Version::parse_with_lane);
 				match name {
-					"node" => Ok(Self::Node(NodeSpec { version })),
+					// the lane names the distribution as in temurin-21
+					"java" => {
+						let (distribution, version) = match version {
+							Some((lane, version)) => {
+								let distribution = JavaDistribution::from_lane(lane).ok_or_else(|| ToolSpecError::InvalidDistribution(spec.to_owned()))?;
+								(Some(distribution), version)
+							}
+							None => (None, None),
+						};
+						Ok(Self::Java(JavaSpec { distribution, version }))
+					}
+					"node" => Ok(Self::Node(NodeSpec {
+						version: _version_without_lane(spec, version)?,
+					})),
 					name if name == "python" || name.starts_with("python+") => {
 						// a spec without a variant means the default build
 						let variant = match name.split_once('+') {
 							Some((_, variant)) => variant.parse().map_err(|()| ToolSpecError::InvalidVariant(spec.to_owned()))?,
 							None => PythonVariant::Default,
 						};
-						Ok(Self::Python(PythonSpec { version, variant }))
+						Ok(Self::Python(PythonSpec {
+							version: _version_without_lane(spec, version)?,
+							variant,
+						}))
 					}
 					_ => Err(ToolSpecError::InvalidFullName(name.to_owned())),
 				}
@@ -77,6 +89,9 @@ impl ToolSpec {
 					&& (spec.lane == req.lane || (spec.lane.is_empty() && spec.version.is_none()))
 					&& spec.version.as_ref().is_none_or(|version| version == &req.version)
 			}
+			(Self::Java(spec), RequestedTool::Java(req)) => {
+				spec.distribution.is_none_or(|distribution| distribution == req.distribution) && spec.version.as_ref().is_none_or(|version| version == &req.version)
+			}
 			(Self::Node(spec), RequestedTool::Node(req)) => spec.version.as_ref().is_none_or(|version| version == &req.version),
 			(Self::Python(spec), RequestedTool::Python(req)) => spec.variant == req.variant && spec.version.as_ref().is_none_or(|version| version == &req.version),
 			_ => false,
@@ -84,10 +99,26 @@ impl ToolSpec {
 	}
 }
 
+// a lane on a tool without lanes is a mistake, not part of an exact version
+fn _version_without_lane(spec: &str, version: Option<(&str, Option<Version>)>) -> Result<Option<Version>, ToolSpecError> {
+	match version {
+		Some((lane, _)) if !lane.is_empty() => Err(ToolSpecError::UnexpectedLane(spec.to_owned())),
+		Some((_, None)) => Err(ToolSpecError::EmptyVersion(spec.to_owned())),
+		Some((_, version)) => Ok(version),
+		None => Ok(None),
+	}
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct GithubSpec {
 	full_name: String,
 	lane: String,
+	version: Option<Version>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct JavaSpec {
+	distribution: Option<JavaDistribution>,
 	version: Option<Version>,
 }
 
@@ -109,6 +140,7 @@ pub(crate) enum ToolSpecError {
 	InvalidFullName(String),
 	UnexpectedLane(String),
 	EmptyVersion(String),
+	InvalidDistribution(String),
 	InvalidVariant(String),
 }
 
@@ -120,6 +152,7 @@ impl fmt::Display for ToolSpecError {
 			Self::InvalidFullName(name) => write!(f, "invalid tool name '{name}'"),
 			Self::UnexpectedLane(spec) => write!(f, "invalid tool spec '{spec}': this tool does not take a lane"),
 			Self::EmptyVersion(spec) => write!(f, "invalid tool spec '{spec}': empty version"),
+			Self::InvalidDistribution(spec) => write!(f, "invalid tool spec '{spec}': missing or unknown java distribution"),
 			Self::InvalidVariant(spec) => write!(f, "invalid tool spec '{spec}': unknown python variant"),
 		}
 	}
@@ -129,6 +162,8 @@ impl std::error::Error for ToolSpecError {}
 
 #[cfg(test)]
 mod tests {
+	use std::path::PathBuf;
+
 	use super::*;
 	use crate::tools::tool_request::GithubRequest;
 
@@ -146,6 +181,7 @@ mod tests {
 			full_name: "owner/repo".to_owned(),
 			lane: lane.to_owned(),
 			version,
+			search_paths: vec![PathBuf::new()],
 			exposed: None,
 			rename_shims: None,
 		})
@@ -222,6 +258,7 @@ mod tests {
 #[cfg(test)]
 mod python_tests {
 	use super::*;
+	use crate::backend::python;
 	use crate::tools::tool_request::PythonRequest;
 
 	fn _spec(version: Option<Version>, variant: PythonVariant) -> ToolSpec {
@@ -232,6 +269,7 @@ mod python_tests {
 		RequestedTool::Python(PythonRequest {
 			version: Version::parse("3.14"),
 			variant,
+			search_paths: python::search_paths(variant),
 		})
 	}
 

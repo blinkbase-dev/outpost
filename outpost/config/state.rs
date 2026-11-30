@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::java::JavaDistribution;
 use crate::backend::python::PythonVariant;
 use crate::tools::lock::Identity;
 use crate::tools::version::Version;
@@ -75,6 +76,7 @@ impl Default for State {
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum ShimEntry {
 	Github(GithubShim),
+	Java(JavaShim),
 	Node(NodeShim),
 	Python(PythonShim),
 }
@@ -88,12 +90,16 @@ impl ShimEntry {
 				lane: shim.lane.clone(),
 				version: shim.requested.clone(),
 			},
+			Self::Java(shim) => Identity::Java {
+				distribution: shim.distribution,
+				version: shim.requested.clone(),
+			},
 			Self::Node(shim) => Identity::Node {
 				version: shim.requested.clone(),
 			},
 			Self::Python(shim) => Identity::Python {
-				version: shim.requested.clone(),
 				variant: shim.variant,
+				version: shim.requested.clone(),
 			},
 		}
 	}
@@ -101,6 +107,7 @@ impl ShimEntry {
 	pub(crate) fn install_path(&self) -> &Path {
 		match self {
 			Self::Github(shim) => &shim.install_path,
+			Self::Java(shim) => &shim.install_path,
 			Self::Node(shim) => &shim.install_path,
 			Self::Python(shim) => &shim.install_path,
 		}
@@ -109,6 +116,7 @@ impl ShimEntry {
 	pub(crate) fn binary(&self) -> &Path {
 		match self {
 			Self::Github(shim) => &shim.binary,
+			Self::Java(shim) => &shim.binary,
 			Self::Node(shim) => &shim.binary,
 			Self::Python(shim) => &shim.binary,
 		}
@@ -127,6 +135,14 @@ pub(crate) struct GithubShim {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct JavaShim {
+	pub(crate) distribution: JavaDistribution,
+	pub(crate) requested: Version,
+	pub(crate) install_path: PathBuf,
+	pub(crate) binary: PathBuf,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct NodeShim {
 	pub(crate) requested: Version,
 	pub(crate) install_path: PathBuf,
@@ -135,8 +151,8 @@ pub(crate) struct NodeShim {
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct PythonShim {
-	pub(crate) requested: Version,
 	pub(crate) variant: PythonVariant,
+	pub(crate) requested: Version,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }

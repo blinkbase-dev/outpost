@@ -99,6 +99,11 @@ impl Prefix {
 			.map(|parts| Self { parts })
 	}
 
+	// java fetches releases by the first part and matches all parts against version data
+	pub(crate) fn parts(&self) -> &[u64] {
+		&self.parts
+	}
+
 	// a prefix longer than three parts matches nothing
 	pub(crate) fn matches_semver(&self, tag: &str) -> Option<Semver> {
 		let version = tag_version(tag)?;

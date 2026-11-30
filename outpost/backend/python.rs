@@ -50,10 +50,6 @@ impl PythonBackend {
 				arch: target.arch.to_owned(),
 			});
 		};
-		// full archives nest the install tree beside build artifacts
-		if download.url.contains("-full.") {
-			return Err(PythonError::UnsupportedLayout(download.url));
-		}
 		let size = self.client.size(&download.url).await?;
 		let format = ArchiveFormat::from_name(&download.url).ok_or_else(|| PythonError::UnsupportedFormat(download.url.clone()))?;
 		let sha256 = download.sha256.ok_or_else(|| PythonError::MissingChecksum(download.url.clone()))?;
@@ -92,6 +88,14 @@ pub(crate) fn install_path(version: &str, variant: PythonVariant) -> PathBuf {
 		PythonVariant::Default => PathBuf::from(format!("core_python/{}", tag_component(version))),
 		// a variant installs beside the default build of the same version
 		variant => PathBuf::from(format!("core_python/{}", tag_component(&format!("{version}+{variant}")))),
+	}
+}
+
+// debug builds ship only full archives which keep the install beside build artifacts
+pub(crate) fn search_paths(variant: PythonVariant) -> Vec<PathBuf> {
+	match variant {
+		PythonVariant::Debug | PythonVariant::FreethreadedDebug => vec![PathBuf::from("install")],
+		PythonVariant::Default | PythonVariant::Freethreaded => vec![PathBuf::new()],
 	}
 }
 
@@ -262,7 +266,6 @@ pub(crate) enum PythonError {
 	NoMatchingVersion(String),
 	UnsupportedPlatform { version: String, os: String, arch: String },
 	UnsupportedFormat(String),
-	UnsupportedLayout(String),
 	MissingChecksum(String),
 	MissingSize(String),
 }
@@ -288,7 +291,6 @@ impl fmt::Display for PythonError {
 			Self::NoMatchingVersion(version) => write!(f, "no python release found matching version '{version}'"),
 			Self::UnsupportedPlatform { version, os, arch } => write!(f, "no python {version} build for {os} {arch}"),
 			Self::UnsupportedFormat(url) => write!(f, "python download '{url}' has an unsupported archive format"),
-			Self::UnsupportedLayout(url) => write!(f, "python download '{url}' uses the full archive layout which is not supported yet"),
 			Self::MissingChecksum(url) => write!(f, "python metadata has no checksum for '{url}'"),
 			Self::MissingSize(url) => write!(f, "python download returned no size for '{url}'"),
 		}
@@ -304,7 +306,6 @@ impl std::error::Error for PythonError {
 			Self::NoMatchingVersion(_) => None,
 			Self::UnsupportedPlatform { .. } => None,
 			Self::UnsupportedFormat(_) => None,
-			Self::UnsupportedLayout(_) => None,
 			Self::MissingChecksum(_) => None,
 			Self::MissingSize(_) => None,
 		}
@@ -346,6 +347,7 @@ mod tests {
 		let request = PythonRequest {
 			version: Version::parse("3.14.10"),
 			variant: PythonVariant::Default,
+			search_paths: search_paths(PythonVariant::Default),
 		};
 		let targets = [
 			_target("linux", "x86_64", "gnu"),
@@ -426,6 +428,7 @@ mod tests {
 		let request = |variant| PythonRequest {
 			version: Version::parse("3.14.10"),
 			variant,
+			search_paths: search_paths(variant),
 		};
 		// freethreaded ships an install only archive like the default build
 		let res = backend.resolve(&request(PythonVariant::Freethreaded)).await.unwrap();
@@ -439,9 +442,16 @@ mod tests {
 			(PythonVariant::FreethreadedDebug, "cpython-3.14.10+freethreaded+debug-linux-x86_64-gnu"),
 		];
 		for (variant, key) in expected {
-			let error = backend.resolve(&request(variant)).await.err().unwrap();
-			let expected_url = format!("{}{}", server.uri(), archive_path(key));
-			assert!(matches!(&error, PythonError::UnsupportedLayout(url) if *url == expected_url), "{error}");
+			let debug_path = archive_path(key);
+			Mock::given(method("HEAD"))
+				.and(path(debug_path.as_str()))
+				.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
+				.mount(&server)
+				.await;
+			let res = backend.resolve(&request(variant)).await.unwrap();
+			assert_eq!(res.url(), format!("{}{debug_path}", server.uri()), "{variant:?}");
+			assert_eq!(res.format(), &ArchiveFormat::TarZst, "{variant:?}");
+			assert_eq!(Some(res.checksum()), downloads[key].sha256.as_deref(), "{variant:?}");
 		}
 	}
 
@@ -470,6 +480,7 @@ mod tests {
 		let request = |version| PythonRequest {
 			version: Version::parse(version),
 			variant: PythonVariant::Default,
+			search_paths: search_paths(PythonVariant::Default),
 		};
 		let (exact, prefix) = (request("3.14.10"), request("3.13"));
 		// install resolves requests concurrently so both wait on one download

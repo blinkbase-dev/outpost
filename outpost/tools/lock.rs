@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::java::{self, JavaDistribution};
 use crate::backend::python::{self, PythonVariant};
 use crate::backend::{github, node};
 use crate::tools::version::Version;
@@ -64,7 +65,7 @@ pub(crate) fn read_unverified(data_dir: &Path) -> Result<Lock, LockError> {
 			for tool in &mut lock.tools {
 				match tool {
 					LockedTool::Github(lock) => lock.full_name.make_ascii_lowercase(),
-					LockedTool::Node(_) | LockedTool::Python(_) => {}
+					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Python(_) => {}
 				}
 			}
 			Ok(lock)
@@ -135,12 +136,16 @@ pub(crate) enum Identity {
 		lane: String,
 		version: Version,
 	},
+	Java {
+		distribution: JavaDistribution,
+		version: Version,
+	},
 	Node {
 		version: Version,
 	},
 	Python {
-		version: Version,
 		variant: PythonVariant,
+		version: Version,
 	},
 }
 
@@ -150,6 +155,7 @@ impl Identity {
 	pub(crate) fn identity_key(&self) -> String {
 		match self {
 			Self::Github { api_url, full_name, lane, .. } => format!("github:{api_url}:{full_name}@{lane}"),
+			Self::Java { .. } => "core:java".to_owned(),
 			Self::Node { .. } => "core:node".to_owned(),
 			Self::Python { .. } => "core:python".to_owned(),
 		}
@@ -159,6 +165,7 @@ impl Identity {
 	// when the same variant is installed at another version
 	pub(crate) fn variant_key(&self) -> String {
 		match self {
+			Self::Java { distribution, .. } => format!("core:java@{distribution}-"),
 			Self::Python { variant, .. } if *variant != PythonVariant::Default => format!("core:python+{variant}"),
 			_ => self.identity_key(),
 		}
@@ -180,8 +187,9 @@ impl fmt::Display for Identity {
 				}
 				Ok(())
 			}
+			Self::Java { distribution, version } => write!(f, "core:java@{}", version.display_with_lane(&format!("{distribution}-"))),
 			Self::Node { version } => write!(f, "core:node@{version}"),
-			Self::Python { version, variant } => write!(f, "core:{}@{version}", python::full_name(*variant)),
+			Self::Python { variant, version } => write!(f, "core:{}@{version}", python::full_name(*variant)),
 		}
 	}
 }
@@ -190,6 +198,7 @@ impl fmt::Display for Identity {
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum LockedTool {
 	Github(GithubLock),
+	Java(JavaLock),
 	Node(NodeLock),
 	Python(PythonLock),
 }
@@ -203,12 +212,16 @@ impl LockedTool {
 				lane: lock.lane.clone(),
 				version: lock.requested.clone(),
 			},
+			Self::Java(lock) => Identity::Java {
+				distribution: lock.distribution,
+				version: lock.requested.clone(),
+			},
 			Self::Node(lock) => Identity::Node {
 				version: lock.requested.clone(),
 			},
 			Self::Python(lock) => Identity::Python {
-				version: lock.requested.clone(),
 				variant: lock.variant,
+				version: lock.requested.clone(),
 			},
 		}
 	}
@@ -216,6 +229,7 @@ impl LockedTool {
 	pub(crate) fn install_path(&self) -> &Path {
 		match self {
 			Self::Github(lock) => &lock.install_path,
+			Self::Java(lock) => &lock.install_path,
 			Self::Node(lock) => &lock.install_path,
 			Self::Python(lock) => &lock.install_path,
 		}
@@ -224,6 +238,7 @@ impl LockedTool {
 	pub(crate) fn version(&self) -> &str {
 		match self {
 			Self::Github(lock) => &lock.tag_name,
+			Self::Java(lock) => &lock.version,
 			Self::Node(lock) => &lock.version,
 			Self::Python(lock) => &lock.version,
 		}
@@ -232,6 +247,7 @@ impl LockedTool {
 	pub(crate) fn expected_install_path(&self) -> PathBuf {
 		match self {
 			Self::Github(lock) => github::install_path(&lock.api_url, &lock.full_name, &lock.tag_name),
+			Self::Java(lock) => java::install_path(&lock.version, lock.distribution),
 			Self::Node(lock) => node::install_path(&lock.version),
 			Self::Python(lock) => python::install_path(&lock.version, lock.variant),
 		}
@@ -240,6 +256,7 @@ impl LockedTool {
 	fn install_prefix_matches(&self, other: &Self) -> bool {
 		match (self, other) {
 			(Self::Github(lock), Self::Github(other)) => lock.api_url == other.api_url && lock.full_name == other.full_name,
+			(Self::Java(_), Self::Java(_)) => true,
 			(Self::Node(_), Self::Node(_)) => true,
 			(Self::Python(_), Self::Python(_)) => true,
 			_ => false,
@@ -259,6 +276,14 @@ pub(crate) struct GithubLock {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct JavaLock {
+	pub(crate) distribution: JavaDistribution,
+	pub(crate) requested: Version,
+	pub(crate) version: String,
+	pub(crate) install_path: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NodeLock {
 	pub(crate) requested: Version,
 	pub(crate) version: String,
@@ -267,10 +292,10 @@ pub(crate) struct NodeLock {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PythonLock {
+	pub(crate) variant: PythonVariant,
 	pub(crate) requested: Version,
 	pub(crate) version: String,
 	pub(crate) build: String,
-	pub(crate) variant: PythonVariant,
 	pub(crate) install_path: PathBuf,
 }
 

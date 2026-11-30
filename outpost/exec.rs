@@ -41,12 +41,16 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			let matches = lock.api_url == req.api_url && lock.full_name == req.full_name && lock.lane == req.lane && lock.requested == req.version;
 			matches.then_some((&lock.install_path, &lock.tag_name))
 		}
+		(RequestedTool::Java(req), lock::LockedTool::Java(lock)) => {
+			let matches = lock.distribution == req.distribution && lock.requested == req.version;
+			matches.then_some((&lock.install_path, &lock.version))
+		}
 		(RequestedTool::Node(req), lock::LockedTool::Node(lock)) => {
 			let matches = lock.requested == req.version;
 			matches.then_some((&lock.install_path, &lock.version))
 		}
 		(RequestedTool::Python(req), lock::LockedTool::Python(lock)) => {
-			let matches = lock.requested == req.version && lock.variant == req.variant;
+			let matches = lock.variant == req.variant && lock.requested == req.version;
 			matches.then_some((&lock.install_path, &lock.version))
 		}
 		_ => None,
@@ -69,7 +73,12 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let matches = if binary_path.components().count() > 1 && binary_path.components().all(|component| matches!(component, Component::Normal(_))) {
 		vec![install_dir.join(binary_path)]
 	} else {
-		candidates::find_binaries_cached(&install_dir, binary, state.binaries.get(install_path).map(Vec::as_slice))?
+		candidates::find_binaries_cached(
+			&install_dir,
+			request.tool.search_paths(),
+			binary,
+			state.binaries.get(install_path).map(Vec::as_slice),
+		)?
 	};
 	let path = match matches.as_slice() {
 		[path] => path,
@@ -147,6 +156,7 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 	for entry in shims {
 		message.push_str(&match entry {
 			ShimEntry::Github(shim) => format!("\n  github:{} {}", shim.full_name, shim.requested.display_with_lane(&shim.lane)),
+			ShimEntry::Java(shim) => format!("\n  core:java {}", shim.requested.display_with_lane(&format!("{}-", shim.distribution))),
 			ShimEntry::Node(shim) => format!("\n  core:node {}", shim.requested),
 			ShimEntry::Python(shim) => format!("\n  core:{} {}", python::full_name(shim.variant), shim.requested),
 		});

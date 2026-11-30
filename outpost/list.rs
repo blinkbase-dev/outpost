@@ -22,6 +22,11 @@ pub(crate) fn list() -> Result<(), Error> {
 	for entry in &report.requested {
 		let (tool, requested, origin) = match &entry.tool {
 			RequestedTool::Github(req) => (format!("github:{}", req.full_name), req.version.display_with_lane(&req.lane), req.api_url.clone()),
+			RequestedTool::Java(req) => (
+				"core:java".to_owned(),
+				req.version.display_with_lane(&format!("{}-", req.distribution)),
+				String::new(),
+			),
 			RequestedTool::Node(req) => ("core:node".to_owned(), req.version.to_string(), String::new()),
 			RequestedTool::Python(req) => (format!("core:{}", python::full_name(req.variant)), req.version.to_string(), String::new()),
 		};
@@ -49,6 +54,15 @@ pub(crate) fn list() -> Result<(), Error> {
 					format!("{} (missing)", lock.tag_name)
 				};
 				(format!("github:{}", lock.full_name), version, lock.api_url.clone())
+			}
+			LockedTool::Java(lock) => {
+				let version = format!("{}-{}", lock.distribution, lock.version);
+				let version = if tools_dir.join(&lock.install_path).exists() {
+					version
+				} else {
+					format!("{version} (missing)")
+				};
+				("core:java".to_owned(), version, String::new())
 			}
 			LockedTool::Node(lock) => {
 				let version = if tools_dir.join(&lock.install_path).exists() {

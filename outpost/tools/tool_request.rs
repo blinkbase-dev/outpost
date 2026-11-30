@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use regex::regex;
 
 use super::lock::{Identity, LockedTool};
 use super::version::Version;
+use crate::backend::java::JavaDistribution;
 use crate::backend::python::PythonVariant;
-use crate::backend::{github, node, python};
+use crate::backend::{github, java, node, python};
 use crate::config::loader::{ConfigFile, ToolOptions};
 
 pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolRequestError> {
@@ -32,6 +33,7 @@ pub(crate) struct ToolRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RequestedTool {
 	Github(GithubRequest),
+	Java(JavaRequest),
 	Node(NodeRequest),
 	Python(PythonRequest),
 }
@@ -45,10 +47,14 @@ impl RequestedTool {
 				lane: req.lane.clone(),
 				version: req.version.clone(),
 			},
+			Self::Java(req) => Identity::Java {
+				distribution: req.distribution,
+				version: req.version.clone(),
+			},
 			Self::Node(req) => Identity::Node { version: req.version.clone() },
 			Self::Python(req) => Identity::Python {
-				version: req.version.clone(),
 				variant: req.variant,
+				version: req.version.clone(),
 			},
 		}
 	}
@@ -56,14 +62,25 @@ impl RequestedTool {
 	pub(crate) fn install_path(&self, version: &str) -> PathBuf {
 		match self {
 			Self::Github(req) => github::install_path(&req.api_url, &req.full_name, version),
+			Self::Java(req) => java::install_path(version, req.distribution),
 			Self::Node(_) => node::install_path(version),
 			Self::Python(req) => python::install_path(version, req.variant),
+		}
+	}
+
+	pub(crate) fn search_paths(&self) -> &[PathBuf] {
+		match self {
+			Self::Github(req) => &req.search_paths,
+			Self::Java(req) => &req.search_paths,
+			Self::Node(req) => &req.search_paths,
+			Self::Python(req) => &req.search_paths,
 		}
 	}
 
 	pub(crate) fn install_prefix_matches(&self, other: &Self) -> bool {
 		match (self, other) {
 			(Self::Github(req), Self::Github(other)) => req.api_url == other.api_url && req.full_name == other.full_name,
+			(Self::Java(_), Self::Java(_)) => true,
 			(Self::Node(_), Self::Node(_)) => true,
 			(Self::Python(_), Self::Python(_)) => true,
 			_ => false,
@@ -73,6 +90,7 @@ impl RequestedTool {
 	pub(crate) fn install_prefix_matches_locked(&self, locked: &LockedTool) -> bool {
 		match (self, locked) {
 			(Self::Github(req), LockedTool::Github(lock)) => req.api_url == lock.api_url && req.full_name == lock.full_name,
+			(Self::Java(_), LockedTool::Java(_)) => true,
 			(Self::Node(_), LockedTool::Node(_)) => true,
 			(Self::Python(_), LockedTool::Python(_)) => true,
 			_ => false,
@@ -100,17 +118,57 @@ impl RequestedTool {
 						key: key.to_owned(),
 					});
 				};
+				let search_paths = _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?;
+				// reject blank patterns since they cannot match a binary
+				for pattern in table.exposed.iter().flatten() {
+					if pattern.trim().is_empty() {
+						return Err(ToolRequestError::InvalidExposed {
+							path: path.to_path_buf(),
+							key: key.to_owned(),
+						});
+					}
+				}
+				// sources are globs matched against install-relative paths and targets are plain shim names
+				for (source, target) in table.rename_shims.iter().flatten() {
+					if source.trim().is_empty() || target.trim().is_empty() || !_is_plain_name(target) {
+						return Err(ToolRequestError::InvalidRenameShims {
+							path: path.to_path_buf(),
+							key: key.to_owned(),
+						});
+					}
+				}
 				Ok(Self::Github(GithubRequest {
 					api_url: table.api_url.clone(),
 					full_name: full_name.to_ascii_lowercase(),
 					lane: lane.to_owned(),
 					version,
+					search_paths,
 					exposed: table.exposed.clone(),
 					rename_shims: table.rename_shims.clone(),
 				}))
 			}
+			ToolOptions::Java(table) => {
+				// the lane names the distribution as in temurin-21
+				let (lane, version) = Version::parse_with_lane(&table.version);
+				let distribution = JavaDistribution::from_lane(lane).ok_or_else(|| ToolRequestError::InvalidDistribution {
+					path: path.to_path_buf(),
+					key: key.to_owned(),
+				})?;
+				let Some(version) = version else {
+					return Err(ToolRequestError::EmptyVersion {
+						path: path.to_path_buf(),
+						key: key.to_owned(),
+					});
+				};
+				Ok(Self::Java(JavaRequest {
+					distribution,
+					version,
+					search_paths: _search_paths(path, key, table.search_paths.as_deref(), java::search_paths)?,
+				}))
+			}
 			ToolOptions::Node(table) => Ok(Self::Node(NodeRequest {
 				version: _version_without_lane(path, key, &table.version)?,
+				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?,
 			})),
 			ToolOptions::Python(table) => {
 				// each variant is its own key so both builds can be requested together
@@ -124,6 +182,7 @@ impl RequestedTool {
 				Ok(Self::Python(PythonRequest {
 					version: _version_without_lane(path, key, &table.version)?,
 					variant,
+					search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
 				}))
 			}
 		}
@@ -145,25 +204,69 @@ fn _version_without_lane(path: &Path, key: &str, input: &str) -> Result<Version,
 	}
 }
 
+// search paths stay inside the install folder and dots are dropped so found paths stay plain
+fn _search_paths(path: &Path, key: &str, search_paths: Option<&[String]>, default: impl FnOnce() -> Vec<PathBuf>) -> Result<Vec<PathBuf>, ToolRequestError> {
+	// an empty list reads as unset
+	let Some(search_paths) = search_paths.filter(|search_paths| !search_paths.is_empty()) else {
+		return Ok(default());
+	};
+	let invalid = || ToolRequestError::InvalidSearchPaths {
+		path: path.to_path_buf(),
+		key: key.to_owned(),
+	};
+	let mut plain = Vec::with_capacity(search_paths.len());
+	for search_path in search_paths {
+		if search_path.trim().is_empty() {
+			return Err(invalid());
+		}
+		let mut normal = PathBuf::new();
+		// a leading . is dropped while .. and roots would leave the install folder
+		for component in Path::new(search_path).components() {
+			match component {
+				Component::Normal(part) => normal.push(part),
+				Component::CurDir => {}
+				_ => return Err(invalid()),
+			}
+		}
+		plain.push(normal);
+	}
+	Ok(plain)
+}
+
+fn _is_plain_name(name: &str) -> bool {
+	let mut components = Path::new(name).components();
+	matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GithubRequest {
 	pub(crate) api_url: String,
 	pub(crate) full_name: String,
 	pub(crate) lane: String,
 	pub(crate) version: Version,
+	pub(crate) search_paths: Vec<PathBuf>,
 	pub(crate) exposed: Option<Vec<String>>,
 	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct JavaRequest {
+	pub(crate) distribution: JavaDistribution,
+	pub(crate) version: Version,
+	pub(crate) search_paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NodeRequest {
 	pub(crate) version: Version,
+	pub(crate) search_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PythonRequest {
 	pub(crate) version: Version,
 	pub(crate) variant: PythonVariant,
+	pub(crate) search_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -198,7 +301,11 @@ pub(crate) enum ToolRequestError {
 	InvalidFullName { path: PathBuf, key: String },
 	UnexpectedLane { path: PathBuf, key: String },
 	EmptyVersion { path: PathBuf, key: String },
+	InvalidDistribution { path: PathBuf, key: String },
 	InvalidVariant { path: PathBuf, key: String },
+	InvalidSearchPaths { path: PathBuf, key: String },
+	InvalidExposed { path: PathBuf, key: String },
+	InvalidRenameShims { path: PathBuf, key: String },
 }
 
 impl fmt::Display for ToolRequestError {
@@ -207,7 +314,19 @@ impl fmt::Display for ToolRequestError {
 			Self::InvalidFullName { path, key } => write!(f, "invalid full name in '{key}' from '{}'", path.display()),
 			Self::UnexpectedLane { path, key } => write!(f, "'{key}' does not take a lane from '{}'", path.display()),
 			Self::EmptyVersion { path, key } => write!(f, "missing version for '{key}' from '{}'", path.display()),
+			Self::InvalidDistribution { path, key } => write!(f, "missing or unknown java distribution in '{key}' from '{}'", path.display()),
 			Self::InvalidVariant { path, key } => write!(f, "unknown python variant in '{key}' from '{}'", path.display()),
+			Self::InvalidSearchPaths { path, key } => write!(
+				f,
+				"invalid 'search_paths' for '{key}' from '{}': expected relative paths inside the install folder",
+				path.display()
+			),
+			Self::InvalidExposed { path, key } => write!(f, "invalid 'exposed' for '{key}' from '{}': expected non-empty patterns", path.display()),
+			Self::InvalidRenameShims { path, key } => write!(
+				f,
+				"invalid 'rename_shims' for '{key}' from '{}': expected non-empty path patterns and plain shim names",
+				path.display()
+			),
 		}
 	}
 }
@@ -228,6 +347,7 @@ mod tests {
 				full_name: full_name.to_owned(),
 				lane: lane.to_owned(),
 				version,
+				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
 			}),
@@ -382,6 +502,40 @@ mod tests {
 		let config = _config("outpost.toml", body);
 		assert!(matches!(requests(&[config]), Err(ToolRequestError::EmptyVersion { .. })));
 	}
+
+	#[test]
+	fn rejects_invalid_search_paths() {
+		for search_paths in [r#"[""]"#, r#"["../bin"]"#, r#"["bin/.."]"#, r#"["/opt"]"#] {
+			let body = formatdoc! {r#"
+			[tools]
+			"github:owner/repo" = {{ version = "1", search_paths = {search_paths} }}
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidSearchPaths { .. })), "{search_paths}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_exposed() {
+		let body = indoc! {r#"
+		[tools]
+		"github:owner/repo" = { version = "1", exposed = ["tool", ""] }
+		"#};
+		let config = _config("outpost.toml", body);
+		assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidExposed { .. })));
+	}
+
+	#[test]
+	fn rejects_invalid_rename_shims() {
+		for rename_shims in [r#"{ "" = "tool" }"#, r#"{ "tool" = "bin/tool" }"#] {
+			let body = formatdoc! {r#"
+			[tools]
+			"github:owner/repo" = {{ version = "1", rename_shims = {rename_shims} }}
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidRenameShims { .. })), "{rename_shims}");
+		}
+	}
 }
 
 #[cfg(test)]
@@ -394,7 +548,11 @@ mod python_tests {
 	fn _request(version: Version, variant: PythonVariant) -> ToolRequest {
 		ToolRequest {
 			origin: PathBuf::from("outpost.toml"),
-			tool: RequestedTool::Python(PythonRequest { version, variant }),
+			tool: RequestedTool::Python(PythonRequest {
+				version,
+				variant,
+				search_paths: python::search_paths(variant),
+			}),
 		}
 	}
 

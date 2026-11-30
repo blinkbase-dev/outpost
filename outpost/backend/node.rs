@@ -275,6 +275,7 @@ mod tests {
 			.await;
 		let request = NodeRequest {
 			version: Version::parse("26.13.1"),
+			search_paths: vec![PathBuf::new()],
 		};
 		let targets = [
 			_target("linux", "x86_64", "gnu"),
@@ -359,8 +360,12 @@ mod tests {
 		let (exact, prefix) = (
 			NodeRequest {
 				version: Version::parse("26.13.1"),
+				search_paths: vec![PathBuf::new()],
 			},
-			NodeRequest { version: Version::parse("26") },
+			NodeRequest {
+				version: Version::parse("26"),
+				search_paths: vec![PathBuf::new()],
+			},
 		);
 		// install resolves requests concurrently so both wait on one download
 		let (first, second) = tokio::join!(backend.resolve(&exact), backend.resolve(&prefix));
