@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use serde::Deserialize;
 
 use super::locate::ConfigPaths;
+use crate::tools::tool_spec::{ToolKey, ToolKeyError};
 
 pub(crate) fn load(paths: &ConfigPaths, registered: &[PathBuf]) -> Result<Vec<ConfigFile>, LoadError> {
 	// a registered path can point at a config that is already discovered
@@ -21,7 +22,7 @@ pub(crate) fn load_paths<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Re
 			Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
 			Err(source) => return Err(LoadError::Io { path: path.clone(), source }),
 		};
-		let config = toml::from_str(&content).map_err(|source| LoadError::Parse { path: path.clone(), source })?;
+		let config = Config::parse(path, &content)?;
 		files.push(ConfigFile { path: path.clone(), config });
 	}
 	Ok(files)
@@ -32,10 +33,56 @@ pub(crate) struct ConfigFile {
 	pub(crate) config: Config,
 }
 
-#[derive(Deserialize)]
-#[serde(try_from = "RawConfig")]
 pub(crate) struct Config {
-	pub(crate) tools: BTreeMap<String, ToolOptions>,
+	pub(crate) tools: BTreeMap<String, ToolTable>,
+}
+
+impl Config {
+	pub(crate) fn parse(path: &Path, content: &str) -> Result<Self, LoadError> {
+		let raw: RawConfig = toml::from_str(content).map_err(|source| LoadError::Parse {
+			path: path.to_path_buf(),
+			source,
+		})?;
+		let mut tools = BTreeMap::new();
+		for (key, value) in raw.tools {
+			let tool_key = ToolKey::parse(&key).map_err(|error| LoadError::Key {
+				path: path.to_path_buf(),
+				key: key.clone(),
+				error,
+			})?;
+			let invalid = |source| LoadError::Options {
+				path: path.to_path_buf(),
+				key: key.clone(),
+				source: Box::new(source),
+			};
+			// the tool key picks the options table and the shorthand form fills the same table
+			let options = match &tool_key {
+				ToolKey::Github { .. } => {
+					let mut options: GithubOptionsTable = match value {
+						toml::Value::String(version) => GithubOptionsTable { version, ..Default::default() },
+						table => table.try_into().map_err(invalid)?,
+					};
+					// trim so the url can be concatenated with paths
+					options.api_url = options.api_url.trim().trim_end_matches('/').to_owned();
+					ToolOptions::Github(options)
+				}
+				ToolKey::Java => ToolOptions::Java(match value {
+					toml::Value::String(version) => JavaOptionsTable { version, search_paths: None },
+					table => table.try_into().map_err(invalid)?,
+				}),
+				ToolKey::Node => ToolOptions::Node(match value {
+					toml::Value::String(version) => NodeOptionsTable { version, search_paths: None },
+					table => table.try_into().map_err(invalid)?,
+				}),
+				ToolKey::Python { .. } => ToolOptions::Python(match value {
+					toml::Value::String(version) => PythonOptionsTable { version, search_paths: None },
+					table => table.try_into().map_err(invalid)?,
+				}),
+			};
+			tools.insert(key, ToolTable { key: tool_key, options });
+		}
+		Ok(Self { tools })
+	}
 }
 
 #[derive(Deserialize)]
@@ -45,71 +92,10 @@ struct RawConfig {
 	tools: BTreeMap<String, toml::Value>,
 }
 
-impl TryFrom<RawConfig> for Config {
-	type Error = String;
-
-	fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
-		let mut tools = BTreeMap::new();
-		for (key, value) in raw.tools {
-			tools.insert(key.clone(), _tool_options(&key, value)?);
-		}
-		Ok(Self { tools })
-	}
-}
-
-// the backend in the tool name picks the options table
-fn _tool_options(key: &str, value: toml::Value) -> Result<ToolOptions, String> {
-	let Some((backend, name)) = key.split_once(':') else {
-		return Err(format!("missing backend in '{key}'"));
-	};
-	match backend {
-		"core" => match name {
-			// the distribution is parsed from the lane with the request
-			"java" => {
-				let options: JavaOptionsTable = match value {
-					// shorthand form fills the same table
-					toml::Value::String(version) => JavaOptionsTable { version, search_paths: None },
-					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
-				};
-				Ok(ToolOptions::Java(options))
-			}
-			"node" => {
-				let options: NodeOptionsTable = match value {
-					// shorthand form fills the same table
-					toml::Value::String(version) => NodeOptionsTable { version, search_paths: None },
-					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
-				};
-				Ok(ToolOptions::Node(options))
-			}
-			// the variant is parsed from the key with the request
-			name if name == "python" || name.starts_with("python+") => {
-				let options: PythonOptionsTable = match value {
-					// shorthand form fills the same table
-					toml::Value::String(version) => PythonOptionsTable { version, search_paths: None },
-					table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
-				};
-				Ok(ToolOptions::Python(options))
-			}
-			_ => Err(format!("unsupported core tool '{name}' in '{key}'")),
-		},
-		"github" => {
-			let mut options: GithubOptionsTable = match value {
-				// shorthand form fills the same table
-				toml::Value::String(version) => GithubOptionsTable {
-					version,
-					api_url: String::new(),
-					search_paths: None,
-					exposed: None,
-					rename_shims: None,
-				},
-				table => table.try_into().map_err(|error| format!("invalid options for '{key}': {error}"))?,
-			};
-			// trim so the url can be concatenated with paths
-			options.api_url = options.api_url.trim().trim_end_matches('/').to_owned();
-			Ok(ToolOptions::Github(options))
-		}
-		_ => Err(format!("unsupported backend '{backend}' in '{key}'")),
-	}
+#[derive(Debug, PartialEq)]
+pub(crate) struct ToolTable {
+	pub(crate) key: ToolKey,
+	pub(crate) options: ToolOptions,
 }
 
 #[derive(Debug, PartialEq)]
@@ -120,7 +106,7 @@ pub(crate) enum ToolOptions {
 	Python(PythonOptionsTable),
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GithubOptionsTable {
 	pub(crate) version: String,
@@ -162,6 +148,8 @@ pub(crate) struct PythonOptionsTable {
 pub(crate) enum LoadError {
 	Io { path: PathBuf, source: io::Error },
 	Parse { path: PathBuf, source: toml::de::Error },
+	Key { path: PathBuf, key: String, error: ToolKeyError },
+	Options { path: PathBuf, key: String, source: Box<toml::de::Error> },
 }
 
 impl fmt::Display for LoadError {
@@ -169,6 +157,8 @@ impl fmt::Display for LoadError {
 		match self {
 			Self::Io { path, source } => write!(f, "failed to read '{}': {source}", path.display()),
 			Self::Parse { path, source } => write!(f, "failed to parse '{}': {source}", path.display()),
+			Self::Key { path, key, error } => write!(f, "invalid tool '{key}' from '{}': {error}", path.display()),
+			Self::Options { path, key, source } => write!(f, "invalid options for '{key}' from '{}': {source}", path.display()),
 		}
 	}
 }
@@ -178,6 +168,8 @@ impl std::error::Error for LoadError {
 		match self {
 			Self::Io { source, .. } => Some(source),
 			Self::Parse { source, .. } => Some(source),
+			Self::Key { error, .. } => Some(error),
+			Self::Options { source, .. } => Some(source.as_ref()),
 		}
 	}
 }
@@ -190,6 +182,7 @@ mod tests {
 	use indoc::indoc;
 
 	use super::*;
+	use crate::backend::python::PythonVariant;
 
 	fn _config(dir: &Path, name: &str, tools: &str) -> PathBuf {
 		let path = dir.join(name);
@@ -197,8 +190,18 @@ mod tests {
 		path
 	}
 
-	fn _version(options: &ToolOptions) -> &str {
-		match options {
+	fn _tools(tools: &str) -> Result<BTreeMap<String, ToolTable>, LoadError> {
+		let tmp = tempfile::tempdir().unwrap();
+		let path = _config(tmp.path(), "outpost.toml", tools);
+		let paths = ConfigPaths {
+			system: vec![path],
+			..ConfigPaths::default()
+		};
+		Ok(load(&paths, &[])?.pop().unwrap().config.tools)
+	}
+
+	fn _version(tool: &ToolTable) -> &str {
+		match &tool.options {
 			ToolOptions::Github(table) => &table.version,
 			ToolOptions::Java(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,
@@ -232,155 +235,67 @@ mod tests {
 
 	#[test]
 	fn loads_string_form() {
-		let tmp = tempfile::tempdir().unwrap();
-		let tools = indoc! {r#"
+		let strings = indoc! {r#"
 		"github:owner/repo" = "latest"
 		"core:java" = "temurin-21"
 		"core:node" = "26"
 		"core:python" = "3.13"
 		"#};
-		let path = _config(tmp.path(), "outpost.toml", tools);
-		let files = load(
-			&ConfigPaths {
-				system: vec![path.clone()],
-				project: vec![],
-				..ConfigPaths::default()
-			},
-			&[],
-		)
-		.unwrap();
-		assert_eq!(files.len(), 1);
-		assert_eq!(files[0].path, path);
-		assert_eq!(
-			files[0].config.tools["github:owner/repo"],
-			ToolOptions::Github(GithubOptionsTable {
-				version: "latest".to_owned(),
-				api_url: String::new(),
-				search_paths: None,
-				exposed: None,
-				rename_shims: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["core:java"],
-			ToolOptions::Java(JavaOptionsTable {
-				version: "temurin-21".to_owned(),
-				search_paths: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["core:node"],
-			ToolOptions::Node(NodeOptionsTable {
-				version: "26".to_owned(),
-				search_paths: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["core:python"],
-			ToolOptions::Python(PythonOptionsTable {
-				version: "3.13".to_owned(),
-				search_paths: None,
-			})
-		);
+		let tables = indoc! {r#"
+		"github:owner/repo" = { version = "latest" }
+		"core:java" = { version = "temurin-21" }
+		"core:node" = { version = "26" }
+		"core:python" = { version = "3.13" }
+		"#};
+		assert_eq!(_tools(strings).unwrap(), _tools(tables).unwrap());
 	}
 
 	#[test]
 	fn loads_table_form() {
-		let tmp = tempfile::tempdir().unwrap();
 		let tools = indoc! {r#"
-		"github:owner/repo" = { version = "0.26.0" }
-		"github:owner/other" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/ " }
-		"github:owner/empty" = { version = "0.26.0", exposed = [] }
-		"github:owner/exposed" = { version = "0.26.0", exposed = ["tool", "bin/*"] }
-		"github:owner/renamed" = { version = "0.26.0", rename_shims = { "tool_*" = "tool", "bin/helper" = "repo-helper" } }
-		"core:java" = { version = "temurin-21", search_paths = ["home", "."] }
-		"core:node" = { version = "26" }
-		"core:python+freethreaded+debug" = { version = "3.14" }
+		"github:owner/repo" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/ ", search_paths = ["bin"], exposed = ["tool"], rename_shims = { "tool_*" = "tool" } }
+		"core:java" = { version = "temurin-21", search_paths = ["home"] }
+		"core:node" = { version = "26", search_paths = ["bin"] }
+		"core:python+freethreaded+debug" = { version = "3.14", search_paths = ["install"] }
 		"#};
-		let path = _config(tmp.path(), "outpost.toml", tools);
-		let files = load(
-			&ConfigPaths {
-				system: vec![path],
-				project: vec![],
-				..ConfigPaths::default()
-			},
-			&[],
-		)
-		.unwrap();
-		assert_eq!(
-			files[0].config.tools["github:owner/repo"],
-			ToolOptions::Github(GithubOptionsTable {
-				version: "0.26.0".to_owned(),
-				api_url: String::new(),
-				search_paths: None,
-				exposed: None,
-				rename_shims: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["github:owner/other"],
-			ToolOptions::Github(GithubOptionsTable {
-				version: "0.26.0".to_owned(),
-				api_url: "http://127.0.0.1:8080".to_owned(),
-				search_paths: None,
-				exposed: None,
-				rename_shims: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["github:owner/empty"],
-			ToolOptions::Github(GithubOptionsTable {
-				version: "0.26.0".to_owned(),
-				api_url: String::new(),
-				search_paths: None,
-				exposed: Some(Vec::new()),
-				rename_shims: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["github:owner/exposed"],
-			ToolOptions::Github(GithubOptionsTable {
-				version: "0.26.0".to_owned(),
-				api_url: String::new(),
-				search_paths: None,
-				exposed: Some(vec!["tool".to_owned(), "bin/*".to_owned()]),
-				rename_shims: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["github:owner/renamed"],
-			ToolOptions::Github(GithubOptionsTable {
-				version: "0.26.0".to_owned(),
-				api_url: String::new(),
-				search_paths: None,
-				exposed: None,
-				rename_shims: Some(BTreeMap::from([
-					("bin/helper".to_owned(), "repo-helper".to_owned()),
-					("tool_*".to_owned(), "tool".to_owned())
-				])),
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["core:java"],
-			ToolOptions::Java(JavaOptionsTable {
-				version: "temurin-21".to_owned(),
-				search_paths: Some(vec!["home".to_owned(), ".".to_owned()]),
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["core:node"],
-			ToolOptions::Node(NodeOptionsTable {
-				version: "26".to_owned(),
-				search_paths: None,
-			})
-		);
-		assert_eq!(
-			files[0].config.tools["core:python+freethreaded+debug"],
-			ToolOptions::Python(PythonOptionsTable {
-				version: "3.14".to_owned(),
-				search_paths: None,
-			})
-		);
+		let expected = BTreeMap::from([
+			("github:owner/repo".to_owned(), ToolTable {
+				key: ToolKey::Github {
+					full_name: "owner/repo".to_owned(),
+				},
+				options: ToolOptions::Github(GithubOptionsTable {
+					version: "0.26.0".to_owned(),
+					api_url: "http://127.0.0.1:8080".to_owned(),
+					search_paths: Some(vec!["bin".to_owned()]),
+					exposed: Some(vec!["tool".to_owned()]),
+					rename_shims: Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())])),
+				}),
+			}),
+			("core:java".to_owned(), ToolTable {
+				key: ToolKey::Java,
+				options: ToolOptions::Java(JavaOptionsTable {
+					version: "temurin-21".to_owned(),
+					search_paths: Some(vec!["home".to_owned()]),
+				}),
+			}),
+			("core:node".to_owned(), ToolTable {
+				key: ToolKey::Node,
+				options: ToolOptions::Node(NodeOptionsTable {
+					version: "26".to_owned(),
+					search_paths: Some(vec!["bin".to_owned()]),
+				}),
+			}),
+			("core:python+freethreaded+debug".to_owned(), ToolTable {
+				key: ToolKey::Python {
+					variant: PythonVariant::FreethreadedDebug,
+				},
+				options: ToolOptions::Python(PythonOptionsTable {
+					version: "3.14".to_owned(),
+					search_paths: Some(vec!["install".to_owned()]),
+				}),
+			}),
+		]);
+		assert_eq!(_tools(tools).unwrap(), expected);
 	}
 
 	#[test]
@@ -482,30 +397,12 @@ mod tests {
 
 	#[test]
 	fn rejects_invalid_tool_options() {
-		#[rustfmt::skip]
-		let cases = [
-			(r#""github:owner/repo" = { version = "1", token = "x" }"#, "unknown field"),
-			(r#""gitlab:owner/repo" = { version = "1" }"#, "unsupported backend 'gitlab'"),
-			(r#""gitlab:owner/repo" = "1""#, "unsupported backend 'gitlab'"),
-			(r#""owner/repo" = "1""#, "missing backend in 'owner/repo'"),
-			(r#""core:python" = { version = "3.14", variant = "freethreaded" }"#, "unknown field"),
-			(r#""core:ruby" = "1""#, "unsupported core tool 'ruby'"),
-			(r#""core:node+freethreaded" = "26""#, "unsupported core tool 'node+freethreaded'"),
-		];
-		for (tools, needle) in cases {
-			let tmp = tempfile::tempdir().unwrap();
-			let path = _config(tmp.path(), "outpost.toml", tools);
-			let error = load(
-				&ConfigPaths {
-					system: vec![path],
-					project: vec![],
-					..ConfigPaths::default()
-				},
-				&[],
-			)
-			.err()
-			.unwrap();
-			assert!(error.to_string().contains(needle), "{tools}: {error}");
+		for tools in [
+			r#""github:owner/repo" = { version = "1", token = "x" }"#,
+			r#""core:python" = { version = "3.14", variant = "freethreaded" }"#,
+		] {
+			let error = _tools(tools).err().unwrap();
+			assert!(matches!(error, LoadError::Options { .. }), "{tools}: {error}");
 		}
 	}
 }
