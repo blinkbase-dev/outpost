@@ -200,7 +200,7 @@ pub(crate) fn resolution_cache_path(data_dir: &Path, api_url: &str, full_name: &
 
 pub(crate) fn tag_component(tag_name: &str) -> String {
 	let tag = tag_name.strip_prefix('v').filter(|rest| !rest.is_empty()).unwrap_or(tag_name).to_lowercase();
-	let tag = regex!(r"[^a-z0-9_.]").replace_all(&tag, "_").into_owned();
+	let tag = regex!(r"[^a-z0-9_.+]").replace_all(&tag, "_").into_owned();
 	// '.' and '..' would resolve outside the version directory
 	if tag == "." || tag.is_empty() {
 		"_".to_owned()
