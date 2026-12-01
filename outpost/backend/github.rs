@@ -37,7 +37,7 @@ impl GithubBackend {
 		}))
 	}
 
-	async fn _select_release(&self, full_name: &str, lane: &str, version: &Version) -> Result<Release, GithubError> {
+	async fn _select_release(&self, full_name: &str, lane: &str, version: &Version) -> Result<GithubRelease, GithubError> {
 		match version {
 			Version::Latest => {
 				// repo-wide latest
@@ -65,7 +65,7 @@ impl GithubBackend {
 				let mut page = 1;
 				loop {
 					let (body, has_next) = self.client.releases(full_name, page).await?;
-					let releases: Vec<Release> = serde_json::from_str(&body)?;
+					let releases: Vec<GithubRelease> = serde_json::from_str(&body)?;
 					if let Some(release) = _pick_latest_release(releases, lane) {
 						return Ok(release);
 					}
@@ -82,7 +82,7 @@ impl GithubBackend {
 				let mut page = 1;
 				loop {
 					let (body, has_next) = self.client.releases(full_name, page).await?;
-					let releases: Vec<Release> = serde_json::from_str(&body)?;
+					let releases: Vec<GithubRelease> = serde_json::from_str(&body)?;
 					if let Some(release) = _pick_release_from_prefix(releases, lane, prefix) {
 						return Ok(release);
 					}
@@ -120,7 +120,7 @@ impl GithubBackend {
 		}
 	}
 
-	fn _select_asset(&self, full_name: &str, release: &Release) -> Result<(String, u64, ArchiveFormat, String), GithubError> {
+	fn _select_asset(&self, full_name: &str, release: &GithubRelease) -> Result<(String, u64, ArchiveFormat, String), GithubError> {
 		let (asset, format) = select(release.assets.iter().map(|asset| asset.name.as_str()))
 			.and_then(|(index, _, format)| release.assets.get(index).map(|asset| (asset, format)))
 			.ok_or_else(|| GithubError::NoAsset {
@@ -138,7 +138,7 @@ impl GithubBackend {
 	}
 }
 
-fn _pick_latest_release(releases: Vec<Release>, lane: &str) -> Option<Release> {
+fn _pick_latest_release(releases: Vec<GithubRelease>, lane: &str) -> Option<GithubRelease> {
 	for release in releases {
 		if release.draft || release.prerelease {
 			continue;
@@ -157,8 +157,8 @@ fn _pick_latest_release(releases: Vec<Release>, lane: &str) -> Option<Release> {
 	None
 }
 
-fn _pick_release_from_prefix(releases: Vec<Release>, lane: &str, prefix: &Prefix) -> Option<Release> {
-	let mut best: Option<(Semver, Release)> = None;
+fn _pick_release_from_prefix(releases: Vec<GithubRelease>, lane: &str, prefix: &Prefix) -> Option<GithubRelease> {
+	let mut best: Option<(Semver, GithubRelease)> = None;
 	for release in releases {
 		if release.draft || release.prerelease {
 			continue;
@@ -209,22 +209,6 @@ pub(crate) fn tag_component(tag_name: &str) -> String {
 	} else {
 		tag
 	}
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Release {
-	pub(crate) tag_name: String,
-	draft: bool,
-	prerelease: bool,
-	assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-	name: String,
-	browser_download_url: String,
-	size: u64,
-	digest: Option<String>,
 }
 
 #[derive(Clone)]
@@ -322,6 +306,22 @@ impl GithubClient {
 		}
 		Ok(response)
 	}
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GithubRelease {
+	pub(crate) tag_name: String,
+	draft: bool,
+	prerelease: bool,
+	assets: Vec<GithubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+	name: String,
+	browser_download_url: String,
+	size: u64,
+	digest: Option<String>,
 }
 
 #[derive(Debug)]
@@ -635,19 +635,19 @@ mod unit_tests {
 	#[test]
 	fn selects_newest_in_lane() {
 		let releases = vec![
-			Release {
+			GithubRelease {
 				tag_name: "cli/1.9.1".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "cli/2.0.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "lib/9.0.0".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -661,13 +661,13 @@ mod unit_tests {
 	#[test]
 	fn skips_prerelease_in_lane() {
 		let releases = vec![
-			Release {
+			GithubRelease {
 				tag_name: "cli/1.9.2".to_owned(),
 				draft: false,
 				prerelease: true,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "cli/1.9.1".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -681,31 +681,31 @@ mod unit_tests {
 	#[test]
 	fn selects_highest_stable_prefix_match() {
 		let releases = vec![
-			Release {
+			GithubRelease {
 				tag_name: "v2.19.9".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "v2.20.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "v2.20.1".to_owned(),
 				draft: false,
 				prerelease: true,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "v2.20.2-rc.1".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "v3.0.0".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -722,19 +722,19 @@ mod unit_tests {
 	#[test]
 	fn selects_highest_across_components() {
 		let releases = vec![
-			Release {
+			GithubRelease {
 				tag_name: "v2.9.9".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "v2.20.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "v2.20.1".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -751,25 +751,25 @@ mod unit_tests {
 	#[test]
 	fn selects_from_requested_lane() {
 		let releases = vec![
-			Release {
+			GithubRelease {
 				tag_name: "cli/1.0.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "cli/1.1.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "lib/9.0.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "1.2.0".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -786,13 +786,13 @@ mod unit_tests {
 	#[test]
 	fn selects_from_bare_tags() {
 		let releases = vec![
-			Release {
+			GithubRelease {
 				tag_name: "cli/1.1.0".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "1.2.0".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -808,7 +808,7 @@ mod unit_tests {
 
 	#[test]
 	fn selects_two_component_latest_tags() {
-		let bare = vec![Release {
+		let bare = vec![GithubRelease {
 			tag_name: "2.21".to_owned(),
 			draft: false,
 			prerelease: false,
@@ -816,7 +816,7 @@ mod unit_tests {
 		}];
 		assert_eq!(_pick_latest_release(bare, "").unwrap().tag_name, "2.21");
 
-		let laned = vec![Release {
+		let laned = vec![GithubRelease {
 			tag_name: "cli/2.20".to_owned(),
 			draft: false,
 			prerelease: false,
@@ -828,13 +828,13 @@ mod unit_tests {
 	#[test]
 	fn selects_two_component_tags() {
 		let bare = vec![
-			Release {
+			GithubRelease {
 				tag_name: "2.19.9".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "2.20".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -847,13 +847,13 @@ mod unit_tests {
 		assert_eq!(_pick_release_from_prefix(bare, "", &prefix).unwrap().tag_name, "2.20");
 
 		let laned = vec![
-			Release {
+			GithubRelease {
 				tag_name: "cli/2.19.9".to_owned(),
 				draft: false,
 				prerelease: false,
 				assets: Vec::new(),
 			},
-			Release {
+			GithubRelease {
 				tag_name: "cli/2.20".to_owned(),
 				draft: false,
 				prerelease: false,
@@ -865,7 +865,7 @@ mod unit_tests {
 
 	#[test]
 	fn ignores_unrelated_prefix() {
-		let releases = vec![Release {
+		let releases = vec![GithubRelease {
 			tag_name: "v2.20.1".to_owned(),
 			draft: false,
 			prerelease: false,

@@ -28,7 +28,7 @@ impl NodeBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &NodeRequest) -> Result<ToolResolution, NodeError> {
-		let releases: Vec<Release> = serde_json::from_str(self._index().await?)?;
+		let releases: Vec<NodeRelease> = serde_json::from_str(self._index().await?)?;
 		let release = _pick_release(releases, &req.version).ok_or_else(|| NodeError::NoMatchingVersion(req.version.to_string()))?;
 		let shasums = self.client.shasums(&release.version).await?;
 		// each line holds a sha256 then a file name
@@ -63,7 +63,7 @@ impl NodeBackend {
 	}
 }
 
-fn _pick_release(releases: Vec<Release>, version: &Version) -> Option<Release> {
+fn _pick_release(releases: Vec<NodeRelease>, version: &Version) -> Option<NodeRelease> {
 	let mut releases = releases.into_iter();
 	match version {
 		Version::Latest => _pick_highest(releases, |release| tag_version(&release.version)),
@@ -76,8 +76,8 @@ fn _pick_release(releases: Vec<Release>, version: &Version) -> Option<Release> {
 }
 
 // prereleases install only by exact version
-fn _pick_highest(releases: impl Iterator<Item = Release>, parse: impl Fn(&Release) -> Option<Semver>) -> Option<Release> {
-	let mut best: Option<(Semver, Release)> = None;
+fn _pick_highest(releases: impl Iterator<Item = NodeRelease>, parse: impl Fn(&NodeRelease) -> Option<Semver>) -> Option<NodeRelease> {
+	let mut best: Option<(Semver, NodeRelease)> = None;
 	for release in releases {
 		let Some(version) = parse(&release) else {
 			continue;
@@ -94,12 +94,6 @@ fn _pick_highest(releases: impl Iterator<Item = Release>, parse: impl Fn(&Releas
 
 pub(crate) fn install_path(version: &str) -> PathBuf {
 	PathBuf::from(format!("core_node/{}", tag_component(version)))
-}
-
-// one entry of index.json
-#[derive(Deserialize)]
-pub(crate) struct Release {
-	pub(crate) version: String,
 }
 
 #[derive(Clone)]
@@ -188,6 +182,12 @@ impl NodeClient {
 			.and_then(|value| value.parse().ok())
 			.ok_or_else(|| NodeError::MissingSize(url.to_owned()))
 	}
+}
+
+// one entry of index.json
+#[derive(Deserialize)]
+pub(crate) struct NodeRelease {
+	pub(crate) version: String,
 }
 
 #[derive(Debug)]
@@ -377,7 +377,7 @@ mod tests {
 	async fn picks_release_from_snapshot() {
 		let index = read_or_record("node_index.json", || async { NodeClient::new(http(), NodeOptions::default()).index().await }).await;
 		let pick = |version: &str| {
-			let releases: Vec<Release> = serde_json::from_str(&index).unwrap();
+			let releases: Vec<NodeRelease> = serde_json::from_str(&index).unwrap();
 			_pick_release(releases, &Version::parse(version)).map(|release| release.version)
 		};
 		// latest and prefixes skip the v27 prereleases and pick the highest stable

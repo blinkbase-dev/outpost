@@ -30,9 +30,9 @@ impl PythonBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &PythonRequest) -> Result<ToolResolution, PythonError> {
-		let metadata: BTreeMap<String, DownloadMetadata> = serde_json::from_str(self._metadata().await?)?;
+		let metadata: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(self._metadata().await?)?;
 		let variant = req.variant.to_string();
-		let releases: Vec<DownloadMetadata> = metadata
+		let releases: Vec<PythonDownloadMetadata> = metadata
 			.into_values()
 			.filter(|download| download.name == "cpython" && download.arch.variant.is_none() && download.variant.as_deref().unwrap_or_default() == variant)
 			.collect();
@@ -68,7 +68,7 @@ impl PythonBackend {
 	}
 }
 
-fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a DownloadMetadata>, version: &Version) -> Option<&'a DownloadMetadata> {
+fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a PythonDownloadMetadata>, version: &Version) -> Option<&'a PythonDownloadMetadata> {
 	match version {
 		Version::Latest => _pick_highest(downloads, |_| true),
 		Version::Prefix(prefix) => _pick_highest(downloads, |download| prefix.matches_semver(&download.version()).is_some()),
@@ -77,7 +77,9 @@ fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a DownloadMetadata>, 
 }
 
 // prereleases install only by exact version
-fn _pick_highest<'a>(downloads: impl Iterator<Item = &'a DownloadMetadata>, keep: impl Fn(&DownloadMetadata) -> bool) -> Option<&'a DownloadMetadata> {
+fn _pick_highest<'a>(
+	downloads: impl Iterator<Item = &'a PythonDownloadMetadata>, keep: impl Fn(&PythonDownloadMetadata) -> bool,
+) -> Option<&'a PythonDownloadMetadata> {
 	downloads
 		.filter(|download| download.prerelease.is_empty() && keep(download))
 		.max_by_key(|download| (download.major, download.minor, download.patch))
@@ -142,53 +144,6 @@ impl FromStr for PythonVariant {
 			_ => Err(()),
 		}
 	}
-}
-
-// one entry of download-metadata.json
-#[derive(Deserialize)]
-struct DownloadMetadata {
-	name: String,
-	arch: DownloadArch,
-	os: String,
-	libc: String,
-	major: u64,
-	minor: u64,
-	patch: u64,
-	prerelease: String,
-	url: String,
-	sha256: Option<String>,
-	variant: Option<String>,
-	build: String,
-}
-
-impl DownloadMetadata {
-	fn version(&self) -> String {
-		format!("{}.{}.{}{}", self.major, self.minor, self.patch, self.prerelease)
-	}
-
-	// the metadata names platforms the way python-build-standalone does
-	fn built_for(&self, target: &Target) -> bool {
-		let os = match target.os {
-			"macos" => "darwin",
-			os => os,
-		};
-		let arch = match target.arch {
-			"x86" => "i686",
-			arch => arch,
-		};
-		let libc = match target.libc {
-			"gnu" | "musl" => target.libc,
-			_ => "none",
-		};
-		self.os == os && self.arch.family == arch && self.libc == libc
-	}
-}
-
-#[derive(Deserialize)]
-struct DownloadArch {
-	family: String,
-	// microarchitecture levels such as v3 for x86_64
-	variant: Option<String>,
 }
 
 #[derive(Clone)]
@@ -256,6 +211,52 @@ impl PythonClient {
 			.and_then(|value| value.parse().ok())
 			.ok_or_else(|| PythonError::MissingSize(url.to_owned()))
 	}
+}
+
+// one entry of download-metadata.json
+#[derive(Deserialize)]
+struct PythonDownloadMetadata {
+	name: String,
+	arch: PythonDownloadArch,
+	os: String,
+	libc: String,
+	major: u64,
+	minor: u64,
+	patch: u64,
+	prerelease: String,
+	url: String,
+	sha256: Option<String>,
+	variant: Option<String>,
+	build: String,
+}
+
+impl PythonDownloadMetadata {
+	fn version(&self) -> String {
+		format!("{}.{}.{}{}", self.major, self.minor, self.patch, self.prerelease)
+	}
+
+	// the metadata names platforms the way python-build-standalone does
+	fn built_for(&self, target: &Target) -> bool {
+		let os = match target.os {
+			"macos" => "darwin",
+			os => os,
+		};
+		let arch = match target.arch {
+			"x86" => "i686",
+			arch => arch,
+		};
+		let libc = match target.libc {
+			"gnu" | "musl" => target.libc,
+			_ => "none",
+		};
+		self.os == os && self.arch.family == arch && self.libc == libc
+	}
+}
+
+#[derive(Deserialize)]
+struct PythonDownloadArch {
+	family: String,
+	variant: Option<String>, // microarchitecture levels such as v3 for x86_64
 }
 
 #[derive(Debug)]
@@ -336,7 +337,7 @@ mod tests {
 			PythonClient::new(http(), PythonOptions::default()).metadata().await
 		})
 		.await;
-		let downloads: BTreeMap<String, DownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let server = MockServer::start().await;
 		// the archive urls point at the mock server so the size requests stay local
 		Mock::given(method("GET"))
@@ -405,7 +406,7 @@ mod tests {
 			PythonClient::new(http(), PythonOptions::default()).metadata().await
 		})
 		.await;
-		let downloads: BTreeMap<String, DownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path("/download-metadata.json"))
@@ -495,12 +496,12 @@ mod tests {
 			PythonClient::new(http(), PythonOptions::default()).metadata().await
 		})
 		.await;
-		let downloads: BTreeMap<String, DownloadMetadata> = serde_json::from_str(&metadata).unwrap();
-		let releases: Vec<&DownloadMetadata> = downloads
+		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let releases: Vec<&PythonDownloadMetadata> = downloads
 			.values()
 			.filter(|release| release.name == "cpython" && release.arch.variant.is_none() && release.variant.is_none())
 			.collect();
-		let pick = |version: &str| _pick_release(releases.iter().copied(), &Version::parse(version)).map(DownloadMetadata::version);
+		let pick = |version: &str| _pick_release(releases.iter().copied(), &Version::parse(version)).map(PythonDownloadMetadata::version);
 		// latest and prefixes skip the 3.16 prereleases and pick the highest stable
 		assert_eq!(pick("latest").as_deref(), Some("3.15.2"));
 		assert_eq!(pick("3").as_deref(), Some("3.15.2"));
