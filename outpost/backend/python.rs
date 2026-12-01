@@ -331,12 +331,17 @@ mod tests {
 		Target { os, arch, libc }
 	}
 
+	async fn _metadata() -> String {
+		read_or_record("python_download_metadata.json", || async {
+			let client = PythonClient::new(http(), PythonOptions::default());
+			client.metadata().await
+		})
+		.await
+	}
+
 	#[tokio::test]
 	async fn resolves_archive_from_snapshot() {
-		let metadata = read_or_record("python_download_metadata.json", || async {
-			PythonClient::new(http(), PythonOptions::default()).metadata().await
-		})
-		.await;
+		let metadata = _metadata().await;
 		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let server = MockServer::start().await;
 		// the archive urls point at the mock server so the size requests stay local
@@ -402,10 +407,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_variant_from_snapshot() {
-		let metadata = read_or_record("python_download_metadata.json", || async {
-			PythonClient::new(http(), PythonOptions::default()).metadata().await
-		})
-		.await;
+		let metadata = _metadata().await;
 		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
@@ -458,10 +460,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn fetches_metadata_once() {
-		let metadata = read_or_record("python_download_metadata.json", || async {
-			PythonClient::new(http(), PythonOptions::default()).metadata().await
-		})
-		.await;
+		let metadata = _metadata().await;
 		let server = MockServer::start().await;
 		// the server fails the test on drop unless the metadata was fetched exactly once
 		Mock::given(method("GET"))
@@ -492,10 +491,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn picks_release_from_snapshot() {
-		let metadata = read_or_record("python_download_metadata.json", || async {
-			PythonClient::new(http(), PythonOptions::default()).metadata().await
-		})
-		.await;
+		let metadata = _metadata().await;
 		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let releases: Vec<&PythonDownloadMetadata> = downloads
 			.values()
