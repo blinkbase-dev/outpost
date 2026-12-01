@@ -374,7 +374,6 @@ impl std::error::Error for GithubError {
 
 #[cfg(test)]
 mod tests {
-	use tokio::sync::OnceCell;
 	use wiremock::matchers::{method, path, query_param};
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -385,28 +384,59 @@ mod tests {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
 	}
 
-	static MAGIKA_RELEASES: OnceCell<String> = OnceCell::const_new();
+	async fn _cli_latest() -> String {
+		read_or_record("github_cli_cli_latest.json", || async {
+			let client = GithubClient::new(http(), GithubOptions::from_process());
+			client.latest_release("cli/cli").await
+		})
+		.await
+	}
 
-	async fn magika_releases() -> &'static str {
-		MAGIKA_RELEASES
-			.get_or_init(|| async {
-				read_or_record("github_google_magika_releases_1.json", || async {
-					let client = GithubClient::new(http(), GithubOptions::from_process());
-					let (body, _) = client.releases("google/magika", 1).await?;
-					Ok::<_, GithubError>(body)
-				})
-				.await
-			})
-			.await
-			.as_str()
+	async fn _magika_cli_latest() -> String {
+		read_or_record("github_google_magika_cli_latest.json", || async {
+			let client = GithubClient::new(http(), GithubOptions::from_process());
+			client.release_by_tag("google/magika", "cli-latest").await
+		})
+		.await
+	}
+
+	async fn _magika_releases() -> String {
+		read_or_record("github_google_magika_releases_1.json", || async {
+			let client = GithubClient::new(http(), GithubOptions::from_process());
+			let (body, _) = client.releases("google/magika", 1).await?;
+			Ok::<_, GithubError>(body)
+		})
+		.await
+	}
+
+	async fn _cli_releases(page: usize) -> String {
+		read_or_record(&format!("github_cli_cli_releases_{page}.json"), || async {
+			let client = GithubClient::new(http(), GithubOptions::from_process());
+			let (body, _) = client.releases("cli/cli", page).await?;
+			Ok::<_, GithubError>(body)
+		})
+		.await
+	}
+
+	async fn _cli_exact() -> String {
+		read_or_record("github_cli_cli_v2.102.1.json", || async {
+			let client = GithubClient::new(http(), GithubOptions::from_process());
+			client.release_by_tag("cli/cli", "v2.102.1").await
+		})
+		.await
+	}
+
+	async fn _magika_cli_exact() -> String {
+		read_or_record("github_google_magika_v1.0.2.json", || async {
+			let client = GithubClient::new(http(), GithubOptions::from_process());
+			client.release_by_tag("google/magika", "cli/v1.0.2").await
+		})
+		.await
 	}
 
 	#[tokio::test]
 	async fn resolves_latest_release_from_snapshot() {
-		let body = read_or_record("github_cli_cli_latest.json", || async {
-			GithubClient::new(http(), GithubOptions::from_process()).latest_release("cli/cli").await
-		})
-		.await;
+		let body = _cli_latest().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::latest_release_path("cli/cli")))
@@ -429,11 +459,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_literal_latest_release_from_snapshot() {
-		let body = read_or_record("github_google_magika_cli_latest.json", || async {
-			let client = GithubClient::new(http(), GithubOptions::from_process());
-			client.release_by_tag("google/magika", "cli-latest").await
-		})
-		.await;
+		let body = _magika_cli_latest().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::release_by_tag_path("google/magika", "cli-latest")))
@@ -450,7 +476,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_lane_latest_release_from_snapshot() {
-		let body = magika_releases().await;
+		let body = _magika_releases().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::release_by_tag_path("google/magika", "cli/latest")))
@@ -476,18 +502,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_prefixes_from_snapshot() {
-		let first = read_or_record("github_cli_cli_releases_1.json", || async {
-			let client = GithubClient::new(http(), GithubOptions::from_process());
-			let (body, _) = client.releases("cli/cli", 1).await?;
-			Ok::<_, GithubError>(body)
-		})
-		.await;
-		let second = read_or_record("github_cli_cli_releases_2.json", || async {
-			let client = GithubClient::new(http(), GithubOptions::from_process());
-			let (body, _) = client.releases("cli/cli", 2).await?;
-			Ok::<_, GithubError>(body)
-		})
-		.await;
+		let first = _cli_releases(1).await;
+		let second = _cli_releases(2).await;
 		let server = MockServer::start().await;
 		let next = format!("{}{}?per_page=100&page=2", server.uri(), GithubClient::releases_path("cli/cli"));
 		Mock::given(method("GET"))
@@ -535,7 +551,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_lane_prefixes_from_snapshot() {
-		let body = magika_releases().await;
+		let body = _magika_releases().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::releases_path("google/magika")))
@@ -567,12 +583,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_exact_version_from_snapshot() {
-		let body = read_or_record("github_cli_cli_v2.102.1.json", || async {
-			GithubClient::new(http(), GithubOptions::from_process())
-				.release_by_tag("cli/cli", "v2.102.1")
-				.await
-		})
-		.await;
+		let body = _cli_exact().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::release_by_tag_path("cli/cli", "2.102.1")))
@@ -600,11 +611,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_lane_exact_version_from_snapshot() {
-		let body = read_or_record("github_google_magika_v1.0.2.json", || async {
-			let client = GithubClient::new(http(), GithubOptions::from_process());
-			client.release_by_tag("google/magika", "cli/v1.0.2").await
-		})
-		.await;
+		let body = _magika_cli_exact().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::release_by_tag_path("google/magika", "cli/1.0.2")))

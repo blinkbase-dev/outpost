@@ -255,13 +255,26 @@ mod tests {
 		Target { os, arch, libc }
 	}
 
+	async fn _index() -> String {
+		read_or_record("node_index.json", || async {
+			let client = NodeClient::new(http(), NodeOptions::default());
+			client.index().await
+		})
+		.await
+	}
+
+	async fn _shasums() -> String {
+		read_or_record("node_v26.13.1_shasums256.txt", || async {
+			let client = NodeClient::new(http(), NodeOptions::default());
+			client.shasums("v26.13.1").await
+		})
+		.await
+	}
+
 	#[tokio::test]
 	async fn resolves_archive_from_snapshot() {
-		let index = read_or_record("node_index.json", || async { NodeClient::new(http(), NodeOptions::default()).index().await }).await;
-		let shasums = read_or_record("node_v26.13.1_shasums256.txt", || async {
-			NodeClient::new(http(), NodeOptions::default()).shasums("v26.13.1").await
-		})
-		.await;
+		let index = _index().await;
+		let shasums = _shasums().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(NodeClient::index_path()))
@@ -330,11 +343,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn fetches_index_once() {
-		let index = read_or_record("node_index.json", || async { NodeClient::new(http(), NodeOptions::default()).index().await }).await;
-		let shasums = read_or_record("node_v26.13.1_shasums256.txt", || async {
-			NodeClient::new(http(), NodeOptions::default()).shasums("v26.13.1").await
-		})
-		.await;
+		let index = _index().await;
+		let shasums = _shasums().await;
 		let server = MockServer::start().await;
 		// the server fails the test on drop unless the index was fetched exactly once
 		Mock::given(method("GET"))
@@ -375,7 +385,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn picks_release_from_snapshot() {
-		let index = read_or_record("node_index.json", || async { NodeClient::new(http(), NodeOptions::default()).index().await }).await;
+		let index = _index().await;
 		let pick = |version: &str| {
 			let releases: Vec<NodeRelease> = serde_json::from_str(&index).unwrap();
 			_pick_release(releases, &Version::parse(version)).map(|release| release.version)
