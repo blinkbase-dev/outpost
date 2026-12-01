@@ -55,7 +55,7 @@ impl ToolSpec {
 					.map(parse_plain_version)
 					.transpose()
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
-				Self::Python(PythonSpec { version, variant })
+				Self::Python(PythonSpec { variant, version })
 			}
 		})
 	}
@@ -97,8 +97,8 @@ pub(crate) struct NodeSpec {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct PythonSpec {
-	version: Option<Version>,
 	variant: PythonVariant,
+	version: Option<Version>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,9 +242,6 @@ mod tests {
 			"owner/repo@1",
 			"gitlab:owner/repo@1",
 			"core:ruby@1",
-			"github:@1",
-			"github:.@1",
-			"github:owner repo@1",
 			"github:owner/repo@",
 			"core:node@=",
 			"core:node@lts-20",
@@ -253,9 +250,6 @@ mod tests {
 			_key_error("owner/repo@1", ToolKeyError::MissingBackend),
 			_key_error("gitlab:owner/repo@1", ToolKeyError::UnsupportedBackend("gitlab".to_owned())),
 			_key_error("core:ruby@1", ToolKeyError::UnsupportedCoreTool("ruby".to_owned())),
-			_key_error("github:@1", ToolKeyError::InvalidFullName),
-			_key_error("github:.@1", ToolKeyError::InvalidFullName),
-			_key_error("github:owner repo@1", ToolKeyError::InvalidFullName),
 			_version_error("github:owner/repo@", ParseVersionError::EmptyVersion),
 			_version_error("core:node@=", ParseVersionError::EmptyVersion),
 			_version_error("core:node@lts-20", ParseVersionError::UnexpectedLane),
@@ -270,6 +264,7 @@ mod tests {
 mod github_tests {
 	use std::path::PathBuf;
 
+	use super::tests::_key_error;
 	use super::*;
 	use crate::tools::tool_request::GithubRequest;
 
@@ -332,6 +327,13 @@ mod github_tests {
 		assert!(!any_lane_version.matches(&exact_req));
 		assert!(!any_lane_version.matches(&_request("other/", Version::Latest)));
 	}
+
+	#[test]
+	fn rejects_invalid_full_name() {
+		for spec in ["github:@1", "github:.@1", "github:..@1", "github:owner repo@1", "github:owner\\repo@1"] {
+			assert_eq!(ToolSpec::parse(spec), Err(_key_error(spec, ToolKeyError::InvalidFullName)), "{spec}");
+		}
+	}
 }
 
 #[cfg(test)]
@@ -384,7 +386,7 @@ mod java_tests {
 
 	#[test]
 	fn rejects_invalid_distribution() {
-		for spec in ["core:java@21", "core:java@openjdk-21"] {
+		for spec in ["core:java@21", "core:java@temurin", "core:java@openjdk-21"] {
 			assert_eq!(ToolSpec::parse(spec), Err(_version_error(spec, ParseVersionError::InvalidDistribution)), "{spec}");
 		}
 	}
@@ -397,14 +399,14 @@ mod python_tests {
 	use crate::backend::python;
 	use crate::tools::tool_request::PythonRequest;
 
-	fn _spec(version: Option<Version>, variant: PythonVariant) -> ToolSpec {
-		ToolSpec::Python(PythonSpec { version, variant })
+	fn _spec(variant: PythonVariant, version: Option<Version>) -> ToolSpec {
+		ToolSpec::Python(PythonSpec { variant, version })
 	}
 
 	fn _request(variant: PythonVariant) -> RequestedTool {
 		RequestedTool::Python(PythonRequest {
-			version: Version::parse("3.14"),
 			variant,
+			version: Version::parse("3.14"),
 			search_paths: python::search_paths(variant),
 		})
 	}
@@ -412,15 +414,15 @@ mod python_tests {
 	#[test]
 	fn parses_python_specs() {
 		let version = Some(Version::parse("3.14"));
-		assert_eq!(ToolSpec::parse("core:python").unwrap(), _spec(None, PythonVariant::Default));
-		assert_eq!(ToolSpec::parse("core:python@3.14").unwrap(), _spec(version.clone(), PythonVariant::Default));
+		assert_eq!(ToolSpec::parse("core:python").unwrap(), _spec(PythonVariant::Default, None));
+		assert_eq!(ToolSpec::parse("core:python@3.14").unwrap(), _spec(PythonVariant::Default, version.clone()));
 		assert_eq!(
 			ToolSpec::parse("core:python+freethreaded@3.14").unwrap(),
-			_spec(version, PythonVariant::Freethreaded)
+			_spec(PythonVariant::Freethreaded, version)
 		);
 		assert_eq!(
 			ToolSpec::parse("core:python+freethreaded+debug").unwrap(),
-			_spec(None, PythonVariant::FreethreadedDebug)
+			_spec(PythonVariant::FreethreadedDebug, None)
 		);
 	}
 
