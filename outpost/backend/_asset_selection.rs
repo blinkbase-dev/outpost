@@ -2,10 +2,6 @@ use regex::regex;
 
 use super::_backend::ArchiveFormat;
 
-pub(crate) fn select<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<(usize, &'a str, ArchiveFormat)> {
-	select_with(names, &Target::current())
-}
-
 pub(super) fn select_with<'a>(names: impl IntoIterator<Item = &'a str>, target: &Target) -> Option<(usize, &'a str, ArchiveFormat)> {
 	names
 		.into_iter()
