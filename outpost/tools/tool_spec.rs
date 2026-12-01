@@ -386,7 +386,7 @@ mod java_tests {
 
 	#[test]
 	fn rejects_invalid_distribution() {
-		for spec in ["core:java@21", "core:java@openjdk-21"] {
+		for spec in ["core:java@21", "core:java@temurin", "core:java@openjdk-21"] {
 			assert_eq!(ToolSpec::parse(spec), Err(_version_error(spec, ParseVersionError::InvalidDistribution)), "{spec}");
 		}
 	}

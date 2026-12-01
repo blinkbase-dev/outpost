@@ -422,24 +422,26 @@ mod tests {
 
 	#[test]
 	fn rejects_lane_for_core_tools() {
-		for key in ["core:node", "core:python"] {
-			let body = formatdoc! {r#"
-			[tools]
-			"{key}" = "lts-20"
-			"#};
-			let config = _config("outpost.toml", &body);
-			assert_eq!(_version_error(config), Some(ParseVersionError::UnexpectedLane), "{key}");
+		let tools = indoc! {r#"
+		"core:node" = "lts-20"
+		"core:python" = "lts-20"
+		"#};
+		for tool in tools.lines() {
+			let config = _config("outpost.toml", &format!("[tools]\n{tool}"));
+			assert_eq!(_version_error(config), Some(ParseVersionError::UnexpectedLane), "{tool}");
 		}
 	}
 
 	#[test]
 	fn rejects_empty_version() {
-		let body = indoc! {r#"
-		[tools]
+		let tools = indoc! {r#"
 		"github:owner/repo" = ""
+		"core:java" = "temurin-"
 		"#};
-		let config = _config("outpost.toml", body);
-		assert_eq!(_version_error(config), Some(ParseVersionError::EmptyVersion));
+		for tool in tools.lines() {
+			let config = _config("outpost.toml", &format!("[tools]\n{tool}"));
+			assert_eq!(_version_error(config), Some(ParseVersionError::EmptyVersion), "{tool}");
+		}
 	}
 
 	#[test]
@@ -509,9 +511,9 @@ mod search_paths_tests {
 
 #[cfg(test)]
 mod java_tests {
-	use indoc::{formatdoc, indoc};
+	use indoc::formatdoc;
 
-	use super::tests::{_config, _version_error};
+	use super::tests::_config;
 	use super::*;
 
 	fn _request(version: Version) -> ToolRequest {
@@ -540,24 +542,6 @@ mod java_tests {
 			let config = _config("outpost.toml", &body);
 			assert_eq!(requests(&[config]).unwrap(), vec![_request(version)], "{input}");
 		}
-	}
-
-	#[test]
-	fn rejects_invalid_distribution() {
-		for version in ["21", "temurin", "openjdk-21"] {
-			let body = formatdoc! {r#"
-			[tools]
-			"core:java" = "{version}"
-			"#};
-			let config = _config("outpost.toml", &body);
-			assert_eq!(_version_error(config), Some(ParseVersionError::InvalidDistribution), "{version}");
-		}
-		let body = indoc! {r#"
-		[tools]
-		"core:java" = "temurin-"
-		"#};
-		let config = _config("outpost.toml", body);
-		assert_eq!(_version_error(config), Some(ParseVersionError::EmptyVersion));
 	}
 }
 
