@@ -8,7 +8,7 @@ use semver::Version as Semver;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::_asset_selection::select;
+use super::_asset_selection::{Target, select_with};
 use super::_backend::{ArchiveFormat, PATH_SEGMENT};
 use crate::tools::archive::{GithubResolution, ToolResolution};
 use crate::tools::tool_request::GithubRequest;
@@ -121,7 +121,8 @@ impl GithubBackend {
 	}
 
 	fn _select_asset(&self, full_name: &str, release: &GithubRelease) -> Result<(String, u64, ArchiveFormat, String), GithubError> {
-		let (asset, format) = select(release.assets.iter().map(|asset| asset.name.as_str()))
+		let target = &self.client.options.target;
+		let (asset, format) = select_with(release.assets.iter().map(|asset| asset.name.as_str()), target)
 			.and_then(|(index, _, format)| release.assets.get(index).map(|asset| (asset, format)))
 			.ok_or_else(|| GithubError::NoAsset {
 				full_name: full_name.to_owned(),
@@ -216,6 +217,7 @@ pub(crate) struct GithubOptions {
 	api_url: String,
 	api_version: String,
 	token: Option<String>,
+	target: Target,
 }
 
 impl GithubOptions {
@@ -242,6 +244,7 @@ impl Default for GithubOptions {
 			api_url: "https://api.github.com".to_owned(),
 			api_version: "2026-03-10".to_owned(),
 			token: None,
+			target: Target::current(),
 		}
 	}
 }
@@ -384,6 +387,32 @@ mod tests {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
 	}
 
+	fn _target(os: &'static str, arch: &'static str, libc: &'static str) -> Target {
+		Target { os, arch, libc }
+	}
+
+	fn _backend(server: &MockServer) -> GithubBackend {
+		GithubBackend::new(http(), GithubOptions {
+			api_url: server.uri(),
+			target: _target("linux", "x86_64", "gnu"),
+			..GithubOptions::default()
+		})
+	}
+
+	// the version carries the lane as in a spec, such as cli/1.0
+	fn _request(full_name: &str, version: &str) -> GithubRequest {
+		let (lane, version) = Version::parse_with_lane(version);
+		GithubRequest {
+			api_url: String::new(),
+			full_name: full_name.to_owned(),
+			lane: lane.to_owned(),
+			version: version.unwrap(),
+			search_paths: vec![PathBuf::new()],
+			exposed: None,
+			rename_shims: None,
+		}
+	}
+
 	async fn _cli_latest() -> String {
 		read_or_record("github_cli_cli_latest.json", || async {
 			let client = GithubClient::new(http(), GithubOptions::from_process());
@@ -440,21 +469,18 @@ mod tests {
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::latest_release_path("cli/cli")))
-			.respond_with(ResponseTemplate::new(200).set_body_string(body))
+			.respond_with(ResponseTemplate::new(200).set_body_string(body.clone()))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
-		let release = backend._select_release("cli/cli", "", &Version::Latest).await.unwrap();
-		let asset = &release.assets[0];
-		let url = "https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_checksums.txt";
-		assert_eq!(release.tag_name, "v2.103.3");
-		assert_eq!(release.assets.len(), 22);
-		assert_eq!(asset.name, "gh_2.103.3_checksums.txt");
-		assert_eq!(asset.browser_download_url, url);
-		assert_eq!(asset.size, 1971);
+		let backend = _backend(&server);
+		let res = backend.resolve(&_request("cli/cli", "latest")).await.unwrap();
+		let release: GithubRelease = serde_json::from_str(&body).unwrap();
+		let asset = release.assets.iter().find(|asset| asset.name == "gh_2.103.3_linux_amd64.tar.gz").unwrap();
+		assert_eq!(res.version(), "v2.103.3");
+		assert_eq!(res.url(), asset.browser_download_url);
+		assert_eq!(res.size(), asset.size);
+		assert_eq!(res.format(), &ArchiveFormat::TarGz);
+		assert_eq!(Some(res.checksum()), asset.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:")));
 	}
 
 	#[tokio::test]
@@ -466,12 +492,9 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).set_body_string(body))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
-		let release = backend._select_release("google/magika", "cli-", &Version::Latest).await.unwrap();
-		assert_eq!(release.tag_name, "cli-latest");
+		let backend = _backend(&server);
+		let res = backend.resolve(&_request("google/magika", "cli-latest")).await.unwrap();
+		assert_eq!(res.version(), "cli-latest");
 	}
 
 	#[tokio::test]
@@ -491,12 +514,9 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).set_body_string(body))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
-		let release = backend._select_release("google/magika", "cli/", &Version::Latest).await.unwrap();
-		assert_eq!(release.tag_name, "cli/v1.1.0");
+		let backend = _backend(&server);
+		let res = backend.resolve(&_request("google/magika", "cli/latest")).await.unwrap();
+		assert_eq!(res.version(), "cli/v1.1.0");
 		server.verify().await;
 	}
 
@@ -524,10 +544,7 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).set_body_string(second))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
+		let backend = _backend(&server);
 		for (prefix, expected) in [
 			("2", "v2.103.3"),
 			("2.103", "v2.103.3"),
@@ -539,13 +556,13 @@ mod tests {
 			("0.6", "v0.6.4"),
 			("0", "v0.12.0"),
 		] {
-			let release = backend._select_release("cli/cli", "", &Version::parse(prefix)).await.unwrap();
-			assert_eq!(release.tag_name, expected, "{prefix}");
+			let res = backend.resolve(&_request("cli/cli", prefix)).await.unwrap();
+			assert_eq!(res.version(), expected, "{prefix}");
 		}
 
 		for prefix in ["3", "2.999"] {
-			let result = backend._select_release("cli/cli", "", &Version::parse(prefix)).await;
-			assert!(matches!(result, Err(GithubError::NoMatchingVersion { .. })), "{prefix}");
+			let error = backend.resolve(&_request("cli/cli", prefix)).await.err().unwrap();
+			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{prefix}: {error}");
 		}
 	}
 
@@ -560,24 +577,20 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).set_body_string(body))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
-		for (lane, prefix, expected) in [
-			("cli/", "1", "cli/v1.1.0"),
-			("cli/", "1.0", "cli/v1.0.2"),
-			("cli/", "0.1", "cli/v0.1.4"),
-			("python-", "1", "python-v1.0.2"),
-			("python-", "0.6", "python-v0.6.3"),
-		] {
-			let release = backend._select_release("google/magika", lane, &Version::parse(prefix)).await.unwrap();
-			assert_eq!(release.tag_name, expected, "{lane}{prefix}");
+		let backend = _backend(&server);
+		for (version, expected) in [("cli/1", "cli/v1.1.0"), ("cli/1.0", "cli/v1.0.2"), ("cli/0.1", "cli/v0.1.4")] {
+			let res = backend.resolve(&_request("google/magika", version)).await.unwrap();
+			assert_eq!(res.version(), expected, "{version}");
+		}
+		// python releases match their lane but publish no archive
+		for version in ["python-1", "python-0.6"] {
+			let error = backend.resolve(&_request("google/magika", version)).await.err().unwrap();
+			assert!(matches!(error, GithubError::NoAsset { .. }), "{version}: {error}");
 		}
 
-		for (lane, prefix) in [("cli/", "9"), ("lib/", "1"), ("", "1")] {
-			let result = backend._select_release("google/magika", lane, &Version::parse(prefix)).await;
-			assert!(matches!(result, Err(GithubError::NoMatchingVersion { .. })), "{lane}{prefix}");
+		for version in ["cli/9", "lib/1", "1"] {
+			let error = backend.resolve(&_request("google/magika", version)).await.err().unwrap();
+			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{version}: {error}");
 		}
 	}
 
@@ -592,21 +605,18 @@ mod tests {
 			.await;
 		Mock::given(method("GET"))
 			.and(path(GithubClient::release_by_tag_path("cli/cli", "v2.102.1")))
-			.respond_with(ResponseTemplate::new(200).set_body_string(body))
+			.respond_with(ResponseTemplate::new(200).set_body_string(body.clone()))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
-		let release = backend._select_release("cli/cli", "", &Version::Exact("2.102.1".to_owned())).await.unwrap();
-		let asset = &release.assets[0];
-		let url = "https://github.com/cli/cli/releases/download/v2.102.1/gh_2.102.1_checksums.txt";
-		assert_eq!(release.tag_name, "v2.102.1");
-		assert_eq!(release.assets.len(), 22);
-		assert_eq!(asset.name, "gh_2.102.1_checksums.txt");
-		assert_eq!(asset.browser_download_url, url);
-		assert_eq!(asset.size, 1971);
+		let backend = _backend(&server);
+		let res = backend.resolve(&_request("cli/cli", "=2.102.1")).await.unwrap();
+		let release: GithubRelease = serde_json::from_str(&body).unwrap();
+		let asset = release.assets.iter().find(|asset| asset.name == "gh_2.102.1_linux_amd64.tar.gz").unwrap();
+		assert_eq!(res.version(), "v2.102.1");
+		assert_eq!(res.url(), asset.browser_download_url);
+		assert_eq!(res.size(), asset.size);
+		assert_eq!(res.format(), &ArchiveFormat::TarGz);
+		assert_eq!(Some(res.checksum()), asset.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:")));
 	}
 
 	#[tokio::test]
@@ -623,15 +633,9 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).set_body_string(body))
 			.mount(&server)
 			.await;
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			..GithubOptions::default()
-		});
-		let release = backend
-			._select_release("google/magika", "cli/", &Version::Exact("1.0.2".to_owned()))
-			.await
-			.unwrap();
-		assert_eq!(release.tag_name, "cli/v1.0.2");
+		let backend = _backend(&server);
+		let res = backend.resolve(&_request("google/magika", "=cli/1.0.2")).await.unwrap();
+		assert_eq!(res.version(), "cli/v1.0.2");
 	}
 }
 
