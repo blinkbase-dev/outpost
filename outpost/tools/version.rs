@@ -156,22 +156,18 @@ mod tests {
 	}
 
 	#[test]
-	fn parses_prefixes() {
-		assert_eq!(Version::parse("2"), Version::Prefix(Prefix { parts: vec![2] }));
-		assert_eq!(Version::parse("2.20"), Version::Prefix(Prefix { parts: vec![2, 20] }));
-		assert_eq!(Version::parse("2.20.1"), Version::Prefix(Prefix { parts: vec![2, 20, 1] }));
-		assert_eq!(Version::parse("2.20.1.0"), Version::Prefix(Prefix { parts: vec![2, 20, 1, 0] }));
-	}
-
-	#[test]
-	fn displays_prefix() {
-		assert_eq!(Prefix { parts: vec![2, 20] }.to_string(), "2.20");
-	}
-
-	#[test]
-	fn parses_exact_strings() {
-		for value in ["v2", "v2.20", "v2.20.1", "release-2.20.1", "2.20.1-rc.1", "2.x", "+2"] {
-			assert_eq!(Version::parse(value), Version::Exact(value.to_owned()), "{value}");
+	fn parses_and_displays_prefixes() {
+		for (input, parts, displayed) in [
+			("2", vec![2], "2"),
+			("2.20", vec![2, 20], "2.20"),
+			("2.20.1", vec![2, 20, 1], "2.20.1"),
+			("2.20.1.0", vec![2, 20, 1, 0], "2.20.1.0"),
+		] {
+			let version = Version::parse(input);
+			assert_eq!(version, Version::Prefix(Prefix { parts }), "{input}");
+			assert_eq!(version.to_string(), displayed, "{input}");
+			// the lock stores the printed form, so it must parse back to the same version
+			assert_eq!(Version::parse(displayed), version, "{input}");
 		}
 	}
 
@@ -179,10 +175,16 @@ mod tests {
 	fn parses_and_displays_exact_versions() {
 		// the marker is printed only when the value alone would read back as latest or a prefix
 		for (input, value, displayed) in [
+			("+2", "+2", "+2"),
 			("=2.20.1", "2.20.1", "=2.20.1"),
 			("=latest", "latest", "=latest"),
 			("=v2", "v2", "v2"),
+			("2.20.1-rc.1", "2.20.1-rc.1", "2.20.1-rc.1"),
+			("2.x", "2.x", "2.x"),
 			("nightly", "nightly", "nightly"),
+			("release-2.20.1", "release-2.20.1", "release-2.20.1"),
+			("v2.20.1", "v2.20.1", "v2.20.1"),
+			("v2", "v2", "v2"),
 		] {
 			let version = Version::parse(input);
 			assert_eq!(version, Version::Exact(value.to_owned()), "{input}");
@@ -196,9 +198,9 @@ mod tests {
 	fn parses_and_displays_exact_lanes() {
 		// the marker leads the lane, as in =cli/1.2.3
 		for (input, lane, value, displayed) in [
-			("=cli/1.2.3", "cli/", "1.2.3", "=cli/1.2.3"),
 			("=1.2.3", "", "1.2.3", "=1.2.3"),
 			("=cli/latest", "cli/", "latest", "=cli/latest"),
+			("=cli/1.2.3", "cli/", "1.2.3", "=cli/1.2.3"),
 			("cli/v1.2.3", "cli/", "v1.2.3", "cli/v1.2.3"),
 		] {
 			let version = Version::Exact(value.to_owned());
