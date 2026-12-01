@@ -464,7 +464,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn resolves_latest_release_from_snapshot() {
+	async fn resolves_latest_from_snapshot() {
 		let body = _cli_latest().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
@@ -484,7 +484,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn resolves_literal_latest_release_from_snapshot() {
+	async fn resolves_literal_latest_from_snapshot() {
 		let body = _magika_cli_latest().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
@@ -495,10 +495,18 @@ mod tests {
 		let backend = _backend(&server);
 		let res = backend.resolve(&_request("google/magika", "cli-latest")).await.unwrap();
 		assert_eq!(res.version(), "cli-latest");
+		// magika publishes no 32-bit linux archive
+		let backend = GithubBackend::new(http(), GithubOptions {
+			api_url: server.uri(),
+			target: _target("linux", "x86", "gnu"),
+			..GithubOptions::default()
+		});
+		let error = backend.resolve(&_request("google/magika", "cli-latest")).await.err().unwrap();
+		assert!(matches!(error, GithubError::NoAsset { .. }), "{error}");
 	}
 
 	#[tokio::test]
-	async fn resolves_lane_latest_release_from_snapshot() {
+	async fn resolves_lane_latest_from_snapshot() {
 		let body = _magika_releases().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
@@ -595,7 +603,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn resolves_exact_version_from_snapshot() {
+	async fn resolves_exact_from_snapshot() {
 		let body = _cli_exact().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
@@ -620,7 +628,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn resolves_lane_exact_version_from_snapshot() {
+	async fn resolves_lane_exact_from_snapshot() {
 		let body = _magika_cli_exact().await;
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
