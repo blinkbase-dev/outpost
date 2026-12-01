@@ -21,7 +21,11 @@ type GroupFailure = (ToolResolutionSet, Error);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) async fn install_parallel(
-	resolutions: Vec<ToolResolutionSet>, http: Client, downloads_dir: &Path, tools_dir: &Path, progress: ProgressFn,
+	resolutions: Vec<ToolResolutionSet>,
+	http: Client,
+	downloads_dir: &Path,
+	tools_dir: &Path,
+	progress: ProgressFn,
 ) -> Result<(Vec<ToolResolutionSet>, Vec<GroupFailure>), Error> {
 	let semaphore = Arc::new(Semaphore::new(8));
 	let pool = Arc::new(rayon::ThreadPoolBuilder::new().build()?);
@@ -112,7 +116,13 @@ pub(crate) async fn install_parallel(
 }
 
 async fn download(
-	http: &Client, url: &str, dir: &Path, name: &str, size: u64, mut hasher: Option<&mut (dyn DynDigest + Send)>, progress: &(dyn Fn(u64) + Sync),
+	http: &Client,
+	url: &str,
+	dir: &Path,
+	name: &str,
+	size: u64,
+	mut hasher: Option<&mut (dyn DynDigest + Send)>,
+	progress: &(dyn Fn(u64) + Sync),
 ) -> Result<PathBuf, Error> {
 	let path = dir.join(name);
 	let part = dir.join(format!("{name}.part"));

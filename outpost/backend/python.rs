@@ -78,7 +78,8 @@ fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a PythonDownloadMetad
 
 // prereleases install only by exact version
 fn _pick_highest<'a>(
-	downloads: impl Iterator<Item = &'a PythonDownloadMetadata>, keep: impl Fn(&PythonDownloadMetadata) -> bool,
+	downloads: impl Iterator<Item = &'a PythonDownloadMetadata>,
+	keep: impl Fn(&PythonDownloadMetadata) -> bool,
 ) -> Option<&'a PythonDownloadMetadata> {
 	downloads
 		.filter(|download| download.prerelease.is_empty() && keep(download))

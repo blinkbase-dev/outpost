@@ -103,7 +103,8 @@ pub(crate) fn find_binaries_cached(install_dir: &Path, search_paths: &[impl AsRe
 }
 
 pub(crate) fn find_binaries_by_tool<'a, S: AsRef<Path>>(
-	tools_dir: &Path, installs: impl IntoIterator<Item = (&'a Path, Vec<S>)>,
+	tools_dir: &Path,
+	installs: impl IntoIterator<Item = (&'a Path, Vec<S>)>,
 ) -> io::Result<BTreeMap<PathBuf, Vec<PathBuf>>> {
 	let mut index = BTreeMap::new();
 	for (install_path, search_paths) in installs {

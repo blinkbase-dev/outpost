@@ -50,8 +50,15 @@ unsafe extern "system" {
 	-> Dword;
 	fn GetCommandLineW() -> LpcWStr;
 	fn CreateProcessW(
-		lp_application_name: LpcWStr, lp_command_line: LpWStr, lp_process_attributes: *mut c_void, lp_thread_attributes: *mut c_void, b_inherit_handles: Bool,
-		dw_creation_flags: Dword, lp_environment: *mut c_void, lp_current_directory: LpcWStr, lp_startup_info: *mut StartupInfoW,
+		lp_application_name: LpcWStr,
+		lp_command_line: LpWStr,
+		lp_process_attributes: *mut c_void,
+		lp_thread_attributes: *mut c_void,
+		b_inherit_handles: Bool,
+		dw_creation_flags: Dword,
+		lp_environment: *mut c_void,
+		lp_current_directory: LpcWStr,
+		lp_startup_info: *mut StartupInfoW,
 		lp_process_information: *mut ProcessInformation,
 	) -> Bool;
 	fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: Dword) -> Dword;
