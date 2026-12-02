@@ -352,7 +352,7 @@ impl ToolResolutionSet {
 			locked_by_install_path.entry(locked.install_path()).or_default().push(locked);
 		}
 		for (request_set, resolution) in entries {
-			let install_path = request_set.tool.install_path(resolution.version());
+			let install_path = request_set.tool.install_path(&resolution);
 			// reject paths owned by another tool from an earlier batch
 			// 'owner/repo.js' and 'owner/repo-js' sanitize to github_owner_repo_js
 			if let Some(owners) = locked_by_install_path.get(install_path.as_path()) {

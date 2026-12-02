@@ -645,7 +645,7 @@ mod python {
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		assert!(stdout.contains("core:python 3.13.5"), "{stdout}");
 		// the python directory is stripped so the binary sits under the install path
-		let installed = fixture.config_dir.join("tools/core_python/3.13.5").join(binary);
+		let installed = fixture.config_dir.join("tools/core_python/3.13.5+20261124").join(binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"python 3.13.5".as_slice());
 		// the lock records the requested prefix with the resolved version and build
 		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
@@ -659,7 +659,7 @@ mod python {
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
-		install_path = "core_python/3.13.5"
+		install_path = "core_python/3.13.5+20261124"
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
@@ -670,14 +670,14 @@ mod python {
 		registered_paths = []
 
 		[binaries]
-		"core_python/3.13.5" = [{binary_toml}]
+		"core_python/3.13.5+20261124" = [{binary_toml}]
 
 		[[shims.{shim_name}]]
 		backend = "python"
 		variant = ""
 		x86_64_level = "v1"
 		requested = "3.13"
-		install_path = "core_python/3.13.5"
+		install_path = "core_python/3.13.5+20261124"
 		binary = {binary_toml}
 		"#};
 		assert_eq!(state, expected_state);
