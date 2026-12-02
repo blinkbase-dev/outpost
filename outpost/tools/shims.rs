@@ -46,7 +46,6 @@ pub(crate) fn index_installed_binaries(
 		_exposed_binaries(items, binaries)?;
 	}
 	state.binaries.extend(indexed);
-	state.binaries.retain(|path, _| installations.contains_key(path.as_path()));
 	Ok(())
 }
 
@@ -59,7 +58,7 @@ pub(crate) fn index_binaries(state: &mut State, tools_dir: &Path, installations:
 		};
 		_exposed_binaries(items, binaries)?;
 	}
-	state.binaries = indexed;
+	state.binaries.extend(indexed);
 	Ok(())
 }
 
