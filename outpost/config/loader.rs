@@ -5,6 +5,7 @@ use std::{fmt, fs, io};
 use serde::Deserialize;
 
 use super::locate::ConfigPaths;
+use crate::backend::python::PythonX86_64Level;
 use crate::tools::tool_spec::{ToolKey, ToolKeyError};
 
 pub(crate) fn load(paths: &ConfigPaths, registered: &[PathBuf]) -> Result<Vec<ConfigFile>, LoadError> {
@@ -75,7 +76,7 @@ impl Config {
 					table => table.try_into().map_err(invalid)?,
 				}),
 				ToolKey::Python { .. } => ToolOptions::Python(match value {
-					toml::Value::String(version) => PythonOptionsTable { version, search_paths: None },
+					toml::Value::String(version) => PythonOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
 			};
@@ -136,10 +137,12 @@ pub(crate) struct NodeOptionsTable {
 	pub(crate) search_paths: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PythonOptionsTable {
 	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) x86_64_level: Option<PythonX86_64Level>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 }
@@ -291,6 +294,7 @@ mod tests {
 				},
 				options: ToolOptions::Python(PythonOptionsTable {
 					version: "3.14".to_owned(),
+					x86_64_level: None,
 					search_paths: Some(vec!["install".to_owned()]),
 				}),
 			}),

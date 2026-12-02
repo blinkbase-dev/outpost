@@ -655,6 +655,7 @@ mod python {
 		[[tool]]
 		backend = "python"
 		variant = ""
+		x86_64_level = "v1"
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
@@ -674,6 +675,7 @@ mod python {
 		[[shims.{shim_name}]]
 		backend = "python"
 		variant = ""
+		x86_64_level = "v1"
 		requested = "3.13"
 		install_path = "core_python/3.13.5"
 		binary = {binary_toml}

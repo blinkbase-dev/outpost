@@ -629,6 +629,7 @@ mod python_shims {
 		[[tool]]
 		backend = "python"
 		variant = ""
+		x86_64_level = "v1"
 		requested = "3.14"
 		version = "3.14.10"
 		build = "20261124"
@@ -637,6 +638,7 @@ mod python_shims {
 		[[tool]]
 		backend = "python"
 		variant = "freethreaded"
+		x86_64_level = "v1"
 		requested = "3.14"
 		version = "3.14.10"
 		build = "20261124"
@@ -647,6 +649,7 @@ mod python_shims {
 		[[shims.python3]]
 		backend = "python"
 		variant = ""
+		x86_64_level = "v1"
 		requested = "3.14"
 		install_path = "{default_path}"
 		binary = "{python3}"
@@ -654,6 +657,7 @@ mod python_shims {
 		[[shims.python3]]
 		backend = "python"
 		variant = "freethreaded"
+		x86_64_level = "v1"
 		requested = "3.14"
 		install_path = "{freethreaded_path}"
 		binary = "{python3}"
@@ -661,6 +665,7 @@ mod python_shims {
 		[[shims."python3.14t"]]
 		backend = "python"
 		variant = "freethreaded"
+		x86_64_level = "v1"
 		requested = "3.14"
 		install_path = "{freethreaded_path}"
 		binary = "{python3t}"
@@ -697,6 +702,7 @@ mod python_shims {
 		[[tool]]
 		backend = "python"
 		variant = ""
+		x86_64_level = "v1"
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
@@ -707,6 +713,7 @@ mod python_shims {
 		[[shims.python3]]
 		backend = "python"
 		variant = ""
+		x86_64_level = "v1"
 		requested = "3.13"
 		install_path = "{install_path}"
 		binary = "{python3}"

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::java::JavaDistribution;
-use crate::backend::python::PythonVariant;
+use crate::backend::python::{PythonVariant, PythonX86_64Level};
 use crate::tools::lock::Identity;
 use crate::tools::version::Version;
 
@@ -99,6 +99,7 @@ impl ShimEntry {
 			},
 			Self::Python(shim) => Identity::Python {
 				variant: shim.variant,
+				x86_64_level: shim.x86_64_level,
 				version: shim.requested.clone(),
 			},
 		}
@@ -152,6 +153,7 @@ pub(crate) struct NodeShim {
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct PythonShim {
 	pub(crate) variant: PythonVariant,
+	pub(crate) x86_64_level: PythonX86_64Level,
 	pub(crate) requested: Version,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,

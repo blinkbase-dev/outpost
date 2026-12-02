@@ -300,6 +300,7 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 					LockedTool::Python(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Python(PythonShim {
 							variant: lock.variant,
+							x86_64_level: lock.x86_64_level,
 							requested: lock.requested.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),

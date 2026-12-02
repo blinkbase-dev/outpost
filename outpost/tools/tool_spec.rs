@@ -396,7 +396,7 @@ mod java_tests {
 mod python_tests {
 	use super::tests::_key_error;
 	use super::*;
-	use crate::backend::python;
+	use crate::backend::python::{self, PythonX86_64Level};
 	use crate::tools::tool_request::PythonRequest;
 
 	fn _spec(variant: PythonVariant, version: Option<Version>) -> ToolSpec {
@@ -407,6 +407,7 @@ mod python_tests {
 		RequestedTool::Python(PythonRequest {
 			variant,
 			version: Version::parse("3.14"),
+			x86_64_level: PythonX86_64Level::V1,
 			search_paths: python::search_paths(variant),
 		})
 	}
