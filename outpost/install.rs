@@ -297,6 +297,7 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 		}),
 		RequestedTool::Python(req) => LockedTool::Python(PythonLock {
 			variant: req.variant,
+			x86_64_level: req.x86_64_level,
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
 			build: match &res.resolution {

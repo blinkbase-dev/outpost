@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::java::{self, JavaDistribution};
-use crate::backend::python::{self, PythonVariant};
+use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
 use crate::backend::{github, node};
 use crate::tools::version::Version;
 
@@ -145,6 +145,7 @@ pub(crate) enum Identity {
 	},
 	Python {
 		variant: PythonVariant,
+		x86_64_level: PythonX86_64Level,
 		version: Version,
 	},
 }
@@ -189,7 +190,7 @@ impl fmt::Display for Identity {
 			}
 			Self::Java { distribution, version } => write!(f, "core:java@{}", version.display_with_lane(&format!("{distribution}-"))),
 			Self::Node { version } => write!(f, "core:node@{version}"),
-			Self::Python { variant, version } => write!(f, "core:{}@{version}", python::full_name(*variant)),
+			Self::Python { variant, version, .. } => write!(f, "core:{}@{version}", python::full_name(*variant)),
 		}
 	}
 }
@@ -221,6 +222,7 @@ impl LockedTool {
 			},
 			Self::Python(lock) => Identity::Python {
 				variant: lock.variant,
+				x86_64_level: lock.x86_64_level,
 				version: lock.requested.clone(),
 			},
 		}
@@ -249,7 +251,7 @@ impl LockedTool {
 			Self::Github(lock) => github::install_path(&lock.api_url, &lock.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
-			Self::Python(lock) => python::install_path(lock.variant, &lock.version),
+			Self::Python(lock) => python::install_path(lock.variant, lock.x86_64_level, &lock.version),
 		}
 	}
 
@@ -293,6 +295,7 @@ pub(crate) struct NodeLock {
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PythonLock {
 	pub(crate) variant: PythonVariant,
+	pub(crate) x86_64_level: PythonX86_64Level,
 	pub(crate) requested: Version,
 	pub(crate) version: String,
 	pub(crate) build: String,

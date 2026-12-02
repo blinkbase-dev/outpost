@@ -6,7 +6,7 @@ use super::lock::{Identity, LockedTool};
 use super::tool_spec::{ParseVersionError, ToolKey, parse_github_version, parse_java_version, parse_plain_version};
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
-use crate::backend::python::PythonVariant;
+use crate::backend::python::{PythonVariant, PythonX86_64Level};
 use crate::backend::{github, java, node, python};
 use crate::config::loader::{ConfigFile, ToolOptions, ToolTable};
 
@@ -53,6 +53,7 @@ impl RequestedTool {
 			Self::Node(req) => Identity::Node { version: req.version.clone() },
 			Self::Python(req) => Identity::Python {
 				variant: req.variant,
+				x86_64_level: req.x86_64_level,
 				version: req.version.clone(),
 			},
 		}
@@ -63,7 +64,7 @@ impl RequestedTool {
 			Self::Github(req) => github::install_path(&req.api_url, &req.full_name, version),
 			Self::Java(req) => java::install_path(req.distribution, version),
 			Self::Node(_) => node::install_path(version),
-			Self::Python(req) => python::install_path(req.variant, version),
+			Self::Python(req) => python::install_path(req.variant, req.x86_64_level, version),
 		}
 	}
 
@@ -151,6 +152,7 @@ impl RequestedTool {
 			(&ToolKey::Python { variant }, ToolOptions::Python(table)) => Ok(Self::Python(PythonRequest {
 				variant,
 				version: parse_plain_version(&table.version).map_err(invalid_version)?,
+				x86_64_level: table.x86_64_level.unwrap_or_default(), // v1 is the baseline so leaving the level out asks for the same build
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
 			})),
 			_ => unreachable!("the loader picks the options from the key"),
@@ -220,6 +222,7 @@ pub(crate) struct NodeRequest {
 pub(crate) struct PythonRequest {
 	pub(crate) variant: PythonVariant,
 	pub(crate) version: Version,
+	pub(crate) x86_64_level: PythonX86_64Level,
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 
@@ -558,6 +561,7 @@ mod python_tests {
 			tool: RequestedTool::Python(PythonRequest {
 				variant,
 				version,
+				x86_64_level: PythonX86_64Level::V1,
 				search_paths: python::search_paths(variant),
 			}),
 		}
