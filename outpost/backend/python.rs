@@ -30,6 +30,16 @@ impl PythonBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &PythonRequest) -> Result<ToolResolution, PythonError> {
+		let target = &self.client.options.target;
+		if req.x86_64_level != PythonX86_64Level::V1 && target.arch != "x86_64" {
+			return Err(PythonError::UnsupportedArch {
+				arch: target.arch.to_owned(),
+				x86_64_level: req.x86_64_level,
+			});
+		}
+		if !req.x86_64_level.supported() {
+			return Err(PythonError::UnsupportedCpu(req.x86_64_level));
+		}
 		let metadata: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(self._metadata().await?)?;
 		let variant = req.variant.to_string();
 		let x86_64_level = req.x86_64_level.to_string();
@@ -44,7 +54,6 @@ impl PythonBackend {
 		let version = _pick_release(releases.iter(), &req.version)
 			.ok_or_else(|| PythonError::NoMatchingVersion(req.version.to_string()))?
 			.version();
-		let target = &self.client.options.target;
 		let Some(download) = releases
 			.into_iter()
 			.find(|download| download.version() == version && download.built_for(target))
@@ -56,9 +65,6 @@ impl PythonBackend {
 				x86_64_level: req.x86_64_level,
 			});
 		};
-		if !req.x86_64_level.supported() {
-			return Err(PythonError::UnsupportedCpu(req.x86_64_level));
-		}
 		let size = self.client.size(&download.url).await?;
 		let format = ArchiveFormat::from_name(&download.url).ok_or_else(|| PythonError::UnsupportedFormat(download.url.clone()))?;
 		let sha256 = download.sha256.ok_or_else(|| PythonError::MissingChecksum(download.url.clone()))?;
@@ -339,6 +345,11 @@ pub(crate) enum PythonError {
 	Http(reqwest::Error),
 	Parse(serde_json::Error),
 	Status(StatusCode),
+	UnsupportedArch {
+		arch: String,
+		x86_64_level: PythonX86_64Level,
+	},
+	UnsupportedCpu(PythonX86_64Level),
 	NoMatchingVersion(String),
 	UnsupportedPlatform {
 		version: String,
@@ -346,7 +357,6 @@ pub(crate) enum PythonError {
 		arch: String,
 		x86_64_level: PythonX86_64Level,
 	},
-	UnsupportedCpu(PythonX86_64Level),
 	UnsupportedFormat(String),
 	MissingChecksum(String),
 	MissingSize(String),
@@ -370,6 +380,8 @@ impl fmt::Display for PythonError {
 			Self::Http(error) => write!(f, "python request failed: {error}"),
 			Self::Parse(error) => write!(f, "python metadata parse failed: {error}"),
 			Self::Status(status) => write!(f, "python request returned {status}"),
+			Self::UnsupportedArch { arch, x86_64_level } => write!(f, "x86_64_level {x86_64_level} applies only to x86_64 and not {arch}"),
+			Self::UnsupportedCpu(x86_64_level) => write!(f, "this cpu does not support x86_64 {x86_64_level} builds of python"),
 			Self::NoMatchingVersion(version) => write!(f, "no python release found matching version '{version}'"),
 			Self::UnsupportedPlatform {
 				version,
@@ -383,7 +395,6 @@ impl fmt::Display for PythonError {
 				arch,
 				x86_64_level,
 			} => write!(f, "no python {version} build for {os} {arch} {x86_64_level}"),
-			Self::UnsupportedCpu(x86_64_level) => write!(f, "this cpu does not support x86_64 {x86_64_level} builds of python"),
 			Self::UnsupportedFormat(url) => write!(f, "python download '{url}' has an unsupported archive format"),
 			Self::MissingChecksum(url) => write!(f, "python metadata has no checksum for '{url}'"),
 			Self::MissingSize(url) => write!(f, "python download returned no size for '{url}'"),
@@ -397,9 +408,10 @@ impl std::error::Error for PythonError {
 			Self::Http(error) => Some(error),
 			Self::Parse(error) => Some(error),
 			Self::Status(_) => None,
+			Self::UnsupportedArch { .. } => None,
+			Self::UnsupportedCpu(_) => None,
 			Self::NoMatchingVersion(_) => None,
 			Self::UnsupportedPlatform { .. } => None,
-			Self::UnsupportedCpu(_) => None,
 			Self::UnsupportedFormat(_) => None,
 			Self::MissingChecksum(_) => None,
 			Self::MissingSize(_) => None,
@@ -554,6 +566,49 @@ mod tests {
 		}
 	}
 
+	// resolve checks the host cpu for the level so the test needs an x86_64 host
+	#[cfg(target_arch = "x86_64")]
+	#[tokio::test]
+	async fn resolves_x86_64_level_from_snapshot() {
+		let metadata = _metadata().await;
+		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let server = MockServer::start().await;
+		Mock::given(method("GET"))
+			.and(path("/download-metadata.json"))
+			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
+			.mount(&server)
+			.await;
+		let key = "cpython-3.14.10-linux-x86_64_v2-gnu";
+		let archive_path = downloads[key].url.strip_prefix(RELEASES_URL).unwrap().to_owned();
+		Mock::given(method("HEAD"))
+			.and(path(archive_path.as_str()))
+			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
+			.mount(&server)
+			.await;
+		let request = PythonRequest {
+			variant: PythonVariant::Default,
+			version: Version::parse("3.14.10"),
+			x86_64_level: PythonX86_64Level::V2,
+			search_paths: search_paths(PythonVariant::Default),
+		};
+		let backend = PythonBackend::new(http(), PythonOptions {
+			metadata_url: format!("{}/download-metadata.json", server.uri()),
+			target: _target("linux", "x86_64", "gnu"),
+		});
+		let res = backend.resolve(&request).await.unwrap();
+		assert_eq!(res.version(), "3.14.10");
+		assert_eq!(res.url(), format!("{}{archive_path}", server.uri()));
+		assert_eq!(res.format(), &ArchiveFormat::TarGz);
+		assert_eq!(Some(res.checksum()), downloads[key].sha256.as_deref());
+		// other architectures fail before fetching the metadata
+		let backend = PythonBackend::new(http(), PythonOptions {
+			metadata_url: String::new(),
+			target: _target("linux", "aarch64", "gnu"),
+		});
+		let error = backend.resolve(&request).await.err().unwrap();
+		assert!(matches!(error, PythonError::UnsupportedArch { .. }), "{error}");
+	}
+
 	#[tokio::test]
 	async fn fetches_metadata_once() {
 		let metadata = _metadata().await;
@@ -610,5 +665,23 @@ mod tests {
 		assert_eq!(pick("3.16.0a2").as_deref(), Some("3.16.0a2"));
 		// a version missing from the metadata picks nothing
 		assert_eq!(pick("3.99"), None);
+	}
+}
+
+#[cfg(test)]
+mod install_path_tests {
+	use super::*;
+
+	#[test]
+	fn maps_variants_and_levels_to_install_paths() {
+		let expected = [
+			(PythonVariant::Default, PythonX86_64Level::V1, "core_python/3.14.10"),
+			(PythonVariant::Freethreaded, PythonX86_64Level::V1, "core_python/3.14.10+freethreaded"),
+			(PythonVariant::Default, PythonX86_64Level::V3, "core_python/3.14.10+v3"),
+			(PythonVariant::Freethreaded, PythonX86_64Level::V3, "core_python/3.14.10+freethreaded+v3"),
+		];
+		for (variant, x86_64_level, path) in expected {
+			assert_eq!(install_path(variant, x86_64_level, "3.14.10"), PathBuf::from(path), "{variant:?} {x86_64_level:?}");
+		}
 	}
 }
