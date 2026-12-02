@@ -28,7 +28,10 @@ use unix_import::*;
 use windows_import::*;
 
 pub(crate) fn index_installed_binaries(
-	state: &mut State, tools_dir: &Path, installations: &Installations<'_>, groups: &[ToolResolutionSet],
+	state: &mut State,
+	tools_dir: &Path,
+	installations: &Installations<'_>,
+	groups: &[ToolResolutionSet],
 ) -> Result<(), ShimError> {
 	// bundle each new install with its search paths
 	let installs = groups.iter().filter_map(|group| {

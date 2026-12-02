@@ -130,7 +130,10 @@ pub(crate) fn install() -> Result<(), Error> {
 }
 
 async fn resolve_parallel(
-	requests: Vec<ToolRequestSet>, http: Client, data_dir: &Path, progress: ResolveProgressFn,
+	requests: Vec<ToolRequestSet>,
+	http: Client,
+	data_dir: &Path,
+	progress: ResolveProgressFn,
 ) -> Result<(Vec<ResolutionEntry>, Vec<ResolutionFailure>, Option<ResolutionCacheError>), Error> {
 	let mut resolutions = Vec::with_capacity(requests.len());
 	let mut cache = ResolutionCache::load(data_dir, &requests);

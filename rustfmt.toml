@@ -1,5 +1,5 @@
 edition = "2024"
-fn_params_layout = "Compressed"
+fn_params_layout = "Tall"
 format_macro_matchers = true
 format_strings = false
 hard_tabs = true
