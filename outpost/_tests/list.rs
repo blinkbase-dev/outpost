@@ -59,9 +59,7 @@ fn lists_requested_and_unrequested_tools() {
 	let origin_b = "https://b.example.com";
 	let repo_b_path = _install_path(origin_b, "owner_repo", "1.2.3");
 	let repo_a_path = _install_path(origin_a, "owner_repo", "1.2.3");
-	let other_path = _install_path(origin_a, "owner_other", "2.0.0");
 	let old_path = _install_path(origin_a, "owner_old", "9.0.0");
-	let gone_path = _install_path("", "owner_gone", "8.0.0");
 	let base = formatdoc! {r#"
 	[tools]
 	"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_a}" }}
@@ -82,7 +80,6 @@ fn lists_requested_and_unrequested_tools() {
 	lane = ""
 	requested = "1.2.3"
 	tag_name = "v1.2.3"
-	install_path = "{repo_b_path}"
 
 	[[tool]]
 	backend = "github"
@@ -91,7 +88,6 @@ fn lists_requested_and_unrequested_tools() {
 	lane = ""
 	requested = "1.2.3"
 	tag_name = "v1.2.3"
-	install_path = "{repo_a_path}"
 
 	[[tool]]
 	backend = "github"
@@ -100,7 +96,6 @@ fn lists_requested_and_unrequested_tools() {
 	lane = ""
 	requested = "2.0.0"
 	tag_name = "v2.0.0"
-	install_path = "{other_path}"
 
 	[[tool]]
 	backend = "github"
@@ -109,7 +104,6 @@ fn lists_requested_and_unrequested_tools() {
 	lane = ""
 	requested = "9.0.0"
 	tag_name = "v9.0.0"
-	install_path = "{old_path}"
 
 	[[tool]]
 	backend = "github"
@@ -118,7 +112,6 @@ fn lists_requested_and_unrequested_tools() {
 	lane = ""
 	requested = "8.0.0"
 	tag_name = "v8.0.0"
-	install_path = "{gone_path}"
 	"#};
 	let fixture = Fixture::new(&base, &lock);
 	std::fs::write(fixture.config_dir.join("outpost.dev.toml"), &dev).unwrap();
@@ -252,7 +245,6 @@ full_name = "owner/repo"
 lane = "cli/"
 requested = "1.2.3"
 tag_name = "cli/v1.2.3"
-install_path = "github_owner_repo/cli_v1.2.3"
 "#;
 	let fixture = Fixture::new(config, lock);
 	fixture.install("github_owner_repo/cli_v1.2.3");
@@ -274,27 +266,4 @@ fn reports_unsupported_lock_version() {
 	let output = fixture.run(&fixture.config_dir, None);
 	assert!(!output.status.success());
 	assert!(String::from_utf8(output.stderr).unwrap().contains("unsupported lock version 2"));
-}
-
-#[test]
-fn reports_invalid_install_path() {
-	let config = r#"
-[tools]
-"github:owner/repo" = "1.2.3"
-"#;
-	let lock = r#"
-version = 1
-
-[[tool]]
-backend = "github"
-full_name = "owner/repo"
-lane = ""
-requested = "1.2.3"
-tag_name = "v1.2.3"
-install_path = "../escape"
-"#;
-	let fixture = Fixture::new(config, lock);
-	let output = fixture.run(&fixture.config_dir, None);
-	assert!(!output.status.success());
-	assert!(String::from_utf8(output.stderr).unwrap().contains("invalid install path '../escape' in lock"));
 }

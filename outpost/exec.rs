@@ -36,24 +36,14 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let Some(request) = requests.iter().find(|entry| spec.matches(&entry.tool)) else {
 		return Err(format!("'{tool_spec}' is not requested by the current config").into());
 	};
-	let Some((install_path, installed_version)) = lock.tools.iter().find_map(|tool| match (&request.tool, tool) {
+	let Some(locked) = lock.tools.iter().find(|tool| match (&request.tool, tool) {
 		(RequestedTool::Github(req), lock::LockedTool::Github(lock)) => {
-			let matches = lock.api_url == req.api_url && lock.full_name == req.full_name && lock.lane == req.lane && lock.requested == req.version;
-			matches.then_some((&lock.install_path, &lock.tag_name))
+			lock.api_url == req.api_url && lock.full_name == req.full_name && lock.lane == req.lane && lock.requested == req.version
 		}
-		(RequestedTool::Java(req), lock::LockedTool::Java(lock)) => {
-			let matches = lock.distribution == req.distribution && lock.requested == req.version;
-			matches.then_some((&lock.install_path, &lock.version))
-		}
-		(RequestedTool::Node(req), lock::LockedTool::Node(lock)) => {
-			let matches = lock.requested == req.version;
-			matches.then_some((&lock.install_path, &lock.version))
-		}
-		(RequestedTool::Python(req), lock::LockedTool::Python(lock)) => {
-			let matches = lock.variant == req.variant && lock.requested == req.version;
-			matches.then_some((&lock.install_path, &lock.version))
-		}
-		_ => None,
+		(RequestedTool::Java(req), lock::LockedTool::Java(lock)) => lock.distribution == req.distribution && lock.requested == req.version,
+		(RequestedTool::Node(req), lock::LockedTool::Node(lock)) => lock.requested == req.version,
+		(RequestedTool::Python(req), lock::LockedTool::Python(lock)) => lock.variant == req.variant && lock.requested == req.version,
+		_ => false,
 	}) else {
 		return Err(
 			format!(
@@ -66,7 +56,8 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let mut command = args.command.into_iter();
 	let binary = command.next().ok_or("missing binary name after '--'")?;
 	let binary = binary.to_str().ok_or("binary name must be valid utf-8")?;
-	let install_dir = tools_dir.join(install_path);
+	let install_path = locked.install_path();
+	let install_dir = tools_dir.join(&install_path);
 	let (state, _) = state::read(data_dir)?;
 	// shims pass an install-relative path so same-named binaries do not collide
 	let binary_path = Path::new(binary);
@@ -77,7 +68,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			&install_dir,
 			request.tool.search_paths(),
 			binary,
-			state.binaries.get(install_path).map(Vec::as_slice),
+			state.binaries.get(&install_path).map(Vec::as_slice),
 		)?
 	};
 	let path = match matches.as_slice() {
@@ -92,7 +83,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 					.into(),
 				);
 			}
-			return Err(format!("'{binary}' was not found in {} ({})", request.origin.display(), installed_version).into());
+			return Err(format!("'{binary}' was not found in {} ({})", request.origin.display(), locked.version()).into());
 		}
 		paths => {
 			let mut message = format!("multiple '{binary}' binaries found in {}:", install_dir.display());

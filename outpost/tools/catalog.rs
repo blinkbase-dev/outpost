@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::PathBuf;
 
 use super::lock::{Identity, Lock, LockedTool};
 use super::tool_request::ToolRequest;
@@ -55,7 +55,7 @@ impl<'a> Catalog<'a> {
 
 	pub(crate) fn installations_by_path(&self) -> &Installations<'a> {
 		self.installations.get_or_init(|| {
-			let mut items_by_path: BTreeMap<&'a Path, Vec<InstallationItem<'a>>> = BTreeMap::new();
+			let mut items_by_path: BTreeMap<PathBuf, Vec<InstallationItem<'a>>> = BTreeMap::new();
 			for tool in &self.lock.tools {
 				let requests = self.request_for(&tool.identity()).to_vec();
 				items_by_path
@@ -68,7 +68,7 @@ impl<'a> Catalog<'a> {
 	}
 }
 
-pub(crate) type Installations<'a> = BTreeMap<&'a Path, Vec<InstallationItem<'a>>>;
+pub(crate) type Installations<'a> = BTreeMap<PathBuf, Vec<InstallationItem<'a>>>;
 
 pub(crate) struct InstallationItem<'a> {
 	pub(crate) locked: &'a LockedTool,
@@ -104,14 +104,12 @@ mod tests {
 	}
 
 	fn _locked(requested: &str, installed_version: &str) -> LockedTool {
-		let version = installed_version.strip_prefix('v').unwrap_or(installed_version);
 		LockedTool::Github(GithubLock {
 			api_url: String::new(),
 			full_name: "owner/repo".to_owned(),
 			lane: String::new(),
 			requested: Version::parse(requested),
 			tag_name: installed_version.to_owned(),
-			install_path: PathBuf::from(format!("github_owner_repo/{version}")),
 		})
 	}
 

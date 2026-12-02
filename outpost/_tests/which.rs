@@ -76,7 +76,6 @@ full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
 tag_name = "v1.2.3"
-install_path = "github_owner_repo/1.2.3"
 "#};
 
 #[test]

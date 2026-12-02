@@ -9,7 +9,7 @@ pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 	let requests = catalog.requests();
 	let mut requested_identities = HashSet::with_capacity(requests.len());
 	let mut requested = Vec::with_capacity(requests.len());
-	let mut checked: HashMap<&Path, bool> = HashMap::with_capacity(requests.len());
+	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(requests.len());
 	for request in requests {
 		let identity = request.tool.identity();
 		requested_identities.insert(identity.clone());
@@ -60,7 +60,7 @@ pub(crate) enum InstallState {
 }
 
 pub(crate) fn missing_from_lock(request_sets: &[ToolRequestSet], lock: &Lock, tools_dir: &Path) -> Vec<ToolRequestSet> {
-	let mut checked: HashMap<&Path, bool> = HashMap::with_capacity(lock.tools.len());
+	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(lock.tools.len());
 	let mut installed: HashSet<Identity> = HashSet::with_capacity(lock.tools.len());
 	for tool in &lock.tools {
 		if _installed_cached(&mut checked, tools_dir, tool.install_path()) {
@@ -70,8 +70,10 @@ pub(crate) fn missing_from_lock(request_sets: &[ToolRequestSet], lock: &Lock, to
 	request_sets.iter().filter(|set| !installed.contains(&set.tool.identity())).cloned().collect()
 }
 
-fn _installed_cached<'a>(cache: &mut HashMap<&'a Path, bool>, tools_dir: &Path, install_path: &'a Path) -> bool {
-	*cache.entry(install_path).or_insert_with(|| tools_dir.join(install_path).exists())
+fn _installed_cached(cache: &mut HashMap<PathBuf, bool>, tools_dir: &Path, install_path: PathBuf) -> bool {
+	*cache
+		.entry(install_path)
+		.or_insert_with_key(|install_path| tools_dir.join(install_path).exists())
 }
 
 #[cfg(test)]
@@ -94,7 +96,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let requests = vec![
@@ -170,7 +171,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let requests = vec![ToolRequest {
@@ -215,7 +215,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("9.0.0"),
 				tag_name: "v9.0.0".to_owned(),
-				install_path: PathBuf::from("github_old_repo/9.0.0"),
 			})],
 		};
 		let report = report(&Catalog::new(&lock, &[]), &tools);
@@ -236,7 +235,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let requests = vec![
@@ -312,7 +310,6 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("latest"),
 					tag_name: "v1.0.0".to_owned(),
-					install_path: PathBuf::from("github_owner_repo/1.0.0"),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -320,7 +317,6 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("1.0.0"),
 					tag_name: "v1.0.0".to_owned(),
-					install_path: PathBuf::from("github_owner_repo/1.0.0"),
 				}),
 			],
 		};
@@ -373,7 +369,6 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("latest"),
 					tag_name: "v1.0.0".to_owned(),
-					install_path: PathBuf::from("github_owner_repo/1.0.0"),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -381,7 +376,6 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("1.0.0"),
 					tag_name: "v1.0.0".to_owned(),
-					install_path: PathBuf::from("github_owner_repo/1.0.0"),
 				}),
 			],
 		};
@@ -427,7 +421,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let request_sets = ToolRequestSet::from_requests(&[ToolRequest {
@@ -457,7 +450,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let request_sets = ToolRequestSet::from_requests(&[ToolRequest {
@@ -488,7 +480,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let other_lane = RequestedTool::Github(GithubRequest {
@@ -535,7 +526,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 			})],
 		};
 		let installed = RequestedTool::Github(GithubRequest {

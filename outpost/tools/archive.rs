@@ -347,7 +347,7 @@ impl ToolResolutionSet {
 	pub(crate) fn from_entries(entries: Vec<ResolutionEntry>, lock: &Lock) -> Result<Vec<Self>, Error> {
 		let mut groups: Vec<Self> = Vec::with_capacity(entries.len());
 		let mut index_by_install_path: HashMap<PathBuf, usize> = HashMap::with_capacity(entries.len());
-		let mut locked_by_install_path: HashMap<&Path, Vec<&LockedTool>> = HashMap::with_capacity(lock.tools.len());
+		let mut locked_by_install_path: HashMap<PathBuf, Vec<&LockedTool>> = HashMap::with_capacity(lock.tools.len());
 		for locked in &lock.tools {
 			locked_by_install_path.entry(locked.install_path()).or_default().push(locked);
 		}
@@ -966,7 +966,7 @@ mod resolution_group_tests {
 		})
 	}
 
-	fn _lock(full_name: &str, requested: &str, tag_name: &str, install_path: &str) -> Lock {
+	fn _lock(full_name: &str, requested: &str, tag_name: &str) -> Lock {
 		Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
@@ -975,7 +975,6 @@ mod resolution_group_tests {
 				lane: String::new(),
 				requested: Version::parse(requested),
 				tag_name: tag_name.to_owned(),
-				install_path: PathBuf::from(install_path),
 			})],
 		}
 	}
@@ -994,7 +993,7 @@ mod resolution_group_tests {
 
 	#[test]
 	fn rejects_locked_install_path_collisions() {
-		let lock = _lock("owner/repo.js", "1.0.0", "v1.0.0", "github_owner_repo_js/1.0.0");
+		let lock = _lock("owner/repo.js", "1.0.0", "v1.0.0");
 		let entries = vec![(_request("/b/outpost.toml", "owner/repo-js", "1.0.0"), _resolution("v1.0.0"))];
 		let error = ToolResolutionSet::from_entries(entries, &lock).err().unwrap();
 		assert!(error.to_string().contains("shared by"), "{error}");
@@ -1004,7 +1003,7 @@ mod resolution_group_tests {
 
 	#[test]
 	fn rejects_locked_tag_collisions() {
-		let lock = _lock("owner/repo", "latest", "v1.0.0", "github_owner_repo/1.0.0");
+		let lock = _lock("owner/repo", "latest", "v1.0.0");
 		let entries = vec![(_request("/b/outpost.toml", "owner/repo", "1.0.0"), _resolution("1.0.0"))];
 		let error = ToolResolutionSet::from_entries(entries, &lock).err().unwrap();
 		assert!(error.to_string().contains("shared by tags '1.0.0' and 'v1.0.0'"), "{error}");

@@ -14,33 +14,28 @@ use crate::tools::version::Version;
 pub(crate) fn read(data_dir: &Path) -> Result<Lock, LockError> {
 	let lock = read_unverified(data_dir)?;
 	let mut identities = HashSet::new();
-	let mut tool_by_install_path: HashMap<&Path, &LockedTool> = HashMap::new();
+	let mut tool_by_install_path: HashMap<PathBuf, &LockedTool> = HashMap::new();
 	for tool in &lock.tools {
 		let identity = tool.identity();
 		if !identities.insert(identity.clone()) {
 			return Err(LockError::DuplicateIdentity(identity));
 		}
+		// a hand-edited lock can hold backslashes, and they nest the path on windows
 		let install_path = tool.install_path();
-		if !valid_install_path(install_path) {
-			return Err(LockError::InvalidInstallPath(install_path.to_path_buf()));
+		if !valid_install_path(&install_path) {
+			return Err(LockError::InvalidInstallPath(install_path));
 		}
-		if install_path != tool.expected_install_path().as_path() {
-			return Err(LockError::MismatchedInstallPath {
-				path: install_path.to_path_buf(),
-				expected: tool.expected_install_path(),
-			});
-		}
-		match tool_by_install_path.get(install_path) {
+		match tool_by_install_path.get(&install_path) {
 			Some(existing) if !existing.install_prefix_matches(tool) => {
 				return Err(LockError::ConflictingInstallPath {
-					path: install_path.to_path_buf(),
+					path: install_path,
 					existing: existing.identity().to_string(),
 					incoming: identity.to_string(),
 				});
 			}
 			Some(existing) if existing.version() != tool.version() => {
 				return Err(LockError::ConflictingVersion {
-					path: install_path.to_path_buf(),
+					path: install_path,
 					existing: existing.version().to_owned(),
 					incoming: tool.version().to_owned(),
 				});
@@ -228,15 +223,6 @@ impl LockedTool {
 		}
 	}
 
-	pub(crate) fn install_path(&self) -> &Path {
-		match self {
-			Self::Github(lock) => &lock.install_path,
-			Self::Java(lock) => &lock.install_path,
-			Self::Node(lock) => &lock.install_path,
-			Self::Python(lock) => &lock.install_path,
-		}
-	}
-
 	pub(crate) fn version(&self) -> &str {
 		match self {
 			Self::Github(lock) => &lock.tag_name,
@@ -246,7 +232,7 @@ impl LockedTool {
 		}
 	}
 
-	pub(crate) fn expected_install_path(&self) -> PathBuf {
+	pub(crate) fn install_path(&self) -> PathBuf {
 		match self {
 			Self::Github(lock) => github::install_path(&lock.api_url, &lock.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.distribution, &lock.version),
@@ -274,7 +260,6 @@ pub(crate) struct GithubLock {
 	pub(crate) lane: String,
 	pub(crate) requested: Version,
 	pub(crate) tag_name: String,
-	pub(crate) install_path: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -282,14 +267,12 @@ pub(crate) struct JavaLock {
 	pub(crate) distribution: JavaDistribution,
 	pub(crate) requested: Version,
 	pub(crate) version: String,
-	pub(crate) install_path: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NodeLock {
 	pub(crate) requested: Version,
 	pub(crate) version: String,
-	pub(crate) install_path: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -299,7 +282,6 @@ pub(crate) struct PythonLock {
 	pub(crate) requested: Version,
 	pub(crate) version: String,
 	pub(crate) build: String,
-	pub(crate) install_path: PathBuf,
 }
 
 #[derive(Debug)]
@@ -311,7 +293,6 @@ pub(crate) enum LockError {
 	UnsupportedVersion(u32),
 	DuplicateIdentity(Identity),
 	InvalidInstallPath(PathBuf),
-	MismatchedInstallPath { path: PathBuf, expected: PathBuf },
 	ConflictingInstallPath { path: PathBuf, existing: String, incoming: String },
 	ConflictingVersion { path: PathBuf, existing: String, incoming: String },
 }
@@ -344,9 +325,6 @@ impl fmt::Display for LockError {
 			Self::UnsupportedVersion(version) => write!(f, "unsupported lock version {version}, expected 1"),
 			Self::DuplicateIdentity(identity) => write!(f, "duplicate tool '{identity}' in lock"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
-			Self::MismatchedInstallPath { path, expected } => {
-				write!(f, "install path '{}' in lock does not match expected '{}'", path.display(), expected.display())
-			}
 			Self::ConflictingInstallPath { path, existing, incoming } => {
 				write!(f, "install path '{}' is shared by '{existing}' and '{incoming}' in lock", path.display())
 			}
@@ -367,7 +345,6 @@ impl std::error::Error for LockError {
 			Self::UnsupportedVersion(_) => None,
 			Self::DuplicateIdentity(_) => None,
 			Self::InvalidInstallPath(_) => None,
-			Self::MismatchedInstallPath { .. } => None,
 			Self::ConflictingInstallPath { .. } => None,
 			Self::ConflictingVersion { .. } => None,
 		}
@@ -376,7 +353,7 @@ impl std::error::Error for LockError {
 
 #[cfg(test)]
 mod tests {
-	use indoc::{formatdoc, indoc};
+	use indoc::indoc;
 
 	use super::*;
 
@@ -413,7 +390,6 @@ mod tests {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "github_owner_repo/1.0.0"
 
 		[[tool]]
 		backend = "github"
@@ -422,36 +398,14 @@ mod tests {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.1"
-		install_path = "github_owner_repo/1.0.1"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 		assert!(matches!(read(dir.path()), Err(LockError::DuplicateIdentity(_))));
 	}
 
-	#[test]
-	fn rejects_unsafe_install_paths() {
-		for path in ["/tmp/tool", "../tool", "./tool", "", "github_a", "github_a/.", "github_a/..", "github_a/1/2"] {
-			let dir = tempfile::tempdir().unwrap();
-			let text = formatdoc! {r#"
-			version = 1
-
-			[[tool]]
-			backend = "github"
-			api_url = ""
-			full_name = "owner/repo"
-			lane = ""
-			requested = "1.0.0"
-			tag_name = "v1.0.0"
-			install_path = "{path}"
-			"#};
-			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-			assert!(matches!(read(dir.path()), Err(LockError::InvalidInstallPath(_))), "{path}");
-		}
-	}
-
 	#[cfg(windows)]
 	#[test]
-	fn rejects_windows_prefix_install_path() {
+	fn rejects_nested_install_path() {
 		let dir = tempfile::tempdir().unwrap();
 		let text = indoc! {r#"
 		version = 1
@@ -459,43 +413,13 @@ mod tests {
 		[[tool]]
 		backend = "github"
 		api_url = ""
-		full_name = "owner/repo"
+		full_name = "owner\\repo"
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "C:"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 		assert!(matches!(read(dir.path()), Err(LockError::InvalidInstallPath(_))));
-	}
-
-	#[test]
-	fn rejects_non_canonical_install_paths() {
-		for (full_name, tag_name, install_path, expected) in [
-			("owner/repo", "v1.0.0", "GitHub_Owner_Repo/1.0.0", "github_owner_repo/1.0.0"),
-			("owner/repo", "v1.0.0", "github_owner_repo/2.0.0", "github_owner_repo/1.0.0"),
-			("owner/repo", "v1.0.0", "github_owner_other/1.0.0", "github_owner_repo/1.0.0"),
-		] {
-			let dir = tempfile::tempdir().unwrap();
-			let text = formatdoc! {r#"
-			version = 1
-
-			[[tool]]
-			backend = "github"
-			api_url = ""
-			full_name = "{full_name}"
-			lane = ""
-			requested = "1.0.0"
-			tag_name = "{tag_name}"
-			install_path = "{install_path}"
-			"#};
-			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-			let error = read(dir.path()).err().unwrap();
-			assert!(matches!(error, LockError::MismatchedInstallPath { .. }), "{error}");
-			let message = error.to_string();
-			assert!(message.contains(install_path), "{message}");
-			assert!(message.contains(expected), "{message}");
-		}
 	}
 
 	#[test]
@@ -511,7 +435,6 @@ mod tests {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "github_owner_repo/1.0.0"
 
 		[[tool]]
 		backend = "github"
@@ -520,7 +443,6 @@ mod tests {
 		lane = ""
 		requested = "latest"
 		tag_name = "v1.0.0"
-		install_path = "github_owner_repo/1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 		assert!(read(dir.path()).is_ok());
@@ -539,7 +461,6 @@ mod tests {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "github_owner_repo_js/1.0.0"
 
 		[[tool]]
 		backend = "github"
@@ -548,7 +469,6 @@ mod tests {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "github_owner_repo_js/1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 		let error = read(dir.path()).err().unwrap();
@@ -570,7 +490,6 @@ mod tests {
 		lane = ""
 		requested = "latest"
 		tag_name = "v1.0.0"
-		install_path = "github_owner_repo/1.0.0"
 
 		[[tool]]
 		backend = "github"
@@ -579,7 +498,6 @@ mod tests {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "1.0.0"
-		install_path = "github_owner_repo/1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 		let error = read(dir.path()).err().unwrap();
@@ -598,7 +516,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("2.20"),
 				tag_name: "2.20".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/2.20"),
 			})],
 		};
 		write(dir.path(), &lock).unwrap();
@@ -617,7 +534,6 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("1"),
 					tag_name: "1".to_owned(),
-					install_path: PathBuf::from("github_z_repo/1"),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -625,7 +541,6 @@ mod tests {
 					lane: "cli/".to_owned(),
 					requested: Version::parse("1"),
 					tag_name: "1".to_owned(),
-					install_path: PathBuf::from("github_a_repo/1"),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -633,7 +548,6 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("2"),
 					tag_name: "2".to_owned(),
-					install_path: PathBuf::from("github_a_repo/2"),
 				}),
 			],
 		};
@@ -673,7 +587,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("2.20"),
 				tag_name: "2.20".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/2.20"),
 			})],
 		};
 		write(dir.path(), &lock).unwrap();
@@ -688,7 +601,6 @@ mod tests {
 		lane = ""
 		requested = "2.20"
 		tag_name = "2.20"
-		install_path = "github_owner_repo/2.20"
 		"#};
 		assert_eq!(text, expected);
 	}
