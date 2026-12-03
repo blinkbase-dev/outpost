@@ -665,6 +665,17 @@ mod locks_tests {
 		}
 	}
 
+	fn _locked(full_name: &str, tag_name: &str) -> LockedTool {
+		LockedTool::Github(GithubLock {
+			api_url: String::new(),
+			full_name: full_name.to_owned(),
+			lane: String::new(),
+			requested: Version::parse("latest"),
+			tag_name: tag_name.to_owned(),
+			assets: Vec::new(),
+		})
+	}
+
 	#[test]
 	fn finds_lock_by_request_lock_path() {
 		let tmp = tempfile::tempdir().unwrap();
@@ -677,6 +688,47 @@ mod locks_tests {
 		let requests = tool_request::requests(&files).unwrap();
 		assert_eq!(_tag_name(&locks, &requests[0]), "v1.0.0");
 		assert_eq!(_tag_name(&locks, &requests[1]), "v2.0.0");
+	}
+
+	#[test]
+	fn reindexes_rows_after_retain() {
+		let path = PathBuf::from("outpost.lock");
+		let first = _locked("owner/first", "v1.0.0");
+		let second = _locked("owner/second", "v2.0.0");
+		let third = _locked("owner/third", "v3.0.0");
+		let tools = vec![first.clone(), second.clone(), third.clone()];
+		let mut locks = Locks::new(BTreeMap::from([(path.clone(), Lock { version: 1, tools })]));
+		locks.retain(|_, tool| *tool != first);
+		// the rows after the dropped one moved up so they are found at their new positions
+		assert_eq!(locks.get(&path, &first.identity()), None);
+		assert_eq!(locks.get(&path, &second.identity()), Some(&second));
+		assert_eq!(locks.get(&path, &third.identity()), Some(&third));
+	}
+
+	#[test]
+	fn writes_only_changed_and_writable_locks() {
+		let tmp = tempfile::tempdir().unwrap();
+		let untouched = tmp.path().join("untouched.lock");
+		let changed = tmp.path().join("changed.lock");
+		let registered = tmp.path().join("registered.lock");
+		let row = _locked("owner/repo", "v1.0.0");
+		let mut locks = Locks::new(BTreeMap::from([
+			(untouched.clone(), Lock {
+				version: 1,
+				tools: vec![row.clone()],
+			}),
+			(changed.clone(), Lock::default()),
+			(registered.clone(), Lock::default()),
+		]));
+		for path in [&untouched, &changed, &registered] {
+			locks.upsert(path, row.clone());
+		}
+		locks.write(&[&untouched, &changed]).unwrap();
+		// an identical row leaves its lock unchanged so it is not written
+		assert!(!untouched.exists());
+		assert_eq!(read(&changed).unwrap().tools, [row]);
+		// a registered lock is not writable so it is never written
+		assert!(!registered.exists());
 	}
 }
 
