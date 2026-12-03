@@ -329,6 +329,55 @@ mod github {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
+		"#};
+		// the dev config pins its request in its own lock
+		let dev_lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = "{origin_b}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.2.3"
+		tag_name = "v1.2.3"
+		"#};
+		let fixture = Fixture::new(&base, &lock);
+		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), &dev).unwrap();
+		std::fs::write(fixture.config_dir.join("outpost.dev.lock"), &dev_lock).unwrap();
+		let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
+		fixture.script(&path_a, name, 7);
+		fixture.script(&path_b, name, 8);
+		let output = fixture.run(&["exec", "github:owner/repo", "--", "tool"], Some("dev"));
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert_eq!(output.status.code(), Some(8), "{stderr}");
+	}
+
+	#[test]
+	fn fails_when_the_requested_origin_is_not_installed() {
+		let origin_a = "https://a.example.com";
+		let origin_b = "https://b.example.com";
+		let path_a = _install_path(origin_a, "owner_repo", "1.2.3");
+		let path_b = _install_path(origin_b, "owner_repo", "1.2.3");
+		let base = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_a}" }}
+		"#};
+		let dev = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_b}" }}
+		"#};
+		// the base lock pins the dev origin too but exec only reads the dev lock
+		let lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = "{origin_a}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.2.3"
+		tag_name = "v1.2.3"
 
 		[[tool]]
 		backend = "github"
@@ -343,44 +392,11 @@ mod github {
 		let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
 		fixture.script(&path_a, name, 7);
 		fixture.script(&path_b, name, 8);
-		let output = fixture.run(&["exec", "github:owner/repo", "--", "tool"], Some("dev"));
-		let stderr = String::from_utf8(output.stderr).unwrap();
-		assert_eq!(output.status.code(), Some(8), "{stderr}");
-	}
-
-	#[test]
-	fn fails_when_the_requested_origin_is_not_installed() {
-		let origin_a = "https://a.example.com";
-		let origin_b = "https://b.example.com";
-		let path_a = _install_path(origin_a, "owner_repo", "1.2.3");
-		let base = formatdoc! {r#"
-		[tools]
-		"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_a}" }}
-		"#};
-		let dev = formatdoc! {r#"
-		[tools]
-		"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_b}" }}
-		"#};
-		// the lock only has the base origin, so the winning dev origin has no row
-		let lock = formatdoc! {r#"
-		version = 1
-
-		[[tool]]
-		backend = "github"
-		api_url = "{origin_a}"
-		full_name = "owner/repo"
-		lane = ""
-		requested = "1.2.3"
-		tag_name = "v1.2.3"
-		"#};
-		let fixture = Fixture::new(&base, &lock);
-		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), &dev).unwrap();
-		let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
-		fixture.script(&path_a, name, 7);
 		let output = fixture.run(&["exec", "github:owner/repo", "--", name], Some("dev"));
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
 		assert_ne!(output.status.code(), Some(7), "{stderr}");
+		assert_ne!(output.status.code(), Some(8), "{stderr}");
 		assert!(stderr.contains("'github:owner/repo' is not installed"), "{stderr}");
 		assert!(stderr.contains("outpost.dev.toml"), "{stderr}");
 	}
