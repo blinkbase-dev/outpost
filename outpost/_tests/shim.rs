@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use indoc::{formatdoc, indoc};
+
 #[cfg(not(windows))]
 const SHIM_SCRIPT: &str = "#!/bin/sh\nexec op exec --shim -- \"${0##*/}\" \"$@\"\n";
 
@@ -136,47 +138,51 @@ binary = "{name}"
 }
 
 #[test]
-fn replaces_existing_index() {
-	let lock = r#"
-version = 1
+fn merges_into_existing_binaries() {
+	let lock = indoc! {r#"
+	version = 1
 
-[[tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = ""
-requested = "1"
-tag_name = "v1.0.0"
-install_path = "github_a_repo/1.0.0"
-"#;
+	[[tool]]
+	backend = "github"
+	api_url = ""
+	full_name = "a/repo"
+	lane = ""
+	requested = "1"
+	tag_name = "v1.0.0"
+	install_path = "github_a_repo/1.0.0"
+	"#};
 	let fixture = Fixture::new("", lock);
 	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
 	fixture.script("github_a_repo/1.0.0", name);
-	let initial = r#"version = 1
-[binaries]
-"stale/1" = ["old"]
-"#;
+	let initial = indoc! {r#"
+	version = 1
+	[binaries]
+	"stale/1" = ["old"]
+	"#};
 	std::fs::write(fixture.config_dir.join("state.toml"), initial).unwrap();
 	let output = fixture.run(&fixture.config_dir, &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-	let template = r#"version = 1
-registered_paths = []
+	let expected = formatdoc! {r#"
+	version = 1
+	registered_paths = []
 
-[binaries]
-"github_a_repo/1.0.0" = ["{name}"]
+	[binaries]
+	"github_a_repo/1.0.0" = ["{name}"]
+	"stale/1" = ["old"]
 
-[[shims.tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = ""
-requested = "1"
-install_path = "github_a_repo/1.0.0"
-binary = "{name}"
-"#;
-	assert_eq!(state, template.replace("{name}", name));
+	[[shims.tool]]
+	backend = "github"
+	api_url = ""
+	full_name = "a/repo"
+	lane = ""
+	requested = "1"
+	install_path = "github_a_repo/1.0.0"
+	binary = "{name}"
+	"#};
+	// reindexing only adds or overwrites binaries entries so the stale entry stays
+	assert_eq!(state, expected);
 	let shim = fixture.config_dir.join("shims").join(name);
 	assert!(shim.exists());
 	#[cfg(not(windows))]
