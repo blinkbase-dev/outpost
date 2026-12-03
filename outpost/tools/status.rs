@@ -7,13 +7,13 @@ use super::tool_request::RequestedTool;
 
 pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 	let requests = catalog.requests();
-	let mut requested_identities = HashSet::with_capacity(requests.len());
+	let mut requested_rows = HashSet::with_capacity(requests.len());
 	let mut requested = Vec::with_capacity(requests.len());
 	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(requests.len());
 	for request in requests {
 		let identity = request.tool.identity();
-		requested_identities.insert(identity.clone());
-		let (install_state, version) = match catalog.lock_for(&identity) {
+		requested_rows.insert((&request.lock_path, identity.clone()));
+		let (install_state, version) = match catalog.lock_for(&request.lock_path, identity) {
 			Some(locked) => {
 				let install_state = if _installed_cached(&mut checked, tools_dir, locked.install_path()) {
 					InstallState::Installed
@@ -31,10 +31,13 @@ pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 			tool: request.tool.clone(),
 		});
 	}
+	// a locked tool is unrequested unless a config using the same lock asks for it
 	let mut unrequested = Vec::new();
-	for tool in &catalog.lock().tools {
-		if !requested_identities.contains(&tool.identity()) {
-			unrequested.push(tool.clone());
+	for (path, lock) in catalog.locks().iter() {
+		for tool in &lock.tools {
+			if !requested_rows.contains(&(path, tool.identity())) {
+				unrequested.push(tool.clone());
+			}
 		}
 	}
 	Report { requested, unrequested }
@@ -67,10 +70,17 @@ fn _installed_cached(cache: &mut HashMap<PathBuf, bool>, tools_dir: &Path, insta
 
 #[cfg(test)]
 mod tests {
+	use std::collections::BTreeMap;
+
 	use super::*;
-	use crate::tools::lock::{GithubLock, Lock};
+	use crate::config::loader::ConfigScope;
+	use crate::tools::lock::{GithubLock, Lock, Locks};
 	use crate::tools::tool_request::{GithubRequest, ToolRequest};
 	use crate::tools::version::Version;
+
+	fn _locks(lock: Lock) -> Locks {
+		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), lock)]))
+	}
 
 	#[test]
 	fn reports_installed_and_missing_requests() {
@@ -91,6 +101,8 @@ mod tests {
 		let requests = vec![
 			ToolRequest {
 				origin: PathBuf::from("outpost.toml"),
+				scope: ConfigScope::Project,
+				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
 					api_url: String::new(),
 					full_name: "owner/repo".to_owned(),
@@ -103,6 +115,8 @@ mod tests {
 			},
 			ToolRequest {
 				origin: PathBuf::from("outpost.toml"),
+				scope: ConfigScope::Project,
+				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
 					api_url: String::new(),
 					full_name: "owner/other".to_owned(),
@@ -114,7 +128,7 @@ mod tests {
 				}),
 			},
 		];
-		let report = report(&Catalog::new(&lock, &requests), &tools);
+		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![
 			ToolStatus {
 				origin: PathBuf::from("outpost.toml"),
@@ -166,6 +180,8 @@ mod tests {
 		};
 		let requests = vec![ToolRequest {
 			origin: PathBuf::from("outpost.toml"),
+			scope: ConfigScope::Project,
+			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),
 				full_name: "owner/repo".to_owned(),
@@ -176,7 +192,7 @@ mod tests {
 				rename_shims: None,
 			}),
 		}];
-		let report = report(&Catalog::new(&lock, &requests), &tools);
+		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![ToolStatus {
 			origin: PathBuf::from("outpost.toml"),
 			install_state: InstallState::Missing,
@@ -209,9 +225,10 @@ mod tests {
 				assets: Vec::new(),
 			})],
 		};
-		let report = report(&Catalog::new(&lock, &[]), &tools);
+		let expected = lock.tools.clone();
+		let report = report(&Catalog::new(&_locks(lock), &[]), &tools);
 		assert!(report.requested.is_empty());
-		assert_eq!(report.unrequested, lock.tools);
+		assert_eq!(report.unrequested, expected);
 	}
 
 	#[test]
@@ -233,6 +250,8 @@ mod tests {
 		let requests = vec![
 			ToolRequest {
 				origin: PathBuf::from("system/outpost.toml"),
+				scope: ConfigScope::Project,
+				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
 					api_url: String::new(),
 					full_name: "owner/repo".to_owned(),
@@ -245,6 +264,8 @@ mod tests {
 			},
 			ToolRequest {
 				origin: PathBuf::from("project/outpost.toml"),
+				scope: ConfigScope::Project,
+				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
 					api_url: String::new(),
 					full_name: "owner/repo".to_owned(),
@@ -256,7 +277,7 @@ mod tests {
 				}),
 			},
 		];
-		let report = report(&Catalog::new(&lock, &requests), &tools);
+		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![
 			ToolStatus {
 				origin: PathBuf::from("system/outpost.toml"),
@@ -318,6 +339,8 @@ mod tests {
 		let requests = vec![
 			ToolRequest {
 				origin: PathBuf::from("outpost.toml"),
+				scope: ConfigScope::Project,
+				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
 					api_url: String::new(),
 					full_name: "owner/repo".to_owned(),
@@ -330,6 +353,8 @@ mod tests {
 			},
 			ToolRequest {
 				origin: PathBuf::from("outpost.toml"),
+				scope: ConfigScope::Project,
+				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
 					api_url: String::new(),
 					full_name: "owner/repo".to_owned(),
@@ -341,7 +366,7 @@ mod tests {
 				}),
 			},
 		];
-		let report = report(&Catalog::new(&lock, &requests), &tools);
+		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
 		assert_eq!(report.requested.len(), 2);
 		for status in &report.requested {
 			assert_eq!(status.install_state, InstallState::Installed);

@@ -106,6 +106,23 @@ fn project_configs(cwd: &Path, config_dir: Option<&Path>, system_configs: &[Path
 		.collect()
 }
 
+// an env file gets its own lock so switching envs never prunes another env's rows
+pub(crate) fn lock_path(config: &Path) -> PathBuf {
+	let Some(dir) = config.parent() else {
+		unreachable!("a config path has a parent dir");
+	};
+	let env = config
+		.file_name()
+		.and_then(|name| name.to_str())
+		.and_then(|name| name.strip_prefix("outpost."))
+		.and_then(|name| name.strip_suffix(".toml"))
+		.filter(|env| !env.is_empty());
+	match env {
+		Some(env) => dir.join(format!("outpost.{env}.lock")),
+		None => dir.join("outpost.lock"),
+	}
+}
+
 #[derive(Default)]
 struct ConfigEnv {
 	home_config_dir: Option<PathBuf>,
@@ -213,6 +230,10 @@ mod tests {
 			std::fs::canonicalize(cwd.join("outpost.toml")).unwrap(),
 			std::fs::canonicalize(nested.join("outpost.toml")).unwrap()
 		]);
+
+		// no project
+		let locations = locate_with(tmp.path(), &env).unwrap();
+		assert!(locations.project.is_empty());
 	}
 
 	#[test]

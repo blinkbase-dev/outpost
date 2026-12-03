@@ -2,7 +2,8 @@ use clap::Args;
 
 use crate::config::{loader, locate, state};
 use crate::tools::catalog::Catalog;
-use crate::tools::{lock, shims, tool_request};
+use crate::tools::lock::{self, Locks};
+use crate::tools::{shims, tool_request};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -13,11 +14,11 @@ pub(crate) fn shim(args: ShimArgs) -> Result<(), Error> {
 	let tools_dir = paths.tools_dir.as_deref().ok_or("no tools directory")?;
 	std::fs::create_dir_all(data_dir)?;
 	let _guard = lock::acquire(data_dir)?;
-	let lock = lock::read(data_dir)?;
 	let (mut state, text) = state::read(data_dir)?;
 	let configs = loader::load(&paths, &state.registered_paths)?;
 	let requests = tool_request::requests(&configs)?;
-	let catalog = Catalog::new(&lock, &requests);
+	let locks = Locks::read(&configs)?;
+	let catalog = Catalog::new(&locks, &requests);
 	let installations = catalog.installations_by_path();
 	shims::index_binaries(&mut state, tools_dir, installations)?;
 	let index_err = shims::index_shims(&mut state, installations).err();

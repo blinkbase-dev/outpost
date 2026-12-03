@@ -4,34 +4,61 @@ use std::{fmt, fs, io};
 
 use serde::Deserialize;
 
-use super::locate::ConfigPaths;
+use super::locate::{self, ConfigPaths};
 use crate::backend::python::PythonX86_64Level;
 use crate::tools::tool_spec::{ToolKey, ToolKeyError};
 
 pub(crate) fn load(paths: &ConfigPaths, registered: &[PathBuf]) -> Result<Vec<ConfigFile>, LoadError> {
-	// a registered path can point at a config that is already discovered
-	let registered = registered.iter().filter(|path| !paths.project.contains(path) && !paths.system.contains(path));
+	let project = paths.project.iter().map(|path| (path, ConfigScope::Project));
+	let system = paths.system.iter().map(|path| (path, ConfigScope::System));
 	// earlier files take precedence
-	load_paths(paths.project.iter().chain(&paths.system).chain(registered))
-}
-
-pub(crate) fn load_paths<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<Vec<ConfigFile>, LoadError> {
 	let mut files = Vec::new();
-	for path in paths {
-		let content = match fs::read_to_string(path) {
-			Ok(content) => content,
-			Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
-			Err(source) => return Err(LoadError::Io { path: path.clone(), source }),
-		};
-		let config = Config::parse(path, &content)?;
-		files.push(ConfigFile { path: path.clone(), config });
+	for (path, scope) in project.chain(system) {
+		if let Some(config) = _read(path)? {
+			files.push(ConfigFile {
+				path: path.clone(),
+				scope,
+				lock_path: locate::lock_path(path),
+				config,
+			});
+		}
+	}
+	// a registered path can point at a config that is already discovered
+	for path in registered.iter().filter(|path| !paths.project.contains(path) && !paths.system.contains(path)) {
+		if let Some(config) = _read(path)? {
+			files.push(ConfigFile {
+				path: path.clone(),
+				scope: ConfigScope::Registered,
+				lock_path: locate::lock_path(path),
+				config,
+			});
+		}
 	}
 	Ok(files)
 }
 
+fn _read(path: &PathBuf) -> Result<Option<Config>, LoadError> {
+	let content = match fs::read_to_string(path) {
+		Ok(content) => content,
+		Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+		Err(source) => return Err(LoadError::Io { path: path.clone(), source }),
+	};
+	Config::parse(path, &content).map(Some)
+}
+
 pub(crate) struct ConfigFile {
 	pub(crate) path: PathBuf,
+	pub(crate) scope: ConfigScope,
+	pub(crate) lock_path: PathBuf,
 	pub(crate) config: Config,
+}
+
+// install locks only project and system configs
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConfigScope {
+	Project,
+	System,
+	Registered,
 }
 
 pub(crate) struct Config {
@@ -215,9 +242,12 @@ mod tests {
 	#[test]
 	fn loads_files_from_all_sources() {
 		let tmp = tempfile::tempdir().unwrap();
-		let project = _config(tmp.path(), "project.toml", r#""github:a/project" = "1""#);
-		let system = _config(tmp.path(), "system.toml", r#""github:a/system" = "2""#);
-		let registered = _config(tmp.path(), "registered.toml", r#""github:a/registered" = "3""#);
+		for dir in ["project", "system", "registered"] {
+			fs::create_dir_all(tmp.path().join(dir)).unwrap();
+		}
+		let project = _config(&tmp.path().join("project"), "outpost.toml", r#""github:a/project" = "1""#);
+		let system = _config(&tmp.path().join("system"), "outpost.toml", r#""github:a/system" = "2""#);
+		let registered = _config(&tmp.path().join("registered"), "outpost.toml", r#""github:a/registered" = "3""#);
 		let files = load(
 			&ConfigPaths {
 				system: vec![system.clone()],
@@ -227,10 +257,18 @@ mod tests {
 			std::slice::from_ref(&registered),
 		)
 		.unwrap();
+		let scopes: Vec<ConfigScope> = files.iter().map(|file| file.scope).collect();
+		let lock_paths: Vec<&Path> = files.iter().map(|file| file.lock_path.as_path()).collect();
 		assert_eq!(files.len(), 3);
 		assert_eq!(files[0].path, project);
 		assert_eq!(files[1].path, system);
 		assert_eq!(files[2].path, registered);
+		assert_eq!(scopes, vec![ConfigScope::Project, ConfigScope::System, ConfigScope::Registered]);
+		assert_eq!(lock_paths, vec![
+			tmp.path().join("project/outpost.lock"),
+			tmp.path().join("system/outpost.lock"),
+			tmp.path().join("registered/outpost.lock")
+		]);
 		assert_eq!(_version(&files[0].config.tools["github:a/project"]), "1");
 		assert_eq!(_version(&files[1].config.tools["github:a/system"]), "2");
 		assert_eq!(_version(&files[2].config.tools["github:a/registered"]), "3");

@@ -2,66 +2,64 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use super::lock::{Identity, Lock, LockedTool};
+use super::lock::{Identity, LockedTool, Locks};
 use super::tool_request::ToolRequest;
 
-// builds identity indexes for config requests and lock rows on demand
+// builds identity indexes for config requests on demand
 pub(crate) struct Catalog<'a> {
-	lock: &'a Lock,
+	locks: &'a Locks,
 	requests: &'a [ToolRequest],
-	requests_by_identity: OnceCell<HashMap<Identity, Vec<&'a ToolRequest>>>,
-	locked_by_identity: OnceCell<HashMap<Identity, &'a LockedTool>>,
+	requests_by_identity: OnceCell<HashMap<(&'a PathBuf, Identity), Vec<&'a ToolRequest>>>,
 	installations: OnceCell<Installations<'a>>,
 }
 
 impl<'a> Catalog<'a> {
-	pub(crate) fn new(lock: &'a Lock, requests: &'a [ToolRequest]) -> Self {
+	pub(crate) fn new(locks: &'a Locks, requests: &'a [ToolRequest]) -> Self {
 		Self {
-			lock,
+			locks,
 			requests,
-			locked_by_identity: OnceCell::new(),
 			requests_by_identity: OnceCell::new(),
 			installations: OnceCell::new(),
 		}
 	}
 
-	pub(crate) fn lock(&self) -> &'a Lock {
-		self.lock
+	pub(crate) fn locks(&self) -> &'a Locks {
+		self.locks
 	}
 
 	pub(crate) fn requests(&self) -> &'a [ToolRequest] {
 		self.requests
 	}
 
-	pub(crate) fn request_for(&self, identity: &Identity) -> &[&'a ToolRequest] {
+	pub(crate) fn requests_for(&self, lock_path: &'a PathBuf, identity: Identity) -> &[&'a ToolRequest] {
 		// every entry for an identity is kept so consumers own the precedence rule
 		let index = self.requests_by_identity.get_or_init(|| {
-			let mut index: HashMap<Identity, Vec<&'a ToolRequest>> = HashMap::with_capacity(self.requests.len());
+			let mut index: HashMap<(&'a PathBuf, Identity), Vec<&'a ToolRequest>> = HashMap::with_capacity(self.requests.len());
 			for request in self.requests {
-				index.entry(request.tool.identity()).or_default().push(request);
+				index.entry((&request.lock_path, request.tool.identity())).or_default().push(request);
 			}
 			index
 		});
-		index.get(identity).map_or(&[], Vec::as_slice)
+		index.get(&(lock_path, identity)).map_or(&[], Vec::as_slice)
 	}
 
-	pub(crate) fn lock_for(&self, identity: &Identity) -> Option<&'a LockedTool> {
-		self
-			.locked_by_identity
-			.get_or_init(|| self.lock.tools.iter().map(|tool| (tool.identity(), tool)).collect())
-			.get(identity)
-			.copied()
+	// a request is pinned only by the row in its own lock
+	pub(crate) fn lock_for(&self, lock_path: &PathBuf, identity: Identity) -> Option<&'a LockedTool> {
+		self.locks.get(lock_path, &identity)
 	}
 
 	pub(crate) fn installations_by_path(&self) -> &Installations<'a> {
 		self.installations.get_or_init(|| {
 			let mut items_by_path: BTreeMap<PathBuf, Vec<InstallationItem<'a>>> = BTreeMap::new();
-			for tool in &self.lock.tools {
-				let requests = self.request_for(&tool.identity()).to_vec();
-				items_by_path
-					.entry(tool.install_path())
-					.or_default()
-					.push(InstallationItem { locked: tool, requests });
+			for (path, lock) in self.locks.iter() {
+				for tool in &lock.tools {
+					// only requests pinned by this lock own its row
+					let requests = self.requests_for(path, tool.identity()).to_vec();
+					items_by_path
+						.entry(tool.install_path())
+						.or_default()
+						.push(InstallationItem { locked: tool, requests });
+				}
 			}
 			items_by_path
 		})
@@ -80,13 +78,16 @@ mod tests {
 	use std::path::{Path, PathBuf};
 
 	use super::*;
-	use crate::tools::lock::GithubLock;
+	use crate::config::loader::ConfigScope;
+	use crate::tools::lock::{GithubLock, Lock};
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
 	use crate::tools::version::Version;
 
 	fn _request(version: &str) -> ToolRequest {
 		ToolRequest {
 			origin: PathBuf::from("outpost.toml"),
+			scope: ConfigScope::Project,
+			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),
 				full_name: "owner/repo".to_owned(),
@@ -99,8 +100,8 @@ mod tests {
 		}
 	}
 
-	fn _lock(tools: Vec<LockedTool>) -> Lock {
-		Lock { version: 1, tools }
+	fn _locks(tools: Vec<LockedTool>) -> Locks {
+		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), Lock { version: 1, tools })]))
 	}
 
 	fn _locked(requested: &str, installed_version: &str) -> LockedTool {
@@ -117,21 +118,20 @@ mod tests {
 	#[test]
 	fn looks_up_requests_and_lock_rows_by_identity() {
 		let request = _request("1.0.0");
-		let lock = _lock(vec![_locked("1.0.0", "v1.0.0")]);
-		let catalog = Catalog::new(&lock, std::slice::from_ref(&request));
-		let identity = request.tool.identity();
-		assert_eq!(catalog.request_for(&identity).len(), 1);
-		assert!(catalog.lock_for(&identity).is_some());
-		let missing = _request("2.0.0").tool.identity();
-		assert!(catalog.request_for(&missing).is_empty());
-		assert!(catalog.lock_for(&missing).is_none());
+		let locks = _locks(vec![_locked("1.0.0", "v1.0.0")]);
+		let catalog = Catalog::new(&locks, std::slice::from_ref(&request));
+		assert_eq!(catalog.requests_for(&request.lock_path, request.tool.identity()).len(), 1);
+		assert!(catalog.lock_for(&request.lock_path, request.tool.identity()).is_some());
+		let missing = _request("2.0.0");
+		assert!(catalog.requests_for(&missing.lock_path, missing.tool.identity()).is_empty());
+		assert!(catalog.lock_for(&missing.lock_path, missing.tool.identity()).is_none());
 	}
 
 	#[test]
 	fn groups_installation_items_by_install_path() {
-		let lock = _lock(vec![_locked("latest", "v1.0.0"), _locked("1.0.0", "v1.0.0"), _locked("2.0.0", "v2.0.0")]);
+		let locks = _locks(vec![_locked("latest", "v1.0.0"), _locked("1.0.0", "v1.0.0"), _locked("2.0.0", "v2.0.0")]);
 		let requests = [_request("latest"), _request("1.0.0")];
-		let catalog = Catalog::new(&lock, &requests);
+		let catalog = Catalog::new(&locks, &requests);
 		let installations = catalog.installations_by_path();
 		assert_eq!(installations.len(), 2);
 		let shared = installations.get(Path::new("github_owner_repo/1.0.0")).unwrap();

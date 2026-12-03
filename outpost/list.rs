@@ -1,7 +1,7 @@
 use crate::backend::python;
 use crate::config::{loader, locate, state};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, LockedTool};
+use crate::tools::lock::{LockedTool, Locks};
 use crate::tools::status::{self, InstallState};
 use crate::tools::tool_request::{self, RequestedTool};
 
@@ -15,8 +15,8 @@ pub(crate) fn list() -> Result<(), Error> {
 	let (state, _) = state::read(data_dir)?;
 	let configs = loader::load(&paths, &state.registered_paths)?;
 	let requests = tool_request::requests(&configs)?;
-	let lock = lock::read(data_dir)?;
-	let catalog = Catalog::new(&lock, &requests);
+	let locks = Locks::read(&configs)?;
+	let catalog = Catalog::new(&locks, &requests);
 	let report = status::report(&catalog, tools_dir);
 	let mut rows = Vec::with_capacity(report.requested.len() + report.unrequested.len());
 	for entry in &report.requested {
