@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use wiremock::matchers::{method, path};
@@ -824,6 +824,93 @@ mod lock {
 		assert!(!second.status.success(), "{stderr}");
 		assert!(stderr.contains(&format!("expected {other}, got {sha256}")), "{stderr}");
 		assert!(!installed.exists());
+	}
+
+	#[test]
+	fn prunes_the_dropped_tool_from_the_base_lock() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		runtime.block_on(_mock_release(&server, "1.0.0"));
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&config, Some(&config));
+		let first = fixture.run(None);
+		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+		let dev_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap();
+		std::fs::write(fixture.config_dir.join("outpost.toml"), "").unwrap();
+		// nothing is installed so this also checks that a run without installs still prunes
+		let second = fixture.run(None);
+		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		assert!(!lock.contains("[[tool]]"), "{lock}");
+		assert_eq!(std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap(), dev_lock);
+	}
+
+	#[test]
+	fn leaves_the_dev_lock_untouched_when_installing_for_prod() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		runtime.block_on(_mock_release(&server, "1.0.0"));
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new("", Some(&config));
+		let first = fixture.run(None);
+		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+		let dev_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap();
+		// the prod run does not load the dev config so it never prunes the dev lock
+		let second = fixture.run(Some(&[("OUTPOST_ENV", "prod")]));
+		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+		assert_eq!(std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap(), dev_lock);
+	}
+
+	#[test]
+	fn leaves_registered_configs_untouched() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let (asset, _) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_release(&server, "2.0.0"));
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let registered_config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
+		"#};
+		// the stale row is no longer requested by the registered config
+		let registered_lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/gone"
+		lane = ""
+		requested = "1.0.0"
+		tag_name = "v1.0.0"
+		"#};
+		let fixture = Fixture::new(&config, None);
+		let project = fixture._dir.path().join("registered");
+		std::fs::create_dir_all(&project).unwrap();
+		std::fs::write(project.join("outpost.toml"), registered_config).unwrap();
+		std::fs::write(project.join("outpost.lock"), registered_lock).unwrap();
+		let registered = std::fs::canonicalize(project.join("outpost.toml")).unwrap();
+		std::fs::write(fixture.config_dir.join("state.toml"), format!("version = 1\nregistered_paths = [{registered:?}]\n")).unwrap();
+		let output = fixture.run(None);
+		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+		// only the system config's tool is resolved and downloaded
+		let requests = runtime.block_on(server.received_requests()).unwrap();
+		let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
+		assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}")]);
+		// the registered lock is neither pinned nor pruned
+		assert_eq!(std::fs::read_to_string(project.join("outpost.lock")).unwrap(), registered_lock);
 	}
 }
 
