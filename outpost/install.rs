@@ -673,11 +673,11 @@ mod tests {
 
 	#[test]
 	fn locks_newer_tag_replacing_older() {
-		let mut locks = _locks(vec![_locked("owner/repo", "", "latest", "v1.0.0", Vec::new())]);
+		let mut locks = _locks(Vec::new());
 		let requests = [_request("owner/repo", "", "latest")];
-		let installed = _installed(&requests, "v2.0.0");
-		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
-		assert_eq!(installed.len(), 1);
+		// add the older row first so replacing it checks its index
+		_update_lock_entries(&mut locks, &requests, &_installed(&requests, "v1.0.0"), TARGET);
+		_update_lock_entries(&mut locks, &requests, &_installed(&requests, "v2.0.0"), TARGET);
 		let expected = [_locked("owner/repo", "", "latest", "v2.0.0", vec![_asset(TARGET)])];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -720,5 +720,22 @@ mod tests {
 			_locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)]),
 		];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
+	}
+
+	#[test]
+	fn prunes_unrequested_rows_per_lock() {
+		let system = PathBuf::from("system/outpost.lock");
+		let project = PathBuf::from("project/outpost.lock");
+		let row = _locked("owner/repo", "", "1.0.0", "v1.0.0", Vec::new());
+		let mut locks = Locks::new(BTreeMap::from([(system.clone(), Lock::default()), (project.clone(), Lock::default())]));
+		for path in [&system, &project] {
+			locks.upsert(path, row.clone());
+		}
+		// only the project config still requests the tool
+		let mut request = _request("owner/repo", "", "1.0.0");
+		request.lock_path = project.clone();
+		_update_lock_entries(&mut locks, &[request], &[], TARGET);
+		assert_eq!(locks.get(&system, &row.identity()), None);
+		assert_eq!(locks.get(&project, &row.identity()), Some(&row));
 	}
 }
