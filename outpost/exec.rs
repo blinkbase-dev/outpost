@@ -7,7 +7,6 @@ use clap::Args;
 use crate::backend::python;
 use crate::config::state::ShimEntry;
 use crate::config::{locate, state};
-use crate::tools::tool_request::RequestedTool;
 use crate::tools::tool_spec::ToolSpec;
 use crate::tools::{candidates, lock};
 
@@ -28,7 +27,6 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let paths = locate::locate(&cwd)?;
 	let data_dir = paths.data_dir.as_deref().ok_or("no data directory")?;
 	let tools_dir = paths.tools_dir.as_deref().ok_or("no tools directory")?;
-	let lock = lock::read_unverified(&data_dir.join("outpost.lock"))?;
 	let requests = candidates::requests(&paths)?;
 	let tool = args.tool.ok_or("missing tool")?;
 	let tool_spec = tool.to_str().ok_or("tool must be valid utf-8")?;
@@ -36,15 +34,10 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let Some(request) = requests.iter().find(|entry| spec.matches(&entry.tool)) else {
 		return Err(format!("'{tool_spec}' is not requested by the current config").into());
 	};
-	let Some(locked) = lock.tools.iter().find(|tool| match (&request.tool, tool) {
-		(RequestedTool::Github(req), lock::LockedTool::Github(lock)) => {
-			lock.api_url == req.api_url && lock.full_name == req.full_name && lock.lane == req.lane && lock.requested == req.version
-		}
-		(RequestedTool::Java(req), lock::LockedTool::Java(lock)) => lock.distribution == req.distribution && lock.requested == req.version,
-		(RequestedTool::Node(req), lock::LockedTool::Node(lock)) => lock.requested == req.version,
-		(RequestedTool::Python(req), lock::LockedTool::Python(lock)) => lock.variant == req.variant && lock.requested == req.version,
-		_ => false,
-	}) else {
+	// the winning request is pinned only by its own lock
+	let lock = lock::read_unverified(&request.lock_path)?;
+	let identity = request.tool.identity();
+	let Some(locked) = lock.tools.iter().find(|tool| tool.identity() == identity) else {
 		return Err(
 			format!(
 				"'{tool_spec}' is not installed\n  from {}\nrun 'op install' to install it",

@@ -837,6 +837,10 @@ mod resolution_cache {
 	// a locked asset skips resolution, so without the lock the next install resolves via the cache
 	fn _forget_lock(fixture: &Fixture) {
 		std::fs::remove_file(fixture.config_dir.join("outpost.lock")).unwrap();
+		let dev_lock = fixture.config_dir.join("outpost.dev.lock");
+		if dev_lock.exists() {
+			std::fs::remove_file(dev_lock).unwrap();
+		}
 	}
 
 	fn _expire_resolution_cache(path: &Path) {

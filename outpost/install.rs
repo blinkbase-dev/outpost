@@ -50,7 +50,6 @@ pub(crate) fn install() -> Result<(), Error> {
 	// install tools that have no lock row or are missing from disk
 	let missing = _unsatisfied_by_lock(request_sets, &catalog, tools_dir);
 	if missing.is_empty() {
-		drop(catalog);
 		// update even without installs so a tool removed from a config leaves its lock
 		_update_lock_entries(&mut locks, &requests, &[], target);
 		locks.write(&writable)?;
@@ -60,7 +59,6 @@ pub(crate) fn install() -> Result<(), Error> {
 		return Ok(());
 	}
 	let (resolved, unresolved) = _resolve_from_lock(missing, &catalog, target);
-	drop(catalog);
 	// a tool requested by both project and system configs with no row in either lock resolves once
 	let unresolved = ToolRequestSet::merge_by_identity(unresolved);
 	let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
