@@ -101,9 +101,9 @@ fn _pick_highest<'a>(
 		.max_by_key(|download| (download.major, download.minor, download.patch))
 }
 
-// variants and levels install beside the default build of the same version
-pub(crate) fn install_path(variant: PythonVariant, x86_64_level: PythonX86_64Level, version: &str) -> PathBuf {
-	let mut name = version.to_owned();
+// builds, variants and levels of the same version install beside each other
+pub(crate) fn install_path(variant: PythonVariant, x86_64_level: PythonX86_64Level, version: &str, build: &str) -> PathBuf {
+	let mut name = format!("{version}+{build}");
 	if variant != PythonVariant::Default {
 		name = format!("{name}+{variant}");
 	}
@@ -675,13 +675,14 @@ mod install_path_tests {
 	#[test]
 	fn maps_variants_and_levels_to_install_paths() {
 		let expected = [
-			(PythonVariant::Default, PythonX86_64Level::V1, "core_python/3.14.10"),
-			(PythonVariant::Freethreaded, PythonX86_64Level::V1, "core_python/3.14.10+freethreaded"),
-			(PythonVariant::Default, PythonX86_64Level::V3, "core_python/3.14.10+v3"),
-			(PythonVariant::Freethreaded, PythonX86_64Level::V3, "core_python/3.14.10+freethreaded+v3"),
+			(PythonVariant::Default, PythonX86_64Level::V1, "core_python/3.14.10+20261124"),
+			(PythonVariant::Freethreaded, PythonX86_64Level::V1, "core_python/3.14.10+20261124+freethreaded"),
+			(PythonVariant::Default, PythonX86_64Level::V3, "core_python/3.14.10+20261124+v3"),
+			(PythonVariant::Freethreaded, PythonX86_64Level::V3, "core_python/3.14.10+20261124+freethreaded+v3"),
 		];
 		for (variant, x86_64_level, path) in expected {
-			assert_eq!(install_path(variant, x86_64_level, "3.14.10"), PathBuf::from(path), "{variant:?} {x86_64_level:?}");
+			let actual = install_path(variant, x86_64_level, "3.14.10", "20261124");
+			assert_eq!(actual, PathBuf::from(path), "{variant:?} {x86_64_level:?}");
 		}
 	}
 }

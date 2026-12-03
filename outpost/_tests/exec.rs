@@ -615,8 +615,8 @@ mod python_shims {
 
 	#[test]
 	fn runs_binary_from_the_variant_selected_by_precedence() {
-		let default_path = "core_python/3.14.10";
-		let freethreaded_path = "core_python/3.14.10+freethreaded";
+		let default_path = "core_python/3.14.10+20261124";
+		let freethreaded_path = "core_python/3.14.10+20261124+freethreaded";
 		let (python3, python3t) = (_binary("python3"), _binary("python3.14t"));
 		let config = indoc! {r#"
 		[tools]
@@ -690,7 +690,7 @@ mod python_shims {
 
 	#[test]
 	fn fails_when_the_requested_version_of_the_variant_is_not_installed() {
-		let install_path = "core_python/3.13.5";
+		let install_path = "core_python/3.13.5+20261124";
 		let python3 = _binary("python3");
 		let config = indoc! {r#"
 		[tools]

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use super::archive::ToolResolution;
 use super::lock::{Identity, LockedTool};
 use super::tool_spec::{ParseVersionError, ToolKey, parse_github_version, parse_java_version, parse_plain_version};
 use super::version::Version;
@@ -59,12 +60,14 @@ impl RequestedTool {
 		}
 	}
 
-	pub(crate) fn install_path(&self, version: &str) -> PathBuf {
-		match self {
-			Self::Github(req) => github::install_path(&req.api_url, &req.full_name, version),
-			Self::Java(req) => java::install_path(req.distribution, version),
-			Self::Node(_) => node::install_path(version),
-			Self::Python(req) => python::install_path(req.variant, req.x86_64_level, version),
+	pub(crate) fn install_path(&self, resolution: &ToolResolution) -> PathBuf {
+		let version = resolution.version();
+		match (self, resolution) {
+			(Self::Github(req), _) => github::install_path(&req.api_url, &req.full_name, version),
+			(Self::Java(req), _) => java::install_path(req.distribution, version),
+			(Self::Node(_), _) => node::install_path(version),
+			(Self::Python(req), ToolResolution::Python(res)) => python::install_path(req.variant, req.x86_64_level, version, &res.build),
+			(Self::Python(_), _) => unreachable!("a python request resolves to a python build"),
 		}
 	}
 

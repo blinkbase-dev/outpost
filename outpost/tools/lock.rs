@@ -251,7 +251,7 @@ impl LockedTool {
 			Self::Github(lock) => github::install_path(&lock.api_url, &lock.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
-			Self::Python(lock) => python::install_path(lock.variant, lock.x86_64_level, &lock.version),
+			Self::Python(lock) => python::install_path(lock.variant, lock.x86_64_level, &lock.version, &lock.build),
 		}
 	}
 
