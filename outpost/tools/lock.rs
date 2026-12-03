@@ -6,9 +6,12 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::_asset_selection::Target;
+use crate::backend::_backend::ArchiveFormat;
 use crate::backend::java::{self, JavaDistribution};
 use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
 use crate::backend::{github, node};
+use crate::tools::archive::{GithubResolution, JavaResolution, NodeResolution, PythonResolution, ToolResolution};
 use crate::tools::version::Version;
 
 pub(crate) fn read(data_dir: &Path) -> Result<Lock, LockError> {
@@ -19,6 +22,19 @@ pub(crate) fn read(data_dir: &Path) -> Result<Lock, LockError> {
 		let identity = tool.identity();
 		if !identities.insert(identity.clone()) {
 			return Err(LockError::DuplicateIdentity(identity));
+		}
+		// each target installs from exactly one asset
+		let mut targets = HashSet::new();
+		for asset in tool.assets() {
+			if !asset.integrity.is_empty() && asset.digest().is_none() {
+				return Err(LockError::InvalidIntegrity(asset.integrity.clone()));
+			}
+			if asset.targets.is_empty() {
+				return Err(LockError::MissingTargets(identity));
+			}
+			if let Some(target) = asset.targets.iter().find(|target| !targets.insert(**target)) {
+				return Err(LockError::DuplicateTarget { identity, target: *target });
+			}
 		}
 		// a hand-edited lock can hold backslashes, and they nest the path on windows
 		let install_path = tool.install_path();
@@ -250,6 +266,58 @@ impl LockedTool {
 			_ => false,
 		}
 	}
+
+	pub(crate) fn assets(&self) -> &[LockedAsset] {
+		match self {
+			Self::Github(lock) => &lock.assets,
+			Self::Java(lock) => &lock.assets,
+			Self::Node(lock) => &lock.assets,
+			Self::Python(lock) => &lock.assets,
+		}
+	}
+
+	// reuse the locked resolution for this target
+	pub(crate) fn resolution(&self, target: LockTarget) -> Option<ToolResolution> {
+		let asset = self.assets().iter().find(|asset| asset.targets.contains(&target))?;
+		let sha256 = match asset.digest() {
+			Some(("sha256", sha256)) => sha256,
+			// an asset published without a digest installs unverified
+			None if asset.integrity.is_empty() => "",
+			// a resolution holds only sha256, so an asset locked with another algorithm is resolved again
+			_ => return None,
+		};
+		Some(match self {
+			Self::Github(lock) => ToolResolution::Github(GithubResolution {
+				tag_name: lock.tag_name.clone(),
+				url: asset.url.clone(),
+				size: asset.size,
+				format: asset.format.clone(),
+				sha256: sha256.to_owned(),
+			}),
+			Self::Java(lock) => ToolResolution::Java(JavaResolution {
+				version: lock.version.clone(),
+				url: asset.url.clone(),
+				size: asset.size,
+				format: asset.format.clone(),
+				sha256: sha256.to_owned(),
+			}),
+			Self::Node(lock) => ToolResolution::Node(NodeResolution {
+				version: lock.version.clone(),
+				url: asset.url.clone(),
+				size: asset.size,
+				format: asset.format.clone(),
+				sha256: sha256.to_owned(),
+			}),
+			Self::Python(lock) => ToolResolution::Python(PythonResolution {
+				version: lock.version.clone(),
+				build: lock.build.clone(),
+				url: asset.url.clone(),
+				size: asset.size,
+				format: asset.format.clone(),
+				sha256: sha256.to_owned(),
+			}),
+		})
+	}
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -260,6 +328,8 @@ pub(crate) struct GithubLock {
 	pub(crate) lane: String,
 	pub(crate) requested: Version,
 	pub(crate) tag_name: String,
+	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
+	pub(crate) assets: Vec<LockedAsset>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -267,12 +337,16 @@ pub(crate) struct JavaLock {
 	pub(crate) distribution: JavaDistribution,
 	pub(crate) requested: Version,
 	pub(crate) version: String,
+	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
+	pub(crate) assets: Vec<LockedAsset>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NodeLock {
 	pub(crate) requested: Version,
 	pub(crate) version: String,
+	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
+	pub(crate) assets: Vec<LockedAsset>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -282,6 +356,100 @@ pub(crate) struct PythonLock {
 	pub(crate) requested: Version,
 	pub(crate) version: String,
 	pub(crate) build: String,
+	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
+	pub(crate) assets: Vec<LockedAsset>,
+}
+
+// supported integrity algorithms and their hex digest lengths
+const INTEGRITY_ALGORITHMS: [(&str, usize); 1] = [("sha256", 64)];
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct LockedAsset {
+	pub(crate) targets: Vec<LockTarget>, // one file can serve several targets, as universal macos builds do
+	pub(crate) url: String,
+	pub(crate) size: u64,
+	pub(crate) format: ArchiveFormat,
+	pub(crate) integrity: String,
+}
+
+impl LockedAsset {
+	pub(crate) fn new(target: LockTarget, url: String, size: u64, format: ArchiveFormat, algorithm: &str, hex: &str) -> Self {
+		Self {
+			targets: vec![target],
+			url,
+			size,
+			format,
+			integrity: if hex.is_empty() { String::new() } else { format!("{algorithm}:{hex}") },
+		}
+	}
+
+	// the algorithm and hex of a well-formed integrity
+	pub(crate) fn digest(&self) -> Option<(&str, &str)> {
+		let (algorithm, hex) = self.integrity.split_once(':')?;
+		let (_, length) = INTEGRITY_ALGORITHMS.iter().find(|(name, _)| *name == algorithm)?;
+		(hex.len() == *length && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some((algorithm, hex))
+	}
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) enum LockTarget {
+	#[serde(rename = "x86_64-linux-gnu")]
+	X86_64LinuxGnu,
+	#[serde(rename = "aarch64-linux-gnu")]
+	Aarch64LinuxGnu,
+	#[serde(rename = "x86_64-linux-musl")]
+	X86_64LinuxMusl,
+	#[serde(rename = "aarch64-linux-musl")]
+	Aarch64LinuxMusl,
+	#[serde(rename = "x86_64-macos")]
+	X86_64Macos,
+	#[serde(rename = "aarch64-macos")]
+	Aarch64Macos,
+	#[serde(rename = "x86_64-windows-msvc")]
+	X86_64WindowsMsvc,
+	#[serde(rename = "aarch64-windows-msvc")]
+	Aarch64WindowsMsvc,
+}
+
+impl LockTarget {
+	pub(crate) fn current() -> Result<Self, LockError> {
+		let target = Target::current();
+		Self::from_target(&target).ok_or_else(|| LockError::UnsupportedPlatform {
+			os: target.os.to_owned(),
+			arch: target.arch.to_owned(),
+			libc: target.libc.to_owned(),
+		})
+	}
+
+	// other platforms fail rather than install a tool without a locked asset
+	fn from_target(target: &Target) -> Option<Self> {
+		match (target.arch, target.os, target.libc) {
+			("x86_64", "linux", "gnu") => Some(Self::X86_64LinuxGnu),
+			("aarch64", "linux", "gnu") => Some(Self::Aarch64LinuxGnu),
+			("x86_64", "linux", "musl") => Some(Self::X86_64LinuxMusl),
+			("aarch64", "linux", "musl") => Some(Self::Aarch64LinuxMusl),
+			("x86_64", "macos", _) => Some(Self::X86_64Macos),
+			("aarch64", "macos", _) => Some(Self::Aarch64Macos),
+			("x86_64", "windows", "msvc") => Some(Self::X86_64WindowsMsvc),
+			("aarch64", "windows", "msvc") => Some(Self::Aarch64WindowsMsvc),
+			_ => None,
+		}
+	}
+}
+
+impl fmt::Display for LockTarget {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self {
+			Self::X86_64LinuxGnu => "x86_64-linux-gnu",
+			Self::Aarch64LinuxGnu => "aarch64-linux-gnu",
+			Self::X86_64LinuxMusl => "x86_64-linux-musl",
+			Self::Aarch64LinuxMusl => "aarch64-linux-musl",
+			Self::X86_64Macos => "x86_64-macos",
+			Self::Aarch64Macos => "aarch64-macos",
+			Self::X86_64WindowsMsvc => "x86_64-windows-msvc",
+			Self::Aarch64WindowsMsvc => "aarch64-windows-msvc",
+		})
+	}
 }
 
 #[derive(Debug)]
@@ -290,8 +458,12 @@ pub(crate) enum LockError {
 	Parse(toml::de::Error),
 	Serialize(toml::ser::Error),
 	Busy,
+	UnsupportedPlatform { os: String, arch: String, libc: String },
 	UnsupportedVersion(u32),
 	DuplicateIdentity(Identity),
+	InvalidIntegrity(String),
+	MissingTargets(Identity),
+	DuplicateTarget { identity: Identity, target: LockTarget },
 	InvalidInstallPath(PathBuf),
 	ConflictingInstallPath { path: PathBuf, existing: String, incoming: String },
 	ConflictingVersion { path: PathBuf, existing: String, incoming: String },
@@ -322,8 +494,16 @@ impl fmt::Display for LockError {
 			Self::Parse(error) => write!(f, "lock file parse failed: {error}"),
 			Self::Serialize(error) => write!(f, "lock file serialize failed: {error}"),
 			Self::Busy => write!(f, "another outpost install is already running"),
+			Self::UnsupportedPlatform { os, arch, libc } if libc.is_empty() => write!(f, "unsupported platform {arch}-{os}"),
+			Self::UnsupportedPlatform { os, arch, libc } => write!(f, "unsupported platform {arch}-{os}-{libc}"),
 			Self::UnsupportedVersion(version) => write!(f, "unsupported lock version {version}, expected 1"),
 			Self::DuplicateIdentity(identity) => write!(f, "duplicate tool '{identity}' in lock"),
+			Self::InvalidIntegrity(integrity) => {
+				let algorithms = INTEGRITY_ALGORITHMS.map(|(name, _)| name).join("|");
+				write!(f, "invalid integrity '{integrity}' in lock, expected {algorithms}:<hex>")
+			}
+			Self::MissingTargets(identity) => write!(f, "asset of '{identity}' has no targets in lock"),
+			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
 			Self::ConflictingInstallPath { path, existing, incoming } => {
 				write!(f, "install path '{}' is shared by '{existing}' and '{incoming}' in lock", path.display())
@@ -342,8 +522,12 @@ impl std::error::Error for LockError {
 			Self::Parse(error) => Some(error),
 			Self::Serialize(error) => Some(error),
 			Self::Busy => None,
+			Self::UnsupportedPlatform { .. } => None,
 			Self::UnsupportedVersion(_) => None,
 			Self::DuplicateIdentity(_) => None,
+			Self::InvalidIntegrity(_) => None,
+			Self::MissingTargets(_) => None,
+			Self::DuplicateTarget { .. } => None,
 			Self::InvalidInstallPath(_) => None,
 			Self::ConflictingInstallPath { .. } => None,
 			Self::ConflictingVersion { .. } => None,
@@ -353,9 +537,20 @@ impl std::error::Error for LockError {
 
 #[cfg(test)]
 mod tests {
-	use indoc::indoc;
+	use indoc::{formatdoc, indoc};
 
 	use super::*;
+
+	pub(super) fn _asset(target: LockTarget) -> LockedAsset {
+		LockedAsset::new(
+			target,
+			"https://example.com/tool.tar.gz".to_owned(),
+			3,
+			ArchiveFormat::TarGz,
+			"sha256",
+			&"0".repeat(64),
+		)
+	}
 
 	#[test]
 	fn reads_missing_file_as_empty() {
@@ -516,6 +711,7 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("2.20"),
 				tag_name: "2.20".to_owned(),
+				assets: vec![_asset(LockTarget::X86_64LinuxGnu), _asset(LockTarget::Aarch64Macos)],
 			})],
 		};
 		write(dir.path(), &lock).unwrap();
@@ -534,6 +730,7 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("1"),
 					tag_name: "1".to_owned(),
+					assets: Vec::new(),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -541,6 +738,7 @@ mod tests {
 					lane: "cli/".to_owned(),
 					requested: Version::parse("1"),
 					tag_name: "1".to_owned(),
+					assets: Vec::new(),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -548,6 +746,7 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("2"),
 					tag_name: "2".to_owned(),
+					assets: Vec::new(),
 				}),
 			],
 		};
@@ -587,11 +786,12 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("2.20"),
 				tag_name: "2.20".to_owned(),
+				assets: vec![_asset(LockTarget::X86_64WindowsMsvc)],
 			})],
 		};
 		write(dir.path(), &lock).unwrap();
 		let text = std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap();
-		let expected = indoc! {r#"
+		let expected = formatdoc! {r#"
 		version = 1
 
 		[[tool]]
@@ -601,8 +801,31 @@ mod tests {
 		lane = ""
 		requested = "2.20"
 		tag_name = "2.20"
-		"#};
+
+		[[tool.asset]]
+		targets = ["x86_64-windows-msvc"]
+		url = "https://example.com/tool.tar.gz"
+		size = 3
+		format = "tar_gz"
+		integrity = "sha256:{sha256}"
+		"#, sha256 = "0".repeat(64)};
 		assert_eq!(text, expected);
+	}
+
+	#[test]
+	fn writes_no_assets_when_empty() {
+		let dir = tempfile::tempdir().unwrap();
+		let lock = Lock {
+			version: 1,
+			tools: vec![LockedTool::Node(NodeLock {
+				requested: Version::parse("24"),
+				version: "v24.1.0".to_owned(),
+				assets: Vec::new(),
+			})],
+		};
+		write(dir.path(), &lock).unwrap();
+		let text = std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap();
+		assert!(!text.contains("asset"), "{text}");
 	}
 
 	#[test]
@@ -624,5 +847,153 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		drop(acquire(dir.path()).unwrap());
 		assert!(acquire(dir.path()).is_ok());
+	}
+}
+
+#[cfg(test)]
+mod asset_tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::tests::_asset;
+	use super::*;
+
+	#[test]
+	fn rejects_invalid_integrity() {
+		let dir = tempfile::tempdir().unwrap();
+		for integrity in ["0123abcd", "sha512:0123abcd", "sha256:0123abcd"] {
+			let text = formatdoc! {r#"
+			version = 1
+
+			[[tool]]
+			backend = "node"
+			requested = "24"
+			version = "v24.1.0"
+
+			[[tool.asset]]
+			targets = ["x86_64-linux-gnu"]
+			url = "https://example.com/node.tar.xz"
+			size = 3
+			format = "tar_xz"
+			integrity = "{integrity}"
+			"#};
+			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+			let error = read(dir.path()).err().unwrap();
+			assert!(matches!(&error, LockError::InvalidIntegrity(value) if value == integrity), "{error}");
+		}
+	}
+
+	#[test]
+	fn resolves_empty_integrity_unverified() {
+		let dir = tempfile::tempdir().unwrap();
+		let text = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "node"
+		requested = "24"
+		version = "v24.1.0"
+
+		[[tool.asset]]
+		targets = ["x86_64-linux-gnu"]
+		url = "https://example.com/node.tar.xz"
+		size = 3
+		format = "tar_xz"
+		integrity = ""
+		"#};
+		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+		let lock = read(dir.path()).unwrap();
+		let resolution = lock.tools[0].resolution(LockTarget::X86_64LinuxGnu).unwrap();
+		assert_eq!((resolution.version(), resolution.checksum()), ("v24.1.0", ""));
+	}
+
+	#[test]
+	fn rejects_missing_targets() {
+		let dir = tempfile::tempdir().unwrap();
+		let text = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "node"
+		requested = "24"
+		version = "v24.1.0"
+
+		[[tool.asset]]
+		targets = []
+		url = "https://example.com/node.tar.xz"
+		size = 3
+		format = "tar_xz"
+		integrity = "sha256:{sha256}"
+		"#, sha256 = "0".repeat(64)};
+		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+		assert!(matches!(read(dir.path()), Err(LockError::MissingTargets(_))));
+	}
+
+	#[test]
+	fn rejects_target_in_two_assets() {
+		let dir = tempfile::tempdir().unwrap();
+		let text = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "node"
+		requested = "24"
+		version = "v24.1.0"
+
+		[[tool.asset]]
+		targets = ["x86_64-macos", "aarch64-macos"]
+		url = "https://example.com/node-universal.tar.xz"
+		size = 3
+		format = "tar_xz"
+		integrity = "sha256:{sha256}"
+
+		[[tool.asset]]
+		targets = ["aarch64-macos"]
+		url = "https://example.com/node-arm64.tar.xz"
+		size = 3
+		format = "tar_xz"
+		integrity = "sha256:{sha256}"
+		"#, sha256 = "0".repeat(64)};
+		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+		let error = read(dir.path()).err().unwrap();
+		let duplicate = matches!(error, LockError::DuplicateTarget { target, .. } if target == LockTarget::Aarch64Macos);
+		assert!(duplicate, "{error}");
+		assert!(error.to_string().contains("target aarch64-macos of 'core:node@24'"), "{error}");
+	}
+
+	#[test]
+	fn reuses_locked_resolution() {
+		let tool = LockedTool::Python(PythonLock {
+			variant: PythonVariant::Default,
+			x86_64_level: PythonX86_64Level::V1,
+			requested: Version::parse("3.14"),
+			version: "3.14.1".to_owned(),
+			build: "20261124".to_owned(),
+			assets: vec![_asset(LockTarget::Aarch64Macos)],
+		});
+		let expected = ToolResolution::Python(PythonResolution {
+			version: "3.14.1".to_owned(),
+			build: "20261124".to_owned(),
+			url: "https://example.com/tool.tar.gz".to_owned(),
+			size: 3,
+			format: ArchiveFormat::TarGz,
+			sha256: "0".repeat(64),
+		});
+		assert_eq!(tool.resolution(LockTarget::Aarch64Macos), Some(expected));
+		// another target has no asset, so it resolves again
+		assert!(tool.resolution(LockTarget::X86_64LinuxGnu).is_none());
+	}
+}
+
+#[cfg(test)]
+mod target_tests {
+	use super::*;
+
+	#[test]
+	fn maps_supported_platforms() {
+		let target = |os, arch, libc| Target { os, arch, libc };
+		assert_eq!(LockTarget::from_target(&target("macos", "aarch64", "")), Some(LockTarget::Aarch64Macos));
+		assert_eq!(LockTarget::from_target(&target("linux", "x86_64", "musl")), Some(LockTarget::X86_64LinuxMusl));
+		assert_eq!(LockTarget::from_target(&target("linux", "arm", "gnu")), None);
+		assert_eq!(LockTarget::from_target(&target("freebsd", "x86_64", "")), None);
 	}
 }

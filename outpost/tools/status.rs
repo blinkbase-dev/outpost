@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::catalog::Catalog;
-use super::lock::{Identity, Lock, LockedTool};
-use super::tool_request::{RequestedTool, ToolRequestSet};
+use super::lock::LockedTool;
+use super::tool_request::RequestedTool;
 
 pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 	let requests = catalog.requests();
@@ -59,17 +59,6 @@ pub(crate) enum InstallState {
 	Missing,
 }
 
-pub(crate) fn missing_from_lock(request_sets: &[ToolRequestSet], lock: &Lock, tools_dir: &Path) -> Vec<ToolRequestSet> {
-	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(lock.tools.len());
-	let mut installed: HashSet<Identity> = HashSet::with_capacity(lock.tools.len());
-	for tool in &lock.tools {
-		if _installed_cached(&mut checked, tools_dir, tool.install_path()) {
-			installed.insert(tool.identity());
-		}
-	}
-	request_sets.iter().filter(|set| !installed.contains(&set.tool.identity())).cloned().collect()
-}
-
 fn _installed_cached(cache: &mut HashMap<PathBuf, bool>, tools_dir: &Path, install_path: PathBuf) -> bool {
 	*cache
 		.entry(install_path)
@@ -79,7 +68,7 @@ fn _installed_cached(cache: &mut HashMap<PathBuf, bool>, tools_dir: &Path, insta
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::tools::lock::GithubLock;
+	use crate::tools::lock::{GithubLock, Lock};
 	use crate::tools::tool_request::{GithubRequest, ToolRequest};
 	use crate::tools::version::Version;
 
@@ -96,6 +85,7 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
+				assets: Vec::new(),
 			})],
 		};
 		let requests = vec![
@@ -171,6 +161,7 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
+				assets: Vec::new(),
 			})],
 		};
 		let requests = vec![ToolRequest {
@@ -215,6 +206,7 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("9.0.0"),
 				tag_name: "v9.0.0".to_owned(),
+				assets: Vec::new(),
 			})],
 		};
 		let report = report(&Catalog::new(&lock, &[]), &tools);
@@ -235,6 +227,7 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.2.3"),
 				tag_name: "v1.2.3".to_owned(),
+				assets: Vec::new(),
 			})],
 		};
 		let requests = vec![
@@ -310,6 +303,7 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("latest"),
 					tag_name: "v1.0.0".to_owned(),
+					assets: Vec::new(),
 				}),
 				LockedTool::Github(GithubLock {
 					api_url: String::new(),
@@ -317,6 +311,7 @@ mod tests {
 					lane: String::new(),
 					requested: Version::parse("1.0.0"),
 					tag_name: "v1.0.0".to_owned(),
+					assets: Vec::new(),
 				}),
 			],
 		};
@@ -353,211 +348,5 @@ mod tests {
 			assert_eq!(status.version.as_deref(), Some("v1.0.0"));
 		}
 		assert!(report.unrequested.is_empty());
-	}
-
-	#[test]
-	fn treats_shared_install_path_as_installed() {
-		let dir = tempfile::tempdir().unwrap();
-		let tools = dir.path().join("tools");
-		std::fs::create_dir_all(tools.join("github_owner_repo/1.0.0")).unwrap();
-		let lock = Lock {
-			version: 1,
-			tools: vec![
-				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("latest"),
-					tag_name: "v1.0.0".to_owned(),
-				}),
-				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("1.0.0"),
-					tag_name: "v1.0.0".to_owned(),
-				}),
-			],
-		};
-		let request_sets = ToolRequestSet::from_requests(&[
-			ToolRequest {
-				origin: PathBuf::new(),
-				tool: RequestedTool::Github(GithubRequest {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					version: Version::parse("latest"),
-					search_paths: vec![PathBuf::new()],
-					exposed: None,
-					rename_shims: None,
-				}),
-			},
-			ToolRequest {
-				origin: PathBuf::new(),
-				tool: RequestedTool::Github(GithubRequest {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					version: Version::parse("1.0.0"),
-					search_paths: vec![PathBuf::new()],
-					exposed: None,
-					rename_shims: None,
-				}),
-			},
-		]);
-		assert!(missing_from_lock(&request_sets, &lock, &tools).is_empty());
-	}
-
-	#[test]
-	fn treats_tool_with_existing_directory_as_installed() {
-		let dir = tempfile::tempdir().unwrap();
-		let tools = dir.path().join("tools");
-		std::fs::create_dir_all(tools.join("github_owner_repo/1.2.3")).unwrap();
-		let lock = Lock {
-			version: 1,
-			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
-				tag_name: "v1.2.3".to_owned(),
-			})],
-		};
-		let request_sets = ToolRequestSet::from_requests(&[ToolRequest {
-			origin: PathBuf::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.2.3"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		}]);
-		assert!(missing_from_lock(&request_sets, &lock, &tools).is_empty());
-	}
-
-	#[test]
-	fn treats_tool_with_missing_directory_as_not_installed() {
-		let dir = tempfile::tempdir().unwrap();
-		let tools = dir.path().join("tools");
-		let lock = Lock {
-			version: 1,
-			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
-				tag_name: "v1.2.3".to_owned(),
-			})],
-		};
-		let request_sets = ToolRequestSet::from_requests(&[ToolRequest {
-			origin: PathBuf::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.2.3"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		}]);
-		assert_eq!(missing_from_lock(&request_sets, &lock, &tools).len(), 1);
-	}
-
-	#[test]
-	fn treats_different_request_as_not_installed() {
-		let dir = tempfile::tempdir().unwrap();
-		let tools = dir.path().join("tools");
-		std::fs::create_dir_all(tools.join("github_owner_repo/1.2.3")).unwrap();
-		let lock = Lock {
-			version: 1,
-			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
-				tag_name: "v1.2.3".to_owned(),
-			})],
-		};
-		let other_lane = RequestedTool::Github(GithubRequest {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: "cli/".to_owned(),
-			version: Version::parse("1.2.3"),
-			search_paths: vec![PathBuf::new()],
-			exposed: None,
-			rename_shims: None,
-		});
-		let other_version = RequestedTool::Github(GithubRequest {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			version: Version::parse("2.0.0"),
-			search_paths: vec![PathBuf::new()],
-			exposed: None,
-			rename_shims: None,
-		});
-		let request_sets = ToolRequestSet::from_requests(&[
-			ToolRequest {
-				origin: PathBuf::new(),
-				tool: other_lane,
-			},
-			ToolRequest {
-				origin: PathBuf::new(),
-				tool: other_version,
-			},
-		]);
-		assert_eq!(missing_from_lock(&request_sets, &lock, &tools).len(), 2);
-	}
-
-	#[test]
-	fn treats_mixed_batch_as_partially_missing() {
-		let dir = tempfile::tempdir().unwrap();
-		let tools = dir.path().join("tools");
-		std::fs::create_dir_all(tools.join("github_owner_repo/1.2.3")).unwrap();
-		let lock = Lock {
-			version: 1,
-			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
-				tag_name: "v1.2.3".to_owned(),
-			})],
-		};
-		let installed = RequestedTool::Github(GithubRequest {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			version: Version::parse("1.2.3"),
-			search_paths: vec![PathBuf::new()],
-			exposed: None,
-			rename_shims: None,
-		});
-		let missing = RequestedTool::Github(GithubRequest {
-			api_url: String::new(),
-			full_name: "owner/other".to_owned(),
-			lane: String::new(),
-			version: Version::parse("2.0.0"),
-			search_paths: vec![PathBuf::new()],
-			exposed: None,
-			rename_shims: None,
-		});
-		let entries = [
-			ToolRequest {
-				origin: PathBuf::new(),
-				tool: installed,
-			},
-			ToolRequest {
-				origin: PathBuf::new(),
-				tool: missing,
-			},
-		];
-		let missing = missing_from_lock(&ToolRequestSet::from_requests(&entries), &lock, &tools);
-		assert_eq!(missing.len(), 1);
-		assert!(matches!(&missing[0].tool, RequestedTool::Github(req) if req.full_name == "owner/other"));
 	}
 }

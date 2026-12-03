@@ -20,7 +20,7 @@ pub(crate) const PATH_SEGMENT: &AsciiSet = &CONTROLS
 	.add(b'|')
 	.add(b'}');
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ArchiveFormat {
 	TarGz,

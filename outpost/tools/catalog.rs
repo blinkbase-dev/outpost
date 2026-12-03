@@ -110,6 +110,7 @@ mod tests {
 			lane: String::new(),
 			requested: Version::parse(requested),
 			tag_name: installed_version.to_owned(),
+			assets: Vec::new(),
 		})
 	}
 
