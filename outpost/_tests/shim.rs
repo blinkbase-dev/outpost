@@ -78,7 +78,6 @@ full_name = "a/repo"
 lane = ""
 requested = "1"
 tag_name = "v1.0.0"
-install_path = "github_a_repo/1.0.0"
 
 [[tool]]
 backend = "github"
@@ -87,7 +86,6 @@ full_name = "a/repo"
 lane = "cli/"
 requested = "1"
 tag_name = "cli/v1.0.0"
-install_path = "github_a_repo/cli_v1.0.0"
 "#;
 	let fixture = Fixture::new("", lock);
 	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
@@ -149,7 +147,6 @@ fn merges_into_existing_binaries() {
 	lane = ""
 	requested = "1"
 	tag_name = "v1.0.0"
-	install_path = "github_a_repo/1.0.0"
 	"#};
 	let fixture = Fixture::new("", lock);
 	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
@@ -204,7 +201,6 @@ full_name = "a/repo"
 lane = ""
 requested = "1"
 tag_name = "v1.0.0"
-install_path = "github_a_repo/1.0.0"
 
 [[tool]]
 backend = "github"
@@ -212,7 +208,6 @@ full_name = "b/repo"
 lane = ""
 requested = "1"
 tag_name = "v1.0.0"
-install_path = "github_b_repo/1.0.0"
 "#;
 	let fixture = Fixture::new("", lock);
 	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
@@ -259,7 +254,6 @@ full_name = "a/repo"
 lane = ""
 requested = "1"
 tag_name = "v1.0.0"
-install_path = "github_a_repo/1.0.0"
 "#;
 	let pair = r#"
 version = 1
@@ -271,7 +265,6 @@ full_name = "a/repo"
 lane = ""
 requested = "1"
 tag_name = "v1.0.0"
-install_path = "github_a_repo/1.0.0"
 
 [[tool]]
 backend = "github"
@@ -279,7 +272,6 @@ full_name = "b/repo"
 lane = ""
 requested = "1"
 tag_name = "v1.0.0"
-install_path = "github_b_repo/1.0.0"
 "#;
 	// two binaries for one name in a single tool
 	let fixture = Fixture::new("", single);
@@ -341,7 +333,6 @@ mod force {
 	lane = ""
 	requested = "1"
 	tag_name = "v1.0.0"
-	install_path = "github_a_repo/1.0.0"
 	"#};
 
 	#[test]
@@ -407,7 +398,6 @@ mod search_paths {
 	lane = ""
 	requested = "1"
 	tag_name = "v1.0.0"
-	install_path = "github_a_repo/1.0.0"
 	"#};
 
 	#[test]
@@ -527,7 +517,6 @@ mod exposed {
 	lane = ""
 	requested = "1"
 	tag_name = "v1.0.0"
-	install_path = "github_a_repo/1.0.0"
 	"#};
 
 	#[cfg(windows)]
@@ -652,7 +641,6 @@ mod rename_shims {
 	lane = ""
 	requested = "1"
 	tag_name = "v1.0.0"
-	install_path = "github_a_repo/1.0.0"
 	"#};
 
 	#[test]

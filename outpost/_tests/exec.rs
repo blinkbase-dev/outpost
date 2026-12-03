@@ -65,7 +65,6 @@ fn runs_tool_and_forwards_args() {
 	lane = ""
 	requested = "1.2.3"
 	tag_name = "v1.2.3"
-	install_path = "github_owner_repo/1.2.3"
 	"#};
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
@@ -92,7 +91,6 @@ fn runs_nested_binary_and_forwards_args() {
 	lane = ""
 	requested = "1.2.3"
 	tag_name = "v1.2.3"
-	install_path = "github_owner_repo/1.2.3"
 	"#};
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
@@ -119,7 +117,6 @@ full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
 tag_name = "v1.2.3"
-install_path = "github_owner_repo/1.2.3"
 "#;
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
@@ -150,7 +147,6 @@ full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
 tag_name = "v1.2.3"
-install_path = "github_owner_repo/1.2.3"
 "#;
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
@@ -178,7 +174,6 @@ full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
 tag_name = "v1.2.3"
-install_path = "github_owner_repo/1.2.3"
 "#;
 	let fixture = Fixture::new("", lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
@@ -203,7 +198,6 @@ full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
 tag_name = "v1.2.3"
-install_path = "github_owner_repo/1.2.3"
 "#;
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
@@ -247,7 +241,6 @@ full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
 tag_name = "v1.2.3"
-install_path = "github_owner_repo/1.2.3"
 "#;
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
 	let state = format!(
@@ -336,7 +329,6 @@ mod github {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_a}"
 
 		[[tool]]
 		backend = "github"
@@ -345,7 +337,6 @@ mod github {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_b}"
 		"#};
 		let fixture = Fixture::new(&base, &lock);
 		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), &dev).unwrap();
@@ -381,7 +372,6 @@ mod github {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_a}"
 		"#};
 		let fixture = Fixture::new(&base, &lock);
 		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), &dev).unwrap();
@@ -424,7 +414,6 @@ mod github_shims {
 		lane = ""
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "{path_one}"
 
 		[[tool]]
 		backend = "github"
@@ -433,7 +422,6 @@ mod github_shims {
 		lane = ""
 		requested = "2.0.0"
 		tag_name = "v2.0.0"
-		install_path = "{path_two}"
 		"#};
 		let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
 		let nested = format!("bin/{name}");
@@ -492,7 +480,6 @@ mod github_shims {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_a}"
 
 		[[tool]]
 		backend = "github"
@@ -501,7 +488,6 @@ mod github_shims {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_b}"
 		"#};
 		let state = formatdoc! {r#"
 		version = 1
@@ -558,7 +544,6 @@ mod github_shims {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_a}"
 
 		[[tool]]
 		backend = "github"
@@ -567,7 +552,6 @@ mod github_shims {
 		lane = ""
 		requested = "1.2.3"
 		tag_name = "v1.2.3"
-		install_path = "{path_b}"
 		"#};
 		let state = formatdoc! {r#"
 		version = 1
@@ -633,7 +617,6 @@ mod python_shims {
 		requested = "3.14"
 		version = "3.14.10"
 		build = "20261124"
-		install_path = "{default_path}"
 
 		[[tool]]
 		backend = "python"
@@ -642,7 +625,6 @@ mod python_shims {
 		requested = "3.14"
 		version = "3.14.10"
 		build = "20261124"
-		install_path = "{freethreaded_path}"
 		"#};
 		let state = formatdoc! {r#"
 		version = 1
@@ -706,7 +688,6 @@ mod python_shims {
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
-		install_path = "{install_path}"
 		"#};
 		let state = formatdoc! {r#"
 		version = 1

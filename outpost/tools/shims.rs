@@ -36,7 +36,7 @@ pub(crate) fn index_installed_binaries(
 	// bundle each new install with its search paths
 	let installs = groups.iter().filter_map(|group| {
 		let (install_path, items) = installations.get_key_value(group.install_path.as_path())?;
-		Some((*install_path, _search_paths(items)))
+		Some((install_path.as_path(), _search_paths(items)))
 	});
 	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
 	for (install_path, binaries) in &mut indexed {
@@ -50,10 +50,10 @@ pub(crate) fn index_installed_binaries(
 }
 
 pub(crate) fn index_binaries(state: &mut State, tools_dir: &Path, installations: &Installations<'_>) -> Result<(), ShimError> {
-	let installs = installations.iter().map(|(install_path, items)| (*install_path, _search_paths(items)));
+	let installs = installations.iter().map(|(install_path, items)| (install_path.as_path(), _search_paths(items)));
 	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
 	for (install_path, items) in installations {
-		let Some(binaries) = indexed.get_mut(*install_path) else {
+		let Some(binaries) = indexed.get_mut(install_path) else {
 			continue;
 		};
 		_exposed_binaries(items, binaries)?;
@@ -241,7 +241,7 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 	let mut shims: BTreeMap<String, Vec<ShimEntry>> = BTreeMap::new();
 	let mut conflicts: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
 	for (install_path, items) in installations {
-		let install_path = *install_path;
+		let install_path = install_path.as_path();
 		let Some(binaries) = state.binaries.get(install_path) else {
 			continue;
 		};

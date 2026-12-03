@@ -78,16 +78,12 @@ pub(crate) fn install() -> Result<(), Error> {
 		.err();
 	// representative rows are appended after duplicate rows
 	for tool in &lock.tools[lock.tools.len() - installed.len()..] {
+		let install_dir = tools_dir.join(tool.install_path());
 		match tool {
-			LockedTool::Github(lock) => println!("github:{} {} {}", lock.full_name, lock.tag_name, tools_dir.join(&lock.install_path).display()),
-			LockedTool::Java(lock) => println!("core:java {}-{} {}", lock.distribution, lock.version, tools_dir.join(&lock.install_path).display()),
-			LockedTool::Node(lock) => println!("core:node {} {}", lock.version, tools_dir.join(&lock.install_path).display()),
-			LockedTool::Python(lock) => println!(
-				"core:{} {} {}",
-				python::full_name(lock.variant),
-				lock.version,
-				tools_dir.join(&lock.install_path).display()
-			),
+			LockedTool::Github(lock) => println!("github:{} {} {}", lock.full_name, lock.tag_name, install_dir.display()),
+			LockedTool::Java(lock) => println!("core:java {}-{} {}", lock.distribution, lock.version, install_dir.display()),
+			LockedTool::Node(lock) => println!("core:node {} {}", lock.version, install_dir.display()),
+			LockedTool::Python(lock) => println!("core:{} {} {}", python::full_name(lock.variant), lock.version, install_dir.display()),
 		}
 	}
 	let failures = resolve_err
@@ -282,18 +278,15 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 			lane: req.lane.clone(),
 			requested: req.version.clone(),
 			tag_name: res.resolution.version().to_owned(),
-			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Java(req) => LockedTool::Java(JavaLock {
 			distribution: req.distribution,
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
-			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Node(req) => LockedTool::Node(NodeLock {
 			requested: req.version.clone(),
 			version: res.resolution.version().to_owned(),
-			install_path: res.install_path.clone(),
 		}),
 		RequestedTool::Python(req) => LockedTool::Python(PythonLock {
 			variant: req.variant,
@@ -304,7 +297,6 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet]) {
 				ToolResolution::Python(resolution) => resolution.build.clone(),
 				_ => unreachable!("a python request resolves to a python build"),
 			},
-			install_path: res.install_path.clone(),
 		}),
 	};
 	let mut rows = Vec::new();
@@ -482,7 +474,6 @@ mod tests {
 			lane: String::new(),
 			requested: Version::parse("1.0.0"),
 			tag_name: "v1.2.3".to_owned(),
-			install_path: PathBuf::from("github_owner_repo/1.2.3"),
 		})]);
 	}
 
@@ -495,7 +486,6 @@ mod tests {
 			lane: String::new(),
 			requested: Version::parse("latest"),
 			tag_name: "v1.0.0".to_owned(),
-			install_path: PathBuf::from("github_owner_repo/1.0.0"),
 		}));
 		let request = ToolRequestSet {
 			origins: Vec::new(),
@@ -528,7 +518,6 @@ mod tests {
 			lane: String::new(),
 			requested: Version::parse("latest"),
 			tag_name: "v2.0.0".to_owned(),
-			install_path: PathBuf::from("github_owner_repo/2.0.0"),
 		})]);
 	}
 
@@ -541,7 +530,6 @@ mod tests {
 			lane: "cli/".to_owned(),
 			requested: Version::parse("1"),
 			tag_name: "cli/v1.0.0".to_owned(),
-			install_path: PathBuf::from("github_owner_repo/cli_v1.0.0"),
 		}));
 		let request = ToolRequestSet {
 			origins: Vec::new(),
@@ -575,7 +563,6 @@ mod tests {
 				lane: "cli/".to_owned(),
 				requested: Version::parse("1"),
 				tag_name: "cli/v1.0.0".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/cli_v1.0.0"),
 			}),
 			LockedTool::Github(GithubLock {
 				api_url: String::new(),
@@ -583,7 +570,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.0.0"),
 				tag_name: "v1.0.0".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.0.0"),
 			})
 		]);
 	}
@@ -596,7 +582,6 @@ mod tests {
 			lane: String::new(),
 			requested: Version::parse("1.0.0"),
 			tag_name: "v1.0.0".to_owned(),
-			install_path: PathBuf::from("github_other_repo/1.0.0"),
 		});
 		let mut lock = Lock {
 			version: 1,
@@ -635,7 +620,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.0.0"),
 				tag_name: "v1.0.0".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.0.0"),
 			})
 		]);
 	}
@@ -693,7 +677,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("1.0.0"),
 				tag_name: "v1.0.0".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.0.0"),
 			}),
 			LockedTool::Github(GithubLock {
 				api_url: String::new(),
@@ -701,7 +684,6 @@ mod tests {
 				lane: String::new(),
 				requested: Version::parse("latest"),
 				tag_name: "v1.0.0".to_owned(),
-				install_path: PathBuf::from("github_owner_repo/1.0.0"),
 			})
 		]);
 	}

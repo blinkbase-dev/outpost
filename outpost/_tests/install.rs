@@ -170,7 +170,7 @@ mod github {
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let installed = fixture.config_dir.join("tools").join(&install_path).join(binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"binary 1.0.0".as_slice());
-		// the lock records the origin, resolved tag and install path
+		// the lock records the origin and resolved tag
 		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
 		let expected_lock = formatdoc! {r#"
 		version = 1
@@ -182,7 +182,6 @@ mod github {
 		lane = ""
 		requested = "=1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "{install_path}"
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
@@ -266,7 +265,6 @@ mod github {
 		lane = ""
 		requested = "=1.0.0"
 		tag_name = "v1.0.0"
-		install_path = "{one_path}"
 
 		[[tool]]
 		backend = "github"
@@ -275,7 +273,6 @@ mod github {
 		lane = ""
 		requested = "=2.0.0"
 		tag_name = "v2.0.0"
-		install_path = "{two_path}"
 		"#};
 		assert_eq!(lock, expected_lock);
 		// both releases are resolved and downloaded
@@ -426,7 +423,6 @@ mod java {
 		distribution = "temurin"
 		requested = "21"
 		version = "21.0.13.1+2"
-		install_path = "core_java/temurin_21.0.13.1+2"
 		"#};
 		assert_eq!(lock, expected_lock);
 		// both binaries are indexed under the default search path and get shims
@@ -533,7 +529,6 @@ mod node {
 		backend = "node"
 		requested = "26.13.1"
 		version = "v26.13.1"
-		install_path = "core_node/26.13.1"
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
@@ -659,7 +654,6 @@ mod python {
 		requested = "3.13"
 		version = "3.13.5"
 		build = "20261124"
-		install_path = "core_python/3.13.5+20261124"
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
@@ -1140,14 +1134,13 @@ mod rename_shims {
 		// the lock carries a row per origin
 		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
 		assert_eq!(lock.matches("[[tool]]").count(), 2, "{lock}");
-		for (api_url, install_path) in [(&one_url, &one_path), (&two_url, &two_path)] {
+		for api_url in [&one_url, &two_url] {
 			let row = formatdoc! {r#"
 			api_url = "{api_url}"
 			full_name = "owner/repo"
 			lane = ""
 			requested = "=1.0.0"
 			tag_name = "v1.0.0"
-			install_path = "{install_path}"
 			"#};
 			assert!(lock.contains(&row), "{lock}");
 		}

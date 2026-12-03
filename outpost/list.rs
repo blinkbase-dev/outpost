@@ -47,39 +47,15 @@ pub(crate) fn list() -> Result<(), Error> {
 	}
 	for entry in &report.unrequested {
 		let (tool, version, origin) = match entry {
-			LockedTool::Github(lock) => {
-				let version = if tools_dir.join(&lock.install_path).exists() {
-					lock.tag_name.clone()
-				} else {
-					format!("{} (missing)", lock.tag_name)
-				};
-				(format!("github:{}", lock.full_name), version, lock.api_url.clone())
-			}
-			LockedTool::Java(lock) => {
-				let version = format!("{}-{}", lock.distribution, lock.version);
-				let version = if tools_dir.join(&lock.install_path).exists() {
-					version
-				} else {
-					format!("{version} (missing)")
-				};
-				("core:java".to_owned(), version, String::new())
-			}
-			LockedTool::Node(lock) => {
-				let version = if tools_dir.join(&lock.install_path).exists() {
-					lock.version.clone()
-				} else {
-					format!("{} (missing)", lock.version)
-				};
-				("core:node".to_owned(), version, String::new())
-			}
-			LockedTool::Python(lock) => {
-				let version = if tools_dir.join(&lock.install_path).exists() {
-					lock.version.clone()
-				} else {
-					format!("{} (missing)", lock.version)
-				};
-				(format!("core:{}", python::full_name(lock.variant)), version, String::new())
-			}
+			LockedTool::Github(lock) => (format!("github:{}", lock.full_name), lock.tag_name.clone(), lock.api_url.clone()),
+			LockedTool::Java(lock) => ("core:java".to_owned(), format!("{}-{}", lock.distribution, lock.version), String::new()),
+			LockedTool::Node(lock) => ("core:node".to_owned(), lock.version.clone(), String::new()),
+			LockedTool::Python(lock) => (format!("core:{}", python::full_name(lock.variant)), lock.version.clone(), String::new()),
+		};
+		let version = if tools_dir.join(entry.install_path()).exists() {
+			version
+		} else {
+			format!("{version} (missing)")
 		};
 		rows.push(Row {
 			tool,
