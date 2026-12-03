@@ -250,6 +250,7 @@ impl<R: Seek> Seek for ProgressReader<'_, R> {
 	}
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) enum ToolResolution {
 	Github(GithubResolution),
 	Java(JavaResolution),
@@ -304,6 +305,7 @@ impl ToolResolution {
 	}
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) struct GithubResolution {
 	pub(crate) tag_name: String,
 	pub(crate) url: String,
@@ -312,6 +314,7 @@ pub(crate) struct GithubResolution {
 	pub(crate) sha256: String, // empty when the server published no digest
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) struct JavaResolution {
 	pub(crate) version: String,
 	pub(crate) url: String,
@@ -320,6 +323,7 @@ pub(crate) struct JavaResolution {
 	pub(crate) sha256: String,
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) struct NodeResolution {
 	pub(crate) version: String,
 	pub(crate) url: String,
@@ -328,6 +332,7 @@ pub(crate) struct NodeResolution {
 	pub(crate) sha256: String,
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) struct PythonResolution {
 	pub(crate) version: String,
 	pub(crate) build: String,
@@ -975,6 +980,7 @@ mod resolution_group_tests {
 				lane: String::new(),
 				requested: Version::parse(requested),
 				tag_name: tag_name.to_owned(),
+				assets: Vec::new(),
 			})],
 		}
 	}
