@@ -12,10 +12,10 @@ use crate::backend::python::{self, PythonBackend, PythonOptions};
 use crate::config::{loader, locate, state};
 use crate::tools::archive::{self, ToolResolution, ToolResolutionSet};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, GithubLock, Identity, JavaLock, Lock, LockTarget, LockedAsset, LockedTool, NodeLock, PythonLock};
+use crate::tools::lock::{self, GithubLock, Identity, JavaLock, LockTarget, LockedAsset, LockedTool, Locks, NodeLock, PythonLock};
 use crate::tools::resolution_cache::{ResolutionCache, ResolutionCacheError};
 use crate::tools::shims;
-use crate::tools::tool_request::{self, RequestedTool, ToolRequestSet};
+use crate::tools::tool_request::{self, RequestedTool, ToolRequest, ToolRequestSet};
 use crate::ui::{progress, progress_list};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -36,19 +36,33 @@ pub(crate) fn install() -> Result<(), Error> {
 	let (mut state, text) = state::read(data_dir)?;
 	let configs = loader::load(&paths, &state.registered_paths)?;
 	let requests = tool_request::requests(&configs)?;
-	// one set per identity so each tool resolves once
-	let request_sets = ToolRequestSet::from_requests(&requests);
-	let mut lock = lock::read(data_dir)?;
-	let locked_by_identity: HashMap<Identity, &LockedTool> = lock.tools.iter().map(|tool| (tool.identity(), tool)).collect();
+	let mut locks = Locks::read(&configs)?;
+	let catalog = Catalog::new(&locks, &requests);
+	// registered configs are only listed so they are never installed
+	let installable = requests.iter().filter(|request| request.scope != loader::ConfigScope::Registered);
+	// registered locks are never written because their configs are only listed
+	let writable: Vec<&PathBuf> = configs
+		.iter()
+		.filter(|config| config.scope != loader::ConfigScope::Registered)
+		.map(|config| &config.lock_path)
+		.collect();
+	let request_sets = ToolRequestSet::from_requests(installable);
 	// install tools that have no lock row or are missing from disk
-	let missing = _unsatisfied_by_lock(request_sets, &locked_by_identity, tools_dir);
+	let missing = _unsatisfied_by_lock(request_sets, &catalog, tools_dir);
 	if missing.is_empty() {
+		drop(catalog);
+		// update even without installs so a tool removed from a config leaves its lock
+		_update_lock_entries(&mut locks, &requests, &[], target);
+		locks.write(&writable)?;
 		// persist the project registration even when nothing needs installing
 		state::register_config(&mut state, &paths.system, &paths.project);
 		state::write(data_dir, &state, text.as_deref())?;
 		return Ok(());
 	}
-	let (resolved, unresolved) = _resolve_from_lock(missing, &locked_by_identity, target);
+	let (resolved, unresolved) = _resolve_from_lock(missing, &catalog, target);
+	drop(catalog);
+	// a tool requested by both project and system configs with no row in either lock resolves once
+	let unresolved = ToolRequestSet::merge_by_identity(unresolved);
 	let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 	let http = Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build()?;
 	let (list, sink) = _progress_list(&unresolved);
@@ -60,16 +74,16 @@ pub(crate) fn install() -> Result<(), Error> {
 	}
 	resolutions.extend(resolved);
 	// group resolutions by artifact so each tool downloads once
-	let resolutions = ToolResolutionSet::from_entries(resolutions, &lock)?;
+	let resolutions = ToolResolutionSet::from_entries(resolutions, &locks)?;
 	let (bar, sink) = _progress_bar(&resolutions);
 	let (installed, install_err) = runtime.block_on(archive::install_parallel(resolutions, http, downloads_dir, tools_dir, sink))?;
 	drop(bar);
 	drop(runtime);
-	_update_lock_entries(&mut lock, &installed, target);
-	lock::write(data_dir, &lock)?;
+	_update_lock_entries(&mut locks, &requests, &installed, target);
+	locks.write(&writable)?;
 	// refresh binaries and shims for the newly installed tools
 	state::register_config(&mut state, &paths.system, &paths.project);
-	let catalog = Catalog::new(&lock, &requests);
+	let catalog = Catalog::new(&locks, &requests);
 	let installations = catalog.installations_by_path();
 	shims::index_installed_binaries(&mut state, tools_dir, installations, &installed)?;
 	let index_err = shims::index_shims(&mut state, installations).err();
@@ -274,25 +288,23 @@ fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBa
 	(bar, sink)
 }
 
-fn _unsatisfied_by_lock(mut request_sets: Vec<ToolRequestSet>, locked_by_identity: &HashMap<Identity, &LockedTool>, tools_dir: &Path) -> Vec<ToolRequestSet> {
+fn _unsatisfied_by_lock(mut request_sets: Vec<ToolRequestSet>, catalog: &Catalog<'_>, tools_dir: &Path) -> Vec<ToolRequestSet> {
 	// rows sharing an install path check the disk once
 	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(request_sets.len());
 	request_sets.retain(|set| {
-		let install_path = locked_by_identity.get(&set.tool.identity()).map(|tool| tool.install_path());
+		let install_path = catalog.lock_for(&set.lock_paths[0], set.tool.identity()).map(|tool| tool.install_path());
 		!install_path.is_some_and(|path| *checked.entry(path).or_insert_with_key(|path| tools_dir.join(path).exists()))
 	});
 	request_sets
 }
 
-fn _resolve_from_lock(
-	request_sets: Vec<ToolRequestSet>,
-	locked_by_identity: &HashMap<Identity, &LockedTool>,
-	target: LockTarget,
-) -> (Vec<ResolutionEntry>, Vec<ToolRequestSet>) {
+fn _resolve_from_lock(request_sets: Vec<ToolRequestSet>, catalog: &Catalog<'_>, target: LockTarget) -> (Vec<ResolutionEntry>, Vec<ToolRequestSet>) {
 	let mut resolved = Vec::new();
 	let mut unresolved = Vec::new();
 	for set in request_sets {
-		let resolution = locked_by_identity.get(&set.tool.identity()).and_then(|tool| tool.resolution(target));
+		let resolution = catalog
+			.lock_for(&set.lock_paths[0], set.tool.identity())
+			.and_then(|tool| tool.resolution(target));
 		match resolution {
 			Some(resolution) => resolved.push((set, resolution)),
 			None => unresolved.push(set),
@@ -301,7 +313,7 @@ fn _resolve_from_lock(
 	(resolved, unresolved)
 }
 
-fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet], target: LockTarget) {
+fn _update_lock_entries(locks: &mut Locks, requests: &[ToolRequest], installed: &[ToolResolutionSet], target: LockTarget) {
 	let row = |res: &ToolResolutionSet, req: &ToolRequestSet| {
 		let resolution = &res.resolution;
 		let (url, size, format) = (resolution.url().to_owned(), resolution.size(), resolution.format().clone());
@@ -339,27 +351,32 @@ fn _update_lock_entries(lock: &mut Lock, installed: &[ToolResolutionSet], target
 			}),
 		}
 	};
-	let mut rows = Vec::new();
 	for res in installed {
 		for req in &res.requests {
-			rows.push(row(res, req));
+			// a tool merged across locks gets the same row in each
+			let locked = row(res, req);
+			for path in &req.lock_paths {
+				locks.upsert(path, locked.clone());
+			}
 		}
 	}
-	// a new resolution replaces the whole entry
-	let incoming: HashSet<Identity> = rows.iter().map(LockedTool::identity).collect();
-	lock.tools.retain(|existing| !incoming.contains(&existing.identity()));
-	lock.tools.extend(rows);
+	// prune rows no longer requested by the config that owns the lock
+	let requested: HashSet<(&PathBuf, Identity)> = requests.iter().map(|request| (&request.lock_path, request.tool.identity())).collect();
+	locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
 }
 
 #[cfg(test)]
 mod unsatisfied_tests {
+	use std::collections::BTreeMap;
 	use std::path::PathBuf;
 
 	use tempfile::TempDir;
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
-	use crate::tools::tool_request::{GithubRequest, ToolRequest};
+	use crate::config::loader::ConfigScope;
+	use crate::tools::lock::Lock;
+	use crate::tools::tool_request::GithubRequest;
 	use crate::tools::version::Version;
 
 	fn _tools_dir(install_paths: &[&str]) -> TempDir {
@@ -370,8 +387,8 @@ mod unsatisfied_tests {
 		dir
 	}
 
-	fn _lock(tools: Vec<LockedTool>) -> Lock {
-		Lock { version: 1, tools }
+	fn _locks(tools: Vec<LockedTool>) -> Locks {
+		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), Lock { version: 1, tools })]))
 	}
 
 	fn _locked(requested: &str, tag_name: &str, assets: Vec<LockedAsset>) -> LockedTool {
@@ -388,6 +405,8 @@ mod unsatisfied_tests {
 	fn _request(full_name: &str, lane: &str, version: &str) -> ToolRequest {
 		ToolRequest {
 			origin: PathBuf::new(),
+			scope: ConfigScope::Project,
+			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),
 				full_name: full_name.to_owned(),
@@ -400,48 +419,44 @@ mod unsatisfied_tests {
 		}
 	}
 
-	fn _locked_by_identity(lock: &Lock) -> HashMap<Identity, &LockedTool> {
-		lock.tools.iter().map(|tool| (tool.identity(), tool)).collect()
-	}
-
 	#[test]
 	fn treats_shared_install_path_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.0.0"]);
-		let lock = _lock(vec![_locked("latest", "v1.0.0", Vec::new()), _locked("1.0.0", "v1.0.0", Vec::new())]);
+		let locks = _locks(vec![_locked("latest", "v1.0.0", Vec::new()), _locked("1.0.0", "v1.0.0", Vec::new())]);
 		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")]);
-		assert!(_unsatisfied_by_lock(request_sets, &_locked_by_identity(&lock), tools.path()).is_empty());
+		assert!(_unsatisfied_by_lock(request_sets, &Catalog::new(&locks, &[]), tools.path()).is_empty());
 	}
 
 	#[test]
 	fn treats_tool_with_existing_directory_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
-		let lock = _lock(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
+		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
 		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "1.2.3")]);
-		assert!(_unsatisfied_by_lock(request_sets, &_locked_by_identity(&lock), tools.path()).is_empty());
+		assert!(_unsatisfied_by_lock(request_sets, &Catalog::new(&locks, &[]), tools.path()).is_empty());
 	}
 
 	#[test]
 	fn treats_tool_with_missing_directory_as_not_installed() {
 		let tools = _tools_dir(&[]);
-		let lock = _lock(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
+		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
 		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "1.2.3")]);
-		assert_eq!(_unsatisfied_by_lock(request_sets, &_locked_by_identity(&lock), tools.path()).len(), 1);
+		assert_eq!(_unsatisfied_by_lock(request_sets, &Catalog::new(&locks, &[]), tools.path()).len(), 1);
 	}
 
 	#[test]
 	fn treats_different_request_as_not_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
-		let lock = _lock(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
+		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
 		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "cli/", "1.2.3"), _request("owner/repo", "", "2.0.0")]);
-		assert_eq!(_unsatisfied_by_lock(request_sets, &_locked_by_identity(&lock), tools.path()).len(), 2);
+		assert_eq!(_unsatisfied_by_lock(request_sets, &Catalog::new(&locks, &[]), tools.path()).len(), 2);
 	}
 
 	#[test]
 	fn treats_mixed_batch_as_partially_missing() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
-		let lock = _lock(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
+		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
 		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "1.2.3"), _request("owner/other", "", "2.0.0")]);
-		let missing = _unsatisfied_by_lock(request_sets, &_locked_by_identity(&lock), tools.path());
+		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(&locks, &[]), tools.path());
 		assert_eq!(missing.len(), 1);
 		assert!(matches!(&missing[0].tool, RequestedTool::Github(req) if req.full_name == "owner/other"));
 	}
@@ -450,15 +465,15 @@ mod unsatisfied_tests {
 	fn installs_locked_assets_without_resolving() {
 		let sha256 = "0".repeat(64);
 		let asset = LockedAsset::new(LockTarget::Aarch64Macos, String::new(), 0, ArchiveFormat::TarGz, "sha256", &sha256);
-		let lock = _lock(vec![_locked("latest", "v1.0.0", vec![asset])]);
+		let locks = _locks(vec![_locked("latest", "v1.0.0", vec![asset])]);
 		let missing = ToolRequestSet::from_requests(&[_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")]);
-		let (resolved, unresolved) = _resolve_from_lock(missing.clone(), &_locked_by_identity(&lock), LockTarget::Aarch64Macos);
+		let (resolved, unresolved) = _resolve_from_lock(missing.clone(), &Catalog::new(&locks, &[]), LockTarget::Aarch64Macos);
 		// the latest request is pinned with an asset, the exact one has no lock row
 		assert_eq!(resolved.len(), 1);
 		assert_eq!((resolved[0].1.version(), resolved[0].1.checksum()), ("v1.0.0", sha256.as_str()));
 		assert_eq!(unresolved.len(), 1);
 		// a target with no locked asset resolves again
-		let (resolved, unresolved) = _resolve_from_lock(missing, &_locked_by_identity(&lock), LockTarget::X86_64LinuxGnu);
+		let (resolved, unresolved) = _resolve_from_lock(missing, &Catalog::new(&locks, &[]), LockTarget::X86_64LinuxGnu);
 		assert!(resolved.is_empty());
 		assert_eq!(unresolved.len(), 2);
 	}
@@ -486,6 +501,7 @@ mod resolve_tests {
 	fn _request(api_url: &str, full_name: &str) -> ToolRequestSet {
 		ToolRequestSet {
 			origins: Vec::new(),
+			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: api_url.to_owned(),
 				full_name: full_name.to_owned(),
@@ -578,276 +594,131 @@ mod resolve_tests {
 
 #[cfg(test)]
 mod tests {
+	use std::collections::BTreeMap;
 	use std::path::PathBuf;
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
+	use crate::config::loader::ConfigScope;
 	use crate::tools::archive::GithubResolution;
+	use crate::tools::lock::Lock;
 	use crate::tools::tool_request::GithubRequest;
 	use crate::tools::version::Version;
 
 	const TARGET: LockTarget = LockTarget::X86_64LinuxGnu;
 
-	// the resolutions below carry no checksum, so the integrity is empty
+	fn _request(full_name: &str, lane: &str, version: &str) -> ToolRequest {
+		ToolRequest {
+			origin: PathBuf::from("outpost.toml"),
+			scope: ConfigScope::Project,
+			lock_path: PathBuf::from("outpost.lock"),
+			tool: RequestedTool::Github(GithubRequest {
+				api_url: String::new(),
+				full_name: full_name.to_owned(),
+				lane: lane.to_owned(),
+				version: Version::parse(version),
+				search_paths: vec![PathBuf::new()],
+				exposed: None,
+				rename_shims: None,
+			}),
+		}
+	}
+
+	// every installed request resolves to the same tag
+	fn _installed(requests: &[ToolRequest], tag_name: &str) -> Vec<ToolResolutionSet> {
+		let mut entries = Vec::new();
+		for request_set in ToolRequestSet::from_requests(requests) {
+			let resolution = ToolResolution::Github(GithubResolution {
+				tag_name: tag_name.to_owned(),
+				url: String::new(),
+				size: 0,
+				format: ArchiveFormat::TarGz,
+				sha256: String::new(),
+			});
+			entries.push((request_set, resolution));
+		}
+		ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap()
+	}
+
+	fn _locks(tools: Vec<LockedTool>) -> Locks {
+		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), Lock { version: 1, tools })]))
+	}
+
+	fn _locked(full_name: &str, lane: &str, requested: &str, tag_name: &str, assets: Vec<LockedAsset>) -> LockedTool {
+		LockedTool::Github(GithubLock {
+			api_url: String::new(),
+			full_name: full_name.to_owned(),
+			lane: lane.to_owned(),
+			requested: Version::parse(requested),
+			tag_name: tag_name.to_owned(),
+			assets,
+		})
+	}
+
+	// the resolutions above carry no checksum, so the integrity is empty
 	fn _asset(target: LockTarget) -> LockedAsset {
 		LockedAsset::new(target, String::new(), 0, ArchiveFormat::TarGz, "sha256", "")
 	}
 
 	#[test]
 	fn locks_installed_tools() {
-		let request = ToolRequestSet {
-			origins: Vec::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.0.0"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let entries = vec![(
-			request,
-			ToolResolution::Github(GithubResolution {
-				tag_name: "v1.2.3".to_owned(),
-				url: String::new(),
-				size: 0,
-				format: ArchiveFormat::TarGz,
-				sha256: String::new(),
-			}),
-		)];
-		let resolutions = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
-		let mut lock = Lock::default();
-		_update_lock_entries(&mut lock, &resolutions, TARGET);
-		assert_eq!(resolutions.len(), 1);
-		assert_eq!(lock.tools, vec![LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse("1.0.0"),
-			tag_name: "v1.2.3".to_owned(),
-			assets: vec![_asset(TARGET)],
-		})]);
+		let mut locks = _locks(Vec::new());
+		let requests = [_request("owner/repo", "", "1.0.0")];
+		let installed = _installed(&requests, "v1.2.3");
+		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
+		assert_eq!(installed.len(), 1);
+		let expected = [_locked("owner/repo", "", "1.0.0", "v1.2.3", vec![_asset(TARGET)])];
+		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
 
 	#[test]
 	fn locks_newer_tag_replacing_older() {
-		let mut lock = Lock::default();
-		lock.tools.push(LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse("latest"),
-			tag_name: "v1.0.0".to_owned(),
-			assets: Vec::new(),
-		}));
-		let request = ToolRequestSet {
-			origins: Vec::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("latest"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let entries = vec![(
-			request,
-			ToolResolution::Github(GithubResolution {
-				tag_name: "v2.0.0".to_owned(),
-				url: String::new(),
-				size: 0,
-				format: ArchiveFormat::TarGz,
-				sha256: String::new(),
-			}),
-		)];
-		let resolutions = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
-		_update_lock_entries(&mut lock, &resolutions, TARGET);
-		assert_eq!(resolutions.len(), 1);
-		assert_eq!(lock.tools, vec![LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse("latest"),
-			tag_name: "v2.0.0".to_owned(),
-			assets: vec![_asset(TARGET)],
-		})]);
+		let mut locks = _locks(vec![_locked("owner/repo", "", "latest", "v1.0.0", Vec::new())]);
+		let requests = [_request("owner/repo", "", "latest")];
+		let installed = _installed(&requests, "v2.0.0");
+		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
+		assert_eq!(installed.len(), 1);
+		let expected = [_locked("owner/repo", "", "latest", "v2.0.0", vec![_asset(TARGET)])];
+		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
 
 	#[test]
 	fn locks_requests_separately() {
-		let mut lock = Lock::default();
-		lock.tools.push(LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: "cli/".to_owned(),
-			requested: Version::parse("1"),
-			tag_name: "cli/v1.0.0".to_owned(),
-			assets: Vec::new(),
-		}));
-		let request = ToolRequestSet {
-			origins: Vec::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.0.0"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let entries = vec![(
-			request,
-			ToolResolution::Github(GithubResolution {
-				tag_name: "v1.0.0".to_owned(),
-				url: String::new(),
-				size: 0,
-				format: ArchiveFormat::TarGz,
-				sha256: String::new(),
-			}),
-		)];
-		let resolutions = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
-		_update_lock_entries(&mut lock, &resolutions, TARGET);
-		assert_eq!(resolutions.len(), 1);
-		assert_eq!(lock.tools, vec![
-			LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: "cli/".to_owned(),
-				requested: Version::parse("1"),
-				tag_name: "cli/v1.0.0".to_owned(),
-				assets: Vec::new(),
-			}),
-			LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.0.0"),
-				tag_name: "v1.0.0".to_owned(),
-				assets: vec![_asset(TARGET)],
-			})
-		]);
+		let cli = _locked("owner/repo", "cli/", "1", "cli/v1.0.0", Vec::new());
+		let mut locks = _locks(vec![cli.clone()]);
+		// the cli request is already locked so only the other one is installed
+		let requests = [_request("owner/repo", "cli/", "1"), _request("owner/repo", "", "1.0.0")];
+		let installed = _installed(&requests[1..], "v1.0.0");
+		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
+		assert_eq!(installed.len(), 1);
+		let expected = [cli, _locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)])];
+		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
 
 	#[test]
 	fn locks_unrelated_tools() {
-		let other = LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "other/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse("1.0.0"),
-			tag_name: "v1.0.0".to_owned(),
-			assets: Vec::new(),
-		});
-		let mut lock = Lock {
-			version: 1,
-			tools: vec![other.clone()],
-		};
-		let request = ToolRequestSet {
-			origins: Vec::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.0.0"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let entries = vec![(
-			request,
-			ToolResolution::Github(GithubResolution {
-				tag_name: "v1.0.0".to_owned(),
-				url: String::new(),
-				size: 0,
-				format: ArchiveFormat::TarGz,
-				sha256: String::new(),
-			}),
-		)];
-		let resolutions = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
-		_update_lock_entries(&mut lock, &resolutions, TARGET);
-		assert_eq!(resolutions.len(), 1);
-		assert_eq!(lock.tools, vec![
-			other,
-			LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.0.0"),
-				tag_name: "v1.0.0".to_owned(),
-				assets: vec![_asset(TARGET)],
-			})
-		]);
+		let other = _locked("other/repo", "", "1.0.0", "v1.0.0", Vec::new());
+		let mut locks = _locks(vec![other.clone()]);
+		// the other request is already locked so only owner/repo is installed
+		let requests = [_request("other/repo", "", "1.0.0"), _request("owner/repo", "", "1.0.0")];
+		let installed = _installed(&requests[1..], "v1.0.0");
+		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
+		assert_eq!(installed.len(), 1);
+		let expected = [other, _locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)])];
+		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
 
 	#[test]
 	fn locks_duplicate_requests() {
-		let latest = ToolRequestSet {
-			origins: Vec::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("latest"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let exact = ToolRequestSet {
-			origins: Vec::new(),
-			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.0.0"),
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let requests = vec![latest, exact];
-		let entries = requests
-			.into_iter()
-			.map(|request| {
-				(
-					request,
-					ToolResolution::Github(GithubResolution {
-						tag_name: "v1.0.0".to_owned(),
-						url: String::new(),
-						size: 0,
-						format: ArchiveFormat::TarGz,
-						sha256: String::new(),
-					}),
-				)
-			})
-			.collect();
-		let resolutions = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
-		let mut lock = Lock::default();
-		_update_lock_entries(&mut lock, &resolutions, TARGET);
-		assert_eq!(resolutions.len(), 1);
-		assert_eq!(lock.tools, vec![
-			LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("latest"),
-				tag_name: "v1.0.0".to_owned(),
-				assets: vec![_asset(TARGET)],
-			}),
-			LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.0.0"),
-				tag_name: "v1.0.0".to_owned(),
-				assets: vec![_asset(TARGET)],
-			})
-		]);
+		let mut locks = _locks(Vec::new());
+		let requests = [_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")];
+		let installed = _installed(&requests, "v1.0.0");
+		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
+		assert_eq!(installed.len(), 1);
+		let expected = [
+			_locked("owner/repo", "", "latest", "v1.0.0", vec![_asset(TARGET)]),
+			_locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)]),
+		];
+		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
 }

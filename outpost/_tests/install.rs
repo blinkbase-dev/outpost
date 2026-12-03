@@ -281,14 +281,14 @@ mod github {
 		let tools = fixture.config_dir.join("tools");
 		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 2.0.0".as_slice());
-		// the lock carries a row per requested version
+		// each config locks its own version in its own lock
 		let (_, one_bytes, _, _) = _release_data(&server, "1.0.0");
 		let (_, two_bytes, _, _) = _release_data(&server, "2.0.0");
 		let target = _lock_target();
 		let (one_size, one_sha256) = (one_bytes.len(), _sha256(&one_bytes));
 		let (two_size, two_sha256) = (two_bytes.len(), _sha256(&two_bytes));
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
-		let expected_lock = formatdoc! {r#"
+		let one_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let expected_one_lock = formatdoc! {r#"
 		version = 1
 
 		[[tool]]
@@ -305,6 +305,11 @@ mod github {
 		size = {one_size}
 		format = "tar_gz"
 		integrity = "sha256:{one_sha256}"
+		"#};
+		assert_eq!(one_lock, expected_one_lock);
+		let two_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap();
+		let expected_two_lock = formatdoc! {r#"
+		version = 1
 
 		[[tool]]
 		backend = "github"
@@ -321,7 +326,7 @@ mod github {
 		format = "tar_gz"
 		integrity = "sha256:{two_sha256}"
 		"#};
-		assert_eq!(lock, expected_lock);
+		assert_eq!(two_lock, expected_two_lock);
 		// both releases are resolved and downloaded
 		let mut paths: Vec<String> = runtime
 			.block_on(server.received_requests())
@@ -373,8 +378,9 @@ mod github {
 			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 			"/repos/owner/repo/releases/tags/v1.0.0".to_owned(),
 		]);
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
-		assert!(!lock.contains("[[tool]]"), "{lock}");
+		// no lock changed so none is written
+		assert!(!fixture.config_dir.join("outpost.lock").exists());
+		assert!(!fixture.config_dir.join("outpost.dev.lock").exists());
 		assert_eq!(std::fs::read_dir(fixture.config_dir.join("tools")).unwrap().count(), 0);
 	}
 }
@@ -1278,10 +1284,10 @@ mod rename_shims {
 		let tools = fixture.config_dir.join("tools");
 		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		// the lock carries a row per origin
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
-		assert_eq!(lock.matches("[[tool]]").count(), 2, "{lock}");
-		for api_url in [&one_url, &two_url] {
+		// each config locks its own origin in its own lock
+		for (lock_file, api_url) in [("outpost.lock", &one_url), ("outpost.dev.lock", &two_url)] {
+			let lock = std::fs::read_to_string(fixture.config_dir.join(lock_file)).unwrap();
+			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
 			let row = formatdoc! {r#"
 			api_url = "{api_url}"
 			full_name = "owner/repo"

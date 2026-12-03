@@ -13,7 +13,7 @@ use crate::config::locate::ConfigPaths;
 const MAX_BINARY_DEPTH: usize = 1;
 
 pub(crate) fn requests(paths: &ConfigPaths) -> Result<Vec<ToolRequest>, CandidatesError> {
-	let configs = loader::load_paths(paths.project.iter().chain(paths.system.iter()))?;
+	let configs = loader::load(paths, &[])?;
 	Ok(tool_request::requests(&configs)?)
 }
 

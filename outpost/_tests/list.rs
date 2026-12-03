@@ -70,7 +70,8 @@ fn lists_requested_and_unrequested_tools() {
 	[tools]
 	"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_b}" }}
 	"#};
-	let lock = formatdoc! {r#"
+	// the dev config pins its request in its own lock
+	let dev_lock = formatdoc! {r#"
 	version = 1
 
 	[[tool]]
@@ -80,6 +81,9 @@ fn lists_requested_and_unrequested_tools() {
 	lane = ""
 	requested = "1.2.3"
 	tag_name = "v1.2.3"
+	"#};
+	let lock = formatdoc! {r#"
+	version = 1
 
 	[[tool]]
 	backend = "github"
@@ -115,6 +119,7 @@ fn lists_requested_and_unrequested_tools() {
 	"#};
 	let fixture = Fixture::new(&base, &lock);
 	std::fs::write(fixture.config_dir.join("outpost.dev.toml"), &dev).unwrap();
+	std::fs::write(fixture.config_dir.join("outpost.dev.lock"), &dev_lock).unwrap();
 	fixture.install(&repo_a_path);
 	fixture.install(&repo_b_path);
 	fixture.install(&old_path);

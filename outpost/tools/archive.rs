@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
 use crate::backend::_backend::ArchiveFormat;
-use crate::tools::lock::{Lock, LockedTool};
+use crate::tools::lock::{LockedTool, Locks};
 use crate::tools::tool_request::ToolRequestSet;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -349,11 +349,12 @@ pub(crate) struct ToolResolutionSet {
 }
 
 impl ToolResolutionSet {
-	pub(crate) fn from_entries(entries: Vec<ResolutionEntry>, lock: &Lock) -> Result<Vec<Self>, Error> {
+	pub(crate) fn from_entries(entries: Vec<ResolutionEntry>, locks: &Locks) -> Result<Vec<Self>, Error> {
 		let mut groups: Vec<Self> = Vec::with_capacity(entries.len());
 		let mut index_by_install_path: HashMap<PathBuf, usize> = HashMap::with_capacity(entries.len());
-		let mut locked_by_install_path: HashMap<PathBuf, Vec<&LockedTool>> = HashMap::with_capacity(lock.tools.len());
-		for locked in &lock.tools {
+		let mut locked_by_install_path: HashMap<PathBuf, Vec<&LockedTool>> = HashMap::new();
+		// a path owned in any lock is taken because all locks install into one tools dir
+		for locked in locks.iter().flat_map(|(_, lock)| &lock.tools) {
 			locked_by_install_path.entry(locked.install_path()).or_default().push(locked);
 		}
 		for (request_set, resolution) in entries {
@@ -451,6 +452,7 @@ mod install_parallel_tests {
 	fn _request(full_name: &str, version: &str) -> ToolRequestSet {
 		ToolRequestSet {
 			origins: Vec::new(),
+			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),
 				full_name: full_name.to_owned(),
@@ -504,7 +506,7 @@ mod install_parallel_tests {
 			(_request("owner/fast", "1.0.0"), _resolution("v1.0.0", fast_url, fast.len() as u64, ArchiveFormat::TarGz, "")),
 			(_request("owner/slow", "1.0.0"), _resolution("v1.0.0", slow_url, slow.len() as u64, ArchiveFormat::TarGz, "")),
 		];
-		let groups = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap();
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -566,7 +568,7 @@ mod install_parallel_tests {
 			(_request("owner/tar-zst", "1.0.0"), _resolution("v1.0.0", tar_zst_url, tar_zst_body.len() as u64, ArchiveFormat::TarZst, "")),
 			(_request("owner/zip", "1.0.0"), _resolution("v1.0.0", zip_url, zip_body.len() as u64, ArchiveFormat::Zip, "")),
 		];
-		let groups = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap();
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -613,7 +615,7 @@ mod install_parallel_tests {
 			(_request("owner/missing", "1.0.0"), _resolution("v1.0.0", missing_url, 4, ArchiveFormat::TarGz, "")),
 			(_request("owner/corrupt", "1.0.0"), _resolution("v1.0.0", corrupt_url, corrupt.len() as u64, ArchiveFormat::TarGz, "")),
 		];
-		let groups = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap();
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -663,7 +665,7 @@ mod install_parallel_tests {
 			(_request("owner/first", "1.0.0"), _resolution("v1.0.0", first_url, body.len() as u64, ArchiveFormat::TarGz, "")),
 			(_request("owner/second", "1.0.0"), _resolution("v1.0.0", second_url, body.len() as u64, ArchiveFormat::TarGz, "")),
 		];
-		let groups = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap();
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -941,14 +943,17 @@ mod extract_tests {
 
 #[cfg(test)]
 mod resolution_group_tests {
+	use std::collections::BTreeMap;
+
 	use super::*;
-	use crate::tools::lock::GithubLock;
+	use crate::tools::lock::{GithubLock, Lock};
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
 	use crate::tools::version::Version;
 
 	fn _request(origin: &str, full_name: &str, version: &str) -> ToolRequestSet {
 		ToolRequestSet {
 			origins: vec![PathBuf::from(origin)],
+			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),
 				full_name: full_name.to_owned(),
@@ -971,8 +976,8 @@ mod resolution_group_tests {
 		})
 	}
 
-	fn _lock(full_name: &str, requested: &str, tag_name: &str) -> Lock {
-		Lock {
+	fn _locks(full_name: &str, requested: &str, tag_name: &str) -> Locks {
+		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
 				api_url: String::new(),
@@ -982,7 +987,8 @@ mod resolution_group_tests {
 				tag_name: tag_name.to_owned(),
 				assets: Vec::new(),
 			})],
-		}
+		};
+		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), lock)]))
 	}
 
 	#[test]
@@ -991,7 +997,7 @@ mod resolution_group_tests {
 			(_request("/a/outpost.toml", "owner/repo", "latest"), _resolution("v1.0.0")),
 			(_request("/b/outpost.toml", "owner/repo", "1.0.0"), _resolution("v1.0.0")),
 		];
-		let groups = ToolResolutionSet::from_entries(entries, &Lock::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap();
 		assert_eq!(groups.len(), 1);
 		assert_eq!(groups[0].install_path, PathBuf::from("github_owner_repo/1.0.0"));
 		assert_eq!(groups[0].requests.len(), 2);
@@ -999,9 +1005,9 @@ mod resolution_group_tests {
 
 	#[test]
 	fn rejects_locked_install_path_collisions() {
-		let lock = _lock("owner/repo.js", "1.0.0", "v1.0.0");
+		let locks = _locks("owner/repo.js", "1.0.0", "v1.0.0");
 		let entries = vec![(_request("/b/outpost.toml", "owner/repo-js", "1.0.0"), _resolution("v1.0.0"))];
-		let error = ToolResolutionSet::from_entries(entries, &lock).err().unwrap();
+		let error = ToolResolutionSet::from_entries(entries, &locks).err().unwrap();
 		assert!(error.to_string().contains("shared by"), "{error}");
 		assert!(error.to_string().contains("owner/repo-js"), "{error}");
 		assert!(error.to_string().contains("owner/repo.js"), "{error}");
@@ -1009,9 +1015,9 @@ mod resolution_group_tests {
 
 	#[test]
 	fn rejects_locked_tag_collisions() {
-		let lock = _lock("owner/repo", "latest", "v1.0.0");
+		let locks = _locks("owner/repo", "latest", "v1.0.0");
 		let entries = vec![(_request("/b/outpost.toml", "owner/repo", "1.0.0"), _resolution("1.0.0"))];
-		let error = ToolResolutionSet::from_entries(entries, &lock).err().unwrap();
+		let error = ToolResolutionSet::from_entries(entries, &locks).err().unwrap();
 		assert!(error.to_string().contains("shared by tags '1.0.0' and 'v1.0.0'"), "{error}");
 		assert!(error.to_string().contains("\n  from /b/outpost.toml"), "{error}");
 	}
@@ -1022,7 +1028,7 @@ mod resolution_group_tests {
 			(_request("/a/outpost.toml", "owner/repo.js", "1.0.0"), _resolution("v1.0.0")),
 			(_request("/b/outpost.toml", "owner/repo-js", "1.0.0"), _resolution("v1.0.0")),
 		];
-		let error = ToolResolutionSet::from_entries(entries, &Lock::default()).err().unwrap();
+		let error = ToolResolutionSet::from_entries(entries, &Locks::default()).err().unwrap();
 		assert!(error.to_string().contains("shared by"), "{error}");
 		assert!(error.to_string().contains("owner/repo.js"), "{error}");
 		assert!(error.to_string().contains("owner/repo-js"), "{error}");
@@ -1036,7 +1042,7 @@ mod resolution_group_tests {
 			(_request("/a/outpost.toml", "owner/repo", "1.0.0"), _resolution("v1.0.0")),
 			(_request("/b/outpost.toml", "owner/repo", "1.0.0"), _resolution("1.0.0")),
 		];
-		let error = ToolResolutionSet::from_entries(entries, &Lock::default()).err().unwrap();
+		let error = ToolResolutionSet::from_entries(entries, &Locks::default()).err().unwrap();
 		assert!(error.to_string().contains("shared by tags"), "{error}");
 		assert!(error.to_string().contains("\n  from /a/outpost.toml"), "{error}");
 		assert!(error.to_string().contains("\n  from /b/outpost.toml"), "{error}");

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -11,11 +11,12 @@ use crate::backend::_backend::ArchiveFormat;
 use crate::backend::java::{self, JavaDistribution};
 use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
 use crate::backend::{github, node};
+use crate::config::loader::ConfigFile;
 use crate::tools::archive::{GithubResolution, JavaResolution, NodeResolution, PythonResolution, ToolResolution};
 use crate::tools::version::Version;
 
-pub(crate) fn read(data_dir: &Path) -> Result<Lock, LockError> {
-	let lock = read_unverified(data_dir)?;
+pub(crate) fn read(path: &Path) -> Result<Lock, LockError> {
+	let lock = read_unverified(path)?;
 	let mut identities = HashSet::new();
 	let mut tool_by_install_path: HashMap<PathBuf, &LockedTool> = HashMap::new();
 	for tool in &lock.tools {
@@ -65,8 +66,8 @@ pub(crate) fn read(data_dir: &Path) -> Result<Lock, LockError> {
 	Ok(lock)
 }
 
-pub(crate) fn read_unverified(data_dir: &Path) -> Result<Lock, LockError> {
-	match std::fs::read_to_string(data_dir.join("outpost.lock")) {
+pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
+	match std::fs::read_to_string(path) {
 		Ok(text) if text.trim().is_empty() => Ok(Lock::default()),
 		Ok(text) => {
 			let mut lock: Lock = toml::from_str(&text)?;
@@ -91,17 +92,16 @@ pub(crate) fn valid_install_path(path: &Path) -> bool {
 	matches!(components.next(), Some(Component::Normal(_))) && matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
-pub(crate) fn write(data_dir: &Path, lock: &Lock) -> Result<(), LockError> {
+pub(crate) fn write(path: &Path, lock: &Lock) -> Result<(), LockError> {
 	let mut tools: Vec<&LockedTool> = lock.tools.iter().collect();
 	tools.sort();
 	let text = toml::to_string_pretty(&LockRef { version: lock.version, tools })?;
-	let path = data_dir.join("outpost.lock");
 	let temp = path.with_extension("lock.tmp");
 	let mut file = std::fs::File::create(&temp)?;
 	file.write_all(text.as_bytes())?;
 	file.sync_all()?;
 	drop(file);
-	std::fs::rename(&temp, &path)?;
+	std::fs::rename(&temp, path)?;
 	Ok(())
 }
 
@@ -116,6 +116,90 @@ pub(crate) fn acquire(data_dir: &Path) -> Result<File, LockError> {
 		Ok(()) => Ok(file),
 		Err(TryLockError::WouldBlock) => Err(LockError::Busy),
 		Err(TryLockError::Error(error)) => Err(error.into()),
+	}
+}
+
+#[derive(Default)]
+pub(crate) struct Locks {
+	lock_by_path: BTreeMap<PathBuf, Lock>, // keyed by the lock file path
+	lock_by_identity: HashMap<PathBuf, HashMap<Identity, usize>>,
+	changed: BTreeSet<PathBuf>,
+}
+
+impl Locks {
+	pub(crate) fn read(files: &[ConfigFile]) -> Result<Self, LockError> {
+		let mut lock_by_path = BTreeMap::new();
+		for file in files {
+			if !lock_by_path.contains_key(&file.lock_path) {
+				lock_by_path.insert(file.lock_path.clone(), read(&file.lock_path)?);
+			}
+		}
+		Ok(Self::new(lock_by_path))
+	}
+
+	pub(crate) fn new(lock_by_path: BTreeMap<PathBuf, Lock>) -> Self {
+		let mut lock_by_identity: HashMap<PathBuf, HashMap<Identity, usize>> = HashMap::new();
+		for (path, lock) in &lock_by_path {
+			let index = lock_by_identity.entry(path.clone()).or_default();
+			for (position, tool) in lock.tools.iter().enumerate() {
+				index.insert(tool.identity(), position);
+			}
+		}
+		Self {
+			lock_by_path,
+			lock_by_identity,
+			changed: BTreeSet::new(),
+		}
+	}
+
+	pub(crate) fn get(&self, path: &PathBuf, identity: &Identity) -> Option<&LockedTool> {
+		let position = self.lock_by_identity.get(path)?.get(identity)?;
+		Some(&self.lock_by_path[path].tools[*position])
+	}
+
+	// a row replaces the row of the same tool and marks the lock only when it differs
+	pub(crate) fn upsert(&mut self, path: &PathBuf, row: LockedTool) {
+		let (Some(lock), Some(index)) = (self.lock_by_path.get_mut(path), self.lock_by_identity.get_mut(path)) else {
+			unreachable!("every request's lock is read before install");
+		};
+		let identity = row.identity();
+		match index.get(&identity).copied() {
+			Some(position) if lock.tools[position] == row => return,
+			Some(position) => lock.tools[position] = row,
+			None => {
+				index.insert(identity, lock.tools.len());
+				lock.tools.push(row);
+			}
+		}
+		self.changed.insert(path.clone());
+	}
+
+	pub(crate) fn retain(&mut self, mut keep: impl FnMut(&PathBuf, &LockedTool) -> bool) {
+		for (path, lock) in &mut self.lock_by_path {
+			let len = lock.tools.len();
+			lock.tools.retain(|tool| keep(path, tool));
+			if lock.tools.len() != len {
+				// reindex because dropped rows shift the positions after them
+				let index = self.lock_by_identity.entry(path.clone()).or_default();
+				index.clear();
+				for (position, tool) in lock.tools.iter().enumerate() {
+					index.insert(tool.identity(), position);
+				}
+				self.changed.insert(path.clone());
+			}
+		}
+	}
+
+	// only changed locks are written so a config without tools never gets an empty lock
+	pub(crate) fn write(&self, writable: &[&PathBuf]) -> Result<(), LockError> {
+		for path in self.changed.iter().filter(|path| writable.contains(path)) {
+			write(path, &self.lock_by_path[path])?;
+		}
+		Ok(())
+	}
+
+	pub(crate) fn iter(&self) -> impl Iterator<Item = (&PathBuf, &Lock)> {
+		self.lock_by_path.iter()
 	}
 }
 
@@ -536,6 +620,67 @@ impl std::error::Error for LockError {
 }
 
 #[cfg(test)]
+mod locks_tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::*;
+	use crate::config::loader::{Config, ConfigScope};
+	use crate::tools::tool_request::{self, ToolRequest};
+
+	fn _write_lock(path: &Path, tag_name: &str) {
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		let text = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "latest"
+		tag_name = "{tag_name}"
+		"#};
+		std::fs::write(path, text).unwrap();
+	}
+
+	fn _config(lock_path: PathBuf) -> ConfigFile {
+		let path = lock_path.with_file_name("outpost.toml");
+		let text = indoc! {r#"
+		[tools]
+		"github:owner/repo" = "latest"
+		"#};
+		let config = Config::parse(&path, text).unwrap();
+		ConfigFile {
+			path,
+			scope: ConfigScope::Project,
+			lock_path,
+			config,
+		}
+	}
+
+	fn _tag_name<'a>(locks: &'a Locks, request: &ToolRequest) -> &'a str {
+		match locks.get(&request.lock_path, &request.tool.identity()) {
+			Some(LockedTool::Github(tool)) => &tool.tag_name,
+			_ => unreachable!(),
+		}
+	}
+
+	#[test]
+	fn finds_lock_by_request_lock_path() {
+		let tmp = tempfile::tempdir().unwrap();
+		let system = tmp.path().join("system/outpost.lock");
+		let project = tmp.path().join("project/outpost.lock");
+		_write_lock(&system, "v1.0.0");
+		_write_lock(&project, "v2.0.0");
+		let files = [_config(system), _config(project)];
+		let locks = Locks::read(&files).unwrap();
+		let requests = tool_request::requests(&files).unwrap();
+		assert_eq!(_tag_name(&locks, &requests[0]), "v1.0.0");
+		assert_eq!(_tag_name(&locks, &requests[1]), "v2.0.0");
+	}
+}
+
+#[cfg(test)]
 mod tests {
 	use indoc::{formatdoc, indoc};
 
@@ -555,21 +700,21 @@ mod tests {
 	#[test]
 	fn reads_missing_file_as_empty() {
 		let dir = tempfile::tempdir().unwrap();
-		assert!(read(dir.path()).unwrap().tools.is_empty());
+		assert!(read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
 	}
 
 	#[test]
 	fn reads_empty_file_as_empty() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("outpost.lock"), "").unwrap();
-		assert!(read(dir.path()).unwrap().tools.is_empty());
+		assert!(read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
 	}
 
 	#[test]
 	fn rejects_unsupported_version() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("outpost.lock"), "version = 2\n").unwrap();
-		assert!(matches!(read(dir.path()), Err(LockError::UnsupportedVersion(2))));
+		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
 	}
 
 	#[test]
@@ -595,7 +740,7 @@ mod tests {
 		tag_name = "v1.0.1"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(read(dir.path()), Err(LockError::DuplicateIdentity(_))));
+		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::DuplicateIdentity(_))));
 	}
 
 	#[cfg(windows)]
@@ -614,7 +759,7 @@ mod tests {
 		tag_name = "v1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(read(dir.path()), Err(LockError::InvalidInstallPath(_))));
+		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::InvalidInstallPath(_))));
 	}
 
 	#[test]
@@ -640,7 +785,7 @@ mod tests {
 		tag_name = "v1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(read(dir.path()).is_ok());
+		assert!(read(&dir.path().join("outpost.lock")).is_ok());
 	}
 
 	#[test]
@@ -666,7 +811,7 @@ mod tests {
 		tag_name = "v1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = read(dir.path()).err().unwrap();
+		let error = read(&dir.path().join("outpost.lock")).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingInstallPath { .. }));
 		assert!(error.to_string().contains("github:owner/repo.js@1.0.0"), "{error}");
 		assert!(error.to_string().contains("github:owner/repo-js@1.0.0"), "{error}");
@@ -695,7 +840,7 @@ mod tests {
 		tag_name = "1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = read(dir.path()).err().unwrap();
+		let error = read(&dir.path().join("outpost.lock")).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingVersion { .. }));
 		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
 	}
@@ -714,8 +859,8 @@ mod tests {
 				assets: vec![_asset(LockTarget::X86_64LinuxGnu), _asset(LockTarget::Aarch64Macos)],
 			})],
 		};
-		write(dir.path(), &lock).unwrap();
-		assert_eq!(read(dir.path()).unwrap().tools, lock.tools);
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
+		assert_eq!(read(&dir.path().join("outpost.lock")).unwrap().tools, lock.tools);
 	}
 
 	#[test]
@@ -750,8 +895,8 @@ mod tests {
 				}),
 			],
 		};
-		write(dir.path(), &lock).unwrap();
-		let lock = read(dir.path()).unwrap();
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
+		let lock = read(&dir.path().join("outpost.lock")).unwrap();
 		let order: Vec<Identity> = lock.tools.iter().map(LockedTool::identity).collect();
 		assert_eq!(order, vec![
 			Identity::Github {
@@ -789,7 +934,7 @@ mod tests {
 				assets: vec![_asset(LockTarget::X86_64WindowsMsvc)],
 			})],
 		};
-		write(dir.path(), &lock).unwrap();
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
 		let text = std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap();
 		let expected = formatdoc! {r#"
 		version = 1
@@ -823,7 +968,7 @@ mod tests {
 				assets: Vec::new(),
 			})],
 		};
-		write(dir.path(), &lock).unwrap();
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
 		let text = std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap();
 		assert!(!text.contains("asset"), "{text}");
 	}
@@ -831,7 +976,7 @@ mod tests {
 	#[test]
 	fn leaves_no_temp_file() {
 		let dir = tempfile::tempdir().unwrap();
-		write(dir.path(), &Lock::default()).unwrap();
+		write(&dir.path().join("outpost.lock"), &Lock::default()).unwrap();
 		assert!(!dir.path().join("outpost.lock.tmp").exists());
 	}
 
@@ -877,7 +1022,7 @@ mod asset_tests {
 			integrity = "{integrity}"
 			"#};
 			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-			let error = read(dir.path()).err().unwrap();
+			let error = read(&dir.path().join("outpost.lock")).err().unwrap();
 			assert!(matches!(&error, LockError::InvalidIntegrity(value) if value == integrity), "{error}");
 		}
 	}
@@ -901,7 +1046,7 @@ mod asset_tests {
 		integrity = ""
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let lock = read(dir.path()).unwrap();
+		let lock = read(&dir.path().join("outpost.lock")).unwrap();
 		let resolution = lock.tools[0].resolution(LockTarget::X86_64LinuxGnu).unwrap();
 		assert_eq!((resolution.version(), resolution.checksum()), ("v24.1.0", ""));
 	}
@@ -925,7 +1070,7 @@ mod asset_tests {
 		integrity = "sha256:{sha256}"
 		"#, sha256 = "0".repeat(64)};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(read(dir.path()), Err(LockError::MissingTargets(_))));
+		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::MissingTargets(_))));
 	}
 
 	#[test]
@@ -954,7 +1099,7 @@ mod asset_tests {
 		integrity = "sha256:{sha256}"
 		"#, sha256 = "0".repeat(64)};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = read(dir.path()).err().unwrap();
+		let error = read(&dir.path().join("outpost.lock")).err().unwrap();
 		let duplicate = matches!(error, LockError::DuplicateTarget { target, .. } if target == LockTarget::Aarch64Macos);
 		assert!(duplicate, "{error}");
 		assert!(error.to_string().contains("target aarch64-macos of 'core:node@24'"), "{error}");
