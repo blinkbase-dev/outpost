@@ -38,9 +38,8 @@ pub(crate) fn install() -> Result<(), Error> {
 	let requests = tool_request::requests(&configs)?;
 	let mut locks = Locks::read(&configs)?;
 	let catalog = Catalog::new(&locks, &requests);
-	// registered configs are only listed so they are never installed
+	// registered configs are only listed so they are never installed or written
 	let installable = requests.iter().filter(|request| request.scope != loader::ConfigScope::Registered);
-	// registered locks are never written because their configs are only listed
 	let writable: Vec<&PathBuf> = configs
 		.iter()
 		.filter(|config| config.scope != loader::ConfigScope::Registered)
@@ -50,10 +49,9 @@ pub(crate) fn install() -> Result<(), Error> {
 	// install tools that have no lock row or are missing from disk
 	let missing = _unsatisfied_by_lock(request_sets, &catalog, tools_dir);
 	if missing.is_empty() {
-		// update even without installs so a tool removed from a config leaves its lock
+		// prune the locks and register the project even when nothing needs installing
 		_update_lock_entries(&mut locks, &requests, &[], target);
 		locks.write(&writable)?;
-		// persist the project registration even when nothing needs installing
 		state::register_config(&mut state, &paths.system, &paths.project);
 		state::write(data_dir, &state, text.as_deref())?;
 		return Ok(());
@@ -70,15 +68,16 @@ pub(crate) fn install() -> Result<(), Error> {
 	if let Some(error) = flush_err {
 		eprintln!("warning: {error}");
 	}
+	// lock fresh resolutions before downloading so a failed install keeps them
+	_update_lock_entries(&mut locks, &requests, &resolutions, target);
 	resolutions.extend(resolved);
-	// group resolutions by artifact so each tool downloads once
+	// group by install path so each tool downloads once and conflicts fail before the write
 	let resolutions = ToolResolutionSet::from_entries(resolutions, &locks)?;
+	locks.write(&writable)?;
 	let (bar, sink) = _progress_bar(&resolutions);
 	let (installed, install_err) = runtime.block_on(archive::install_parallel(resolutions, http, downloads_dir, tools_dir, sink))?;
 	drop(bar);
 	drop(runtime);
-	_update_lock_entries(&mut locks, &requests, &installed, target);
-	locks.write(&writable)?;
 	// refresh binaries and shims for the newly installed tools
 	state::register_config(&mut state, &paths.system, &paths.project);
 	let catalog = Catalog::new(&locks, &requests);
@@ -311,9 +310,8 @@ fn _resolve_from_lock(request_sets: Vec<ToolRequestSet>, catalog: &Catalog<'_>, 
 	(resolved, unresolved)
 }
 
-fn _update_lock_entries(locks: &mut Locks, requests: &[ToolRequest], installed: &[ToolResolutionSet], target: LockTarget) {
-	let row = |res: &ToolResolutionSet, req: &ToolRequestSet| {
-		let resolution = &res.resolution;
+fn _update_lock_entries(locks: &mut Locks, requests: &[ToolRequest], resolutions: &[ResolutionEntry], target: LockTarget) {
+	let row = |req: &ToolRequestSet, resolution: &ToolResolution| {
 		let (url, size, format) = (resolution.url().to_owned(), resolution.size(), resolution.format().clone());
 		let assets = vec![LockedAsset::new(target, url, size, format, "sha256", resolution.checksum())];
 		match &req.tool {
@@ -322,26 +320,26 @@ fn _update_lock_entries(locks: &mut Locks, requests: &[ToolRequest], installed: 
 				full_name: req.full_name.clone(),
 				lane: req.lane.clone(),
 				requested: req.version.clone(),
-				tag_name: res.resolution.version().to_owned(),
+				tag_name: resolution.version().to_owned(),
 				assets,
 			}),
 			RequestedTool::Java(req) => LockedTool::Java(JavaLock {
 				distribution: req.distribution,
 				requested: req.version.clone(),
-				version: res.resolution.version().to_owned(),
+				version: resolution.version().to_owned(),
 				assets,
 			}),
 			RequestedTool::Node(req) => LockedTool::Node(NodeLock {
 				requested: req.version.clone(),
-				version: res.resolution.version().to_owned(),
+				version: resolution.version().to_owned(),
 				assets,
 			}),
 			RequestedTool::Python(req) => LockedTool::Python(PythonLock {
 				variant: req.variant,
 				x86_64_level: req.x86_64_level,
 				requested: req.version.clone(),
-				version: res.resolution.version().to_owned(),
-				build: match &res.resolution {
+				version: resolution.version().to_owned(),
+				build: match resolution {
 					ToolResolution::Python(resolution) => resolution.build.clone(),
 					_ => unreachable!("a python request resolves to a python build"),
 				},
@@ -349,13 +347,11 @@ fn _update_lock_entries(locks: &mut Locks, requests: &[ToolRequest], installed: 
 			}),
 		}
 	};
-	for res in installed {
-		for req in &res.requests {
-			// a tool merged across locks gets the same row in each
-			let locked = row(res, req);
-			for path in &req.lock_paths {
-				locks.upsert(path, locked.clone());
-			}
+	for (req, resolution) in resolutions {
+		// a tool merged across locks gets the same row in each
+		let locked = row(req, resolution);
+		for path in &req.lock_paths {
+			locks.upsert(path, locked.clone());
 		}
 	}
 	// prune rows no longer requested by the config that owns the lock
@@ -622,8 +618,8 @@ mod tests {
 		}
 	}
 
-	// every installed request resolves to the same tag
-	fn _installed(requests: &[ToolRequest], tag_name: &str) -> Vec<ToolResolutionSet> {
+	// every request resolves to the same tag
+	fn _resolved(requests: &[ToolRequest], tag_name: &str) -> Vec<ResolutionEntry> {
 		let mut entries = Vec::new();
 		for request_set in ToolRequestSet::from_requests(requests) {
 			let resolution = ToolResolution::Github(GithubResolution {
@@ -635,7 +631,7 @@ mod tests {
 			});
 			entries.push((request_set, resolution));
 		}
-		ToolResolutionSet::from_entries(entries, &Locks::default()).unwrap()
+		entries
 	}
 
 	fn _locks(tools: Vec<LockedTool>) -> Locks {
@@ -659,12 +655,10 @@ mod tests {
 	}
 
 	#[test]
-	fn locks_installed_tools() {
+	fn locks_resolved_tools() {
 		let mut locks = _locks(Vec::new());
 		let requests = [_request("owner/repo", "", "1.0.0")];
-		let installed = _installed(&requests, "v1.2.3");
-		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
-		assert_eq!(installed.len(), 1);
+		_update_lock_entries(&mut locks, &requests, &_resolved(&requests, "v1.2.3"), TARGET);
 		let expected = [_locked("owner/repo", "", "1.0.0", "v1.2.3", vec![_asset(TARGET)])];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -674,8 +668,8 @@ mod tests {
 		let mut locks = _locks(Vec::new());
 		let requests = [_request("owner/repo", "", "latest")];
 		// add the older row first so replacing it checks its index
-		_update_lock_entries(&mut locks, &requests, &_installed(&requests, "v1.0.0"), TARGET);
-		_update_lock_entries(&mut locks, &requests, &_installed(&requests, "v2.0.0"), TARGET);
+		_update_lock_entries(&mut locks, &requests, &_resolved(&requests, "v1.0.0"), TARGET);
+		_update_lock_entries(&mut locks, &requests, &_resolved(&requests, "v2.0.0"), TARGET);
 		let expected = [_locked("owner/repo", "", "latest", "v2.0.0", vec![_asset(TARGET)])];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -684,11 +678,9 @@ mod tests {
 	fn locks_requests_separately() {
 		let cli = _locked("owner/repo", "cli/", "1", "cli/v1.0.0", Vec::new());
 		let mut locks = _locks(vec![cli.clone()]);
-		// the cli request is already locked so only the other one is installed
+		// the cli request is already locked so only the other one is resolved
 		let requests = [_request("owner/repo", "cli/", "1"), _request("owner/repo", "", "1.0.0")];
-		let installed = _installed(&requests[1..], "v1.0.0");
-		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
-		assert_eq!(installed.len(), 1);
+		_update_lock_entries(&mut locks, &requests, &_resolved(&requests[1..], "v1.0.0"), TARGET);
 		let expected = [cli, _locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)])];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -697,11 +689,9 @@ mod tests {
 	fn locks_unrelated_tools() {
 		let other = _locked("other/repo", "", "1.0.0", "v1.0.0", Vec::new());
 		let mut locks = _locks(vec![other.clone()]);
-		// the other request is already locked so only owner/repo is installed
+		// the other request is already locked so only owner/repo is resolved
 		let requests = [_request("other/repo", "", "1.0.0"), _request("owner/repo", "", "1.0.0")];
-		let installed = _installed(&requests[1..], "v1.0.0");
-		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
-		assert_eq!(installed.len(), 1);
+		_update_lock_entries(&mut locks, &requests, &_resolved(&requests[1..], "v1.0.0"), TARGET);
 		let expected = [other, _locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)])];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -710,9 +700,7 @@ mod tests {
 	fn locks_duplicate_requests() {
 		let mut locks = _locks(Vec::new());
 		let requests = [_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")];
-		let installed = _installed(&requests, "v1.0.0");
-		_update_lock_entries(&mut locks, &requests, &installed, TARGET);
-		assert_eq!(installed.len(), 1);
+		_update_lock_entries(&mut locks, &requests, &_resolved(&requests, "v1.0.0"), TARGET);
 		let expected = [
 			_locked("owner/repo", "", "latest", "v1.0.0", vec![_asset(TARGET)]),
 			_locked("owner/repo", "", "1.0.0", "v1.0.0", vec![_asset(TARGET)]),
