@@ -1,22 +1,22 @@
 use std::path::PathBuf;
 use std::{env, fmt};
 
+use futures_util::future::try_join_all;
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Client, StatusCode};
 use semver::Version as Semver;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
-use super::_asset_selection::{Target, select_with};
+use super::_asset_selection::select_with;
 use super::github::tag_component;
-use crate::tools::archive::{NodeResolution, ToolResolution};
+use crate::tools::lock::{self, LockTarget, NodeAsset, NodeLock};
 use crate::tools::tool_request::NodeRequest;
 use crate::tools::version::{Version, tag_version};
 
 pub(crate) struct NodeBackend {
 	client: NodeClient,
-	// requests in one install share a single index download
-	index: OnceCell<String>,
+	index: OnceCell<String>, // requests in one install share a single index download
 }
 
 impl NodeBackend {
@@ -27,7 +27,7 @@ impl NodeBackend {
 		}
 	}
 
-	pub(crate) async fn resolve(&self, req: &NodeRequest) -> Result<ToolResolution, NodeError> {
+	pub(crate) async fn resolve(&self, req: &NodeRequest) -> Result<NodeLock, NodeError> {
 		let releases: Vec<NodeRelease> = serde_json::from_str(self._index().await?)?;
 		let release = _pick_release(releases, &req.version).ok_or_else(|| NodeError::NoMatchingVersion(req.version.to_string()))?;
 		let shasums = self.client.shasums(&release.version).await?;
@@ -39,23 +39,39 @@ impl NodeBackend {
 				Some((parts.next()?, parts.next()?))
 			})
 			.collect();
-		let target = &self.client.options.target;
-		let Some((index, name, format)) = select_with(entries.iter().map(|(_, name)| *name), target) else {
-			return Err(NodeError::UnsupportedPlatform {
-				version: release.version,
-				os: target.os.to_owned(),
-				arch: target.arch.to_owned(),
-			});
-		};
-		let url = self.client.archive_url(&release.version, name);
-		let size = self.client.size(&url).await?;
-		Ok(ToolResolution::Node(NodeResolution {
+		let mut assets = lock::select_assets(
+			&LockTarget::ALL,
+			|target| {
+				let platform = target.target();
+				let (index, name, format) = select_with(entries.iter().map(|(_, name)| *name), &platform)?;
+				// node marks musl builds in the name, so an unmarked linux build links glibc
+				if platform.libc == "musl" && !name.contains("musl") {
+					return None;
+				}
+				let url = self.client.archive_url(&release.version, name);
+				Some(NodeAsset {
+					targets: vec![target],
+					url,
+					size: 0,
+					format,
+					integrity: format!("sha256:{}", entries[index].0),
+				})
+			},
+			|asset| (asset.url.as_str(), &mut asset.targets),
+		);
+		if assets.is_empty() {
+			return Err(NodeError::NoAsset(release.version));
+		}
+		// the shasums list no sizes so every archive is asked for its own at once
+		let sizes = try_join_all(assets.iter().map(|asset| self.client.size(&asset.url))).await?;
+		for (asset, size) in assets.iter_mut().zip(sizes) {
+			asset.size = size;
+		}
+		Ok(NodeLock {
+			requested: req.version.clone(),
 			version: release.version,
-			url,
-			size,
-			format,
-			sha256: entries[index].0.to_owned(),
-		}))
+			assets,
+		})
 	}
 
 	async fn _index(&self) -> Result<&str, NodeError> {
@@ -99,7 +115,6 @@ pub(crate) fn install_path(version: &str) -> PathBuf {
 #[derive(Clone)]
 pub(crate) struct NodeOptions {
 	dist_url: String,
-	target: Target,
 }
 
 impl NodeOptions {
@@ -109,7 +124,7 @@ impl NodeOptions {
 			.ok()
 			.filter(|url| !url.is_empty());
 		match dist_url {
-			Some(dist_url) => Self { dist_url, ..Self::default() },
+			Some(dist_url) => Self { dist_url },
 			None => Self::default(),
 		}
 	}
@@ -119,7 +134,6 @@ impl Default for NodeOptions {
 	fn default() -> Self {
 		Self {
 			dist_url: "https://nodejs.org/dist".to_owned(),
-			target: Target::current(),
 		}
 	}
 }
@@ -196,7 +210,7 @@ pub(crate) enum NodeError {
 	Parse(serde_json::Error),
 	Status(StatusCode),
 	NoMatchingVersion(String),
-	UnsupportedPlatform { version: String, os: String, arch: String },
+	NoAsset(String),
 	MissingSize(String),
 }
 
@@ -219,7 +233,7 @@ impl fmt::Display for NodeError {
 			Self::Parse(error) => write!(f, "node index parse failed: {error}"),
 			Self::Status(status) => write!(f, "node dist returned {status}"),
 			Self::NoMatchingVersion(version) => write!(f, "no node release found matching version '{version}'"),
-			Self::UnsupportedPlatform { version, os, arch } => write!(f, "no node {version} build for {os} {arch}"),
+			Self::NoAsset(version) => write!(f, "no node {version} build for a supported platform"),
 			Self::MissingSize(url) => write!(f, "node dist returned no size for '{url}'"),
 		}
 	}
@@ -232,7 +246,7 @@ impl std::error::Error for NodeError {
 			Self::Parse(error) => Some(error),
 			Self::Status(_) => None,
 			Self::NoMatchingVersion(_) => None,
-			Self::UnsupportedPlatform { .. } => None,
+			Self::NoAsset(_) => None,
 			Self::MissingSize(_) => None,
 		}
 	}
@@ -249,10 +263,6 @@ mod tests {
 
 	fn http() -> Client {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
-
-	fn _target(os: &'static str, arch: &'static str, libc: &'static str) -> Target {
-		Target { os, arch, libc }
 	}
 
 	async fn _index() -> String {
@@ -290,55 +300,42 @@ mod tests {
 			version: Version::parse("26.13.1"),
 			search_paths: vec![PathBuf::new()],
 		};
-		let targets = [
-			_target("linux", "x86_64", "gnu"),
-			_target("linux", "x86_64", "musl"),
-			_target("linux", "aarch64", "gnu"),
-			_target("macos", "x86_64", ""),
-			_target("macos", "aarch64", ""),
-			_target("windows", "x86_64", "msvc"),
-			_target("windows", "aarch64", "msvc"),
+		let mut expected = Vec::new();
+		// node publishes no arm64 musl archive so that target gets nothing
+		let archives = [
+			("node-v26.13.1-linux-x64.tar.xz", LockTarget::X86_64LinuxGnu, ArchiveFormat::TarXz),
+			("node-v26.13.1-linux-arm64.tar.xz", LockTarget::Aarch64LinuxGnu, ArchiveFormat::TarXz),
+			("node-v26.13.1-linux-x64-musl.tar.xz", LockTarget::X86_64LinuxMusl, ArchiveFormat::TarXz),
+			("node-v26.13.1-darwin-x64.tar.xz", LockTarget::X86_64Macos, ArchiveFormat::TarXz),
+			("node-v26.13.1-darwin-arm64.tar.xz", LockTarget::Aarch64Macos, ArchiveFormat::TarXz),
+			("node-v26.13.1-win-x64.zip", LockTarget::X86_64WindowsMsvc, ArchiveFormat::Zip),
+			("node-v26.13.1-win-arm64.zip", LockTarget::Aarch64WindowsMsvc, ArchiveFormat::Zip),
 		];
-		let expected = [
-			("node-v26.13.1-linux-x64.tar.xz", ArchiveFormat::TarXz),
-			("node-v26.13.1-linux-x64-musl.tar.xz", ArchiveFormat::TarXz),
-			("node-v26.13.1-linux-arm64.tar.xz", ArchiveFormat::TarXz),
-			("node-v26.13.1-darwin-x64.tar.xz", ArchiveFormat::TarXz),
-			("node-v26.13.1-darwin-arm64.tar.xz", ArchiveFormat::TarXz),
-			("node-v26.13.1-win-x64.zip", ArchiveFormat::Zip),
-			("node-v26.13.1-win-arm64.zip", ArchiveFormat::Zip),
-		];
-		for (target, (name, format)) in targets.into_iter().zip(expected) {
+		for (name, target, format) in archives {
 			// the size request must reach the selected archive
 			Mock::given(method("HEAD"))
 				.and(path(NodeClient::archive_path("v26.13.1", name)))
 				.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
 				.mount(&server)
 				.await;
-			let backend = NodeBackend::new(http(), NodeOptions {
-				dist_url: server.uri(),
-				target: target.clone(),
-			});
-			let res = backend.resolve(&request).await.unwrap();
 			// the checksum comes from the line that names the selected archive
 			let checksum = shasums.lines().find_map(|line| {
 				let mut parts = line.split_whitespace();
 				let checksum = parts.next()?;
 				(parts.next()? == name).then_some(checksum)
 			});
-			assert_eq!(res.version(), "v26.13.1", "{target:?}");
-			assert_eq!(res.url(), format!("{}/v26.13.1/{name}", server.uri()), "{target:?}");
-			assert_eq!(res.size(), 1234, "{target:?}");
-			assert_eq!(res.format(), &format, "{target:?}");
-			assert_eq!(Some(res.checksum()), checksum, "{target:?}");
+			expected.push(NodeAsset {
+				targets: vec![target],
+				url: format!("{}/v26.13.1/{name}", server.uri()),
+				size: 1234,
+				format,
+				integrity: format!("sha256:{}", checksum.unwrap()),
+			});
 		}
-		// node publishes no 32-bit windows archive
-		let backend = NodeBackend::new(http(), NodeOptions {
-			dist_url: server.uri(),
-			target: _target("windows", "x86", "msvc"),
-		});
-		let error = backend.resolve(&request).await.err().unwrap();
-		assert!(matches!(error, NodeError::UnsupportedPlatform { .. }), "{error}");
+		let backend = NodeBackend::new(http(), NodeOptions { dist_url: server.uri() });
+		let res = backend.resolve(&request).await.unwrap();
+		assert_eq!(res.version, "v26.13.1");
+		assert_eq!(res.assets, expected);
 	}
 
 	#[tokio::test]
@@ -363,10 +360,7 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
 			.mount(&server)
 			.await;
-		let backend = NodeBackend::new(http(), NodeOptions {
-			dist_url: server.uri(),
-			target: _target("linux", "x86_64", "gnu"),
-		});
+		let backend = NodeBackend::new(http(), NodeOptions { dist_url: server.uri() });
 		let (exact, prefix) = (
 			NodeRequest {
 				version: Version::parse("26.13.1"),

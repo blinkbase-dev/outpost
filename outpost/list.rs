@@ -1,7 +1,7 @@
 use crate::backend::python;
 use crate::config::{loader, locate, state};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{LockedTool, Locks};
+use crate::tools::lock::{LockTarget, LockedTool, Locks};
 use crate::tools::status::{self, InstallState};
 use crate::tools::tool_request::{self, RequestedTool};
 
@@ -16,7 +16,8 @@ pub(crate) fn list() -> Result<(), Error> {
 	let configs = loader::load(&paths, &state.registered_paths)?;
 	let requests = tool_request::requests(&configs)?;
 	let locks = Locks::read(&configs)?;
-	let catalog = Catalog::new(&locks, &requests);
+	let target = LockTarget::current()?;
+	let catalog = Catalog::new(target, &locks, &requests);
 	let report = status::report(&catalog, tools_dir);
 	let mut rows = Vec::with_capacity(report.requested.len() + report.unrequested.len());
 	for entry in &report.requested {
@@ -52,7 +53,7 @@ pub(crate) fn list() -> Result<(), Error> {
 			LockedTool::Node(lock) => ("core:node".to_owned(), lock.version.clone(), String::new()),
 			LockedTool::Python(lock) => (format!("core:{}", python::full_name(lock.variant)), lock.version.clone(), String::new()),
 		};
-		let version = if tools_dir.join(entry.install_path()).exists() {
+		let version = if tools_dir.join(entry.install_path(target)).exists() {
 			version
 		} else {
 			format!("{version} (missing)")

@@ -2,13 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use super::archive::ToolResolution;
 use super::lock::{Identity, LockedTool};
 use super::tool_spec::{ParseVersionError, ToolKey, parse_github_version, parse_java_version, parse_plain_version};
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
 use crate::backend::python::{PythonVariant, PythonX86_64Level};
-use crate::backend::{github, java, node, python};
+use crate::backend::{java, python};
 use crate::config::loader::{ConfigFile, ConfigScope, ToolOptions, ToolTable};
 
 pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolRequestError> {
@@ -61,17 +60,6 @@ impl RequestedTool {
 				x86_64_level: req.x86_64_level,
 				version: req.version.clone(),
 			},
-		}
-	}
-
-	pub(crate) fn install_path(&self, resolution: &ToolResolution) -> PathBuf {
-		let version = resolution.version();
-		match (self, resolution) {
-			(Self::Github(req), _) => github::install_path(&req.api_url, &req.full_name, version),
-			(Self::Java(req), _) => java::install_path(req.distribution, version),
-			(Self::Node(_), _) => node::install_path(version),
-			(Self::Python(req), ToolResolution::Python(res)) => python::install_path(req.variant, req.x86_64_level, version, &res.build),
-			(Self::Python(_), _) => unreachable!("a python request resolves to a python build"),
 		}
 	}
 

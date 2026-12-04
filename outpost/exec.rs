@@ -7,8 +7,9 @@ use clap::Args;
 use crate::backend::python;
 use crate::config::state::ShimEntry;
 use crate::config::{locate, state};
+use crate::tools::candidates;
+use crate::tools::lock::{self, LockTarget};
 use crate::tools::tool_spec::ToolSpec;
-use crate::tools::{candidates, lock};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -49,7 +50,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let mut command = args.command.into_iter();
 	let binary = command.next().ok_or("missing binary name after '--'")?;
 	let binary = binary.to_str().ok_or("binary name must be valid utf-8")?;
-	let install_path = locked.install_path();
+	let install_path = locked.install_path(LockTarget::current()?);
 	let install_dir = tools_dir.join(&install_path);
 	let (state, _) = state::read(data_dir)?;
 	// shims pass an install-relative path so same-named binaries do not collide

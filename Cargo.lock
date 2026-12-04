@@ -1143,6 +1143,7 @@ dependencies = [
  "clap",
  "console",
  "flate2",
+ "futures-util",
  "globset",
  "indoc",
  "liblzma",

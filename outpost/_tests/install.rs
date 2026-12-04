@@ -386,8 +386,6 @@ mod github {
 }
 
 mod java {
-	use wiremock::matchers::query_param;
-
 	use super::*;
 
 	#[test]
@@ -415,7 +413,7 @@ mod java {
 			(extra_entry.as_str(), b"".as_slice()),
 		]);
 		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-		// the query names this host the way temurin does
+		// the binary names this host the way temurin does
 		let os = match std::env::consts::OS {
 			"linux" if cfg!(target_env = "musl") => "alpine-linux",
 			"macos" => "mac",
@@ -430,6 +428,8 @@ mod java {
 		let releases = json!([{
 			"release_name": "jdk-21.0.13.1+2",
 			"binaries": [{
+				"os": os,
+				"architecture": arch,
 				"package": {
 					"name": name,
 					"link": format!("{}{archive_path}", server.uri()),
@@ -442,8 +442,6 @@ mod java {
 		runtime.block_on(async {
 			Mock::given(method("GET"))
 				.and(path("/v3/assets/feature_releases/21/ga"))
-				.and(query_param("os", os))
-				.and(query_param("architecture", arch))
 				.respond_with(ResponseTemplate::new(200).set_body_json(releases))
 				.mount(&server)
 				.await;
@@ -727,6 +725,7 @@ mod python {
 
 		[[tool.asset]]
 		targets = ["{target}"]
+		x86_64_level = "v1"
 		url = "{url}"
 		size = {size}
 		format = "tar_gz"
@@ -1079,55 +1078,6 @@ mod resolution_cache {
 			format!("/download/2.0.0/{asset}"),
 			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 			"/repos/owner/repo/releases/tags/2.0.0".to_owned(),
-		]);
-	}
-
-	#[test]
-	fn rejects_cached_resolution_for_another_target() {
-		let runtime = tokio::runtime::Runtime::new().unwrap();
-		let server = runtime.block_on(MockServer::start());
-		let api_url = server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
-		let config = formatdoc! {r#"
-		[tools]
-		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
-		"#};
-		let fixture = Fixture::new(&config, None);
-		// the first install writes the cache for the current target
-		let first = fixture.run(None);
-		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-		let cache_path = fixture.config_dir.join("resolutions").join(_resolution_cache_path(&api_url, "owner_repo"));
-		let cache = std::fs::read_to_string(&cache_path).unwrap();
-		let cache = cache.replacen(&format!("os = \"{}\"", std::env::consts::OS), "os = \"other\"", 1);
-		assert!(cache.contains("os = \"other\""));
-		std::fs::write(&cache_path, cache).unwrap();
-		let installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
-		std::fs::remove_dir_all(&installed).unwrap();
-		_forget_lock(&fixture);
-		// the modified target forces a new resolution and adds the current target entry
-		let second = fixture.run(None);
-		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		let cache = std::fs::read_to_string(&cache_path).unwrap();
-		assert!(cache.contains("os = \"other\""));
-		assert!(cache.contains(&format!("os = \"{}\"", std::env::consts::OS)));
-		assert_eq!(cache.matches("[[resolution]]").count(), 2);
-		std::fs::remove_dir_all(&installed).unwrap();
-		_forget_lock(&fixture);
-		// the current target entry serves the third install
-		let third = fixture.run(None);
-		assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
-		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		let requests = runtime.block_on(server.received_requests()).unwrap();
-		let mut paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
-		paths.sort();
-		// three installs download three times and resolve twice
-		assert_eq!(paths, vec![
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
-			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
-			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 		]);
 	}
 

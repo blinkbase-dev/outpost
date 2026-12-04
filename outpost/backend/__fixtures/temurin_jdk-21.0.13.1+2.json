@@ -1,0 +1,293 @@
+{
+	"binaries": [
+		{
+			"architecture": "aarch64",
+			"download_count": 248733,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"installer": {
+				"checksum": "efaa8da42730b7128a0876bfffa9402e329ad54c66395a2ab34daacedb069321",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.pkg.sha256.txt",
+				"download_count": 63804,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.pkg",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.pkg.json",
+				"name": "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.pkg",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.pkg.sig",
+				"size": 200287379
+			},
+			"jvm_impl": "hotspot",
+			"os": "mac",
+			"package": {
+				"checksum": "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 184929,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 199772678
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-18T15:42:04Z"
+		},
+		{
+			"architecture": "ppc64le",
+			"download_count": 1297,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "linux",
+			"package": {
+				"checksum": "4d3d75690785cf593002446005427bb3c61de163f2469343572cdcb0d258ed62",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64le_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 1297,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64le_linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64le_linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_ppc64le_linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64le_linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 206670278
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-18T18:41:06Z"
+		},
+		{
+			"architecture": "x64",
+			"download_count": 1400450,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "linux",
+			"package": {
+				"checksum": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 1400450,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 207869899
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-18T21:07:44Z"
+		},
+		{
+			"architecture": "ppc64",
+			"download_count": 188,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "aix",
+			"package": {
+				"checksum": "faaa8996142d323f55ab71126a62e6d96b740840d935e0a2568fae6a31d6feeb",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64_aix_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 188,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64_aix_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64_aix_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_ppc64_aix_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_ppc64_aix_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 201078655
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-18T23:05:14Z"
+		},
+		{
+			"architecture": "x64",
+			"download_count": 7371,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "alpine-linux",
+			"package": {
+				"checksum": "87af8e1557222db2a29c9d055c34a317916b4ddbdb91474d04b35229d337193e",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_alpine-linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 7371,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_alpine-linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_alpine-linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_x64_alpine-linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_alpine-linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 208065382
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-18T23:08:44Z"
+		},
+		{
+			"architecture": "s390x",
+			"download_count": 685,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "linux",
+			"package": {
+				"checksum": "cb4cc8f52538c9a0e2bccdab5ea5e7cb1b14c1731e752f1f764ccc376fcb2225",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_s390x_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 685,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_s390x_linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_s390x_linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_s390x_linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_s390x_linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 194615362
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-19T09:07:34Z"
+		},
+		{
+			"architecture": "aarch64",
+			"download_count": 1469,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "alpine-linux",
+			"package": {
+				"checksum": "8e3ef290b2c182fed0f4318dfb928cde1f5b95bf5c28ff4bb236d38b0b177a74",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_alpine-linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 1469,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_alpine-linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_alpine-linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_aarch64_alpine-linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_alpine-linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 205981559
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-19T11:07:19Z"
+		},
+		{
+			"architecture": "x64",
+			"download_count": 750756,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"installer": {
+				"checksum": "24742e4539f122f0427e33b195c96c93a5369da1f5da95f642825ce3813ff815",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi.sha256.txt",
+				"download_count": 313030,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi.json",
+				"name": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi.sig",
+				"size": 179687424
+			},
+			"jvm_impl": "hotspot",
+			"os": "windows",
+			"package": {
+				"checksum": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip.sha256.txt",
+				"download_count": 437726,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip.json",
+				"name": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip.sig",
+				"size": 205447663
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-20T10:15:15Z"
+		},
+		{
+			"architecture": "riscv64",
+			"download_count": 922,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "linux",
+			"package": {
+				"checksum": "24b41c3ece0ec72b07f95e04f2a150f7b0c645040843d3c32299cdd1e19fcb2d",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_riscv64_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 922,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_riscv64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_riscv64_linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_riscv64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_riscv64_linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 207133660
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-20T15:08:21Z"
+		},
+		{
+			"architecture": "x64",
+			"download_count": 28138,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"installer": {
+				"checksum": "a6d77735ff6bcac4b3c5a44607de34cb40a895f4085caeb8eb3dd0449787e7ea",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.pkg.sha256.txt",
+				"download_count": 5792,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.pkg",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.pkg.json",
+				"name": "OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.pkg",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.pkg.sig",
+				"size": 194395353
+			},
+			"jvm_impl": "hotspot",
+			"os": "mac",
+			"package": {
+				"checksum": "1b5eff1741bb83d32e2e19aade71452bb42e40f047c01d3e178d438304c9a26d",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 22346,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 193986883
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-20T15:29:58Z"
+		},
+		{
+			"architecture": "aarch64",
+			"download_count": 268729,
+			"heap_size": "normal",
+			"image_type": "jdk",
+			"jvm_impl": "hotspot",
+			"os": "linux",
+			"package": {
+				"checksum": "8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1",
+				"checksum_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz.sha256.txt",
+				"download_count": 268729,
+				"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"metadata_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz.json",
+				"name": "OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+				"signature_link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz.sig",
+				"size": 206031041
+			},
+			"project": "jdk",
+			"scm_ref": "jdk-21.0.13.1+2_adopt",
+			"updated_at": "2026-11-21T12:14:55Z"
+		}
+	],
+	"download_count": 3642721,
+	"id": "RE_kwDOI-qQc84a1XTg.F5WAdUVANxCMdQ==",
+	"release_link": "https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2",
+	"release_name": "jdk-21.0.13.1+2",
+	"release_notes": {
+		"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21-jdk-release-notes_21.0.13.1_2.json",
+		"name": "OpenJDK21-jdk-release-notes_21.0.13.1_2.json",
+		"size": 6473
+	},
+	"release_type": "ga",
+	"source": {
+		"link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+		"name": "OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+		"size": 115300994
+	},
+	"timestamp": "2026-11-18T15:41:19Z",
+	"updated_at": "2026-11-21T12:15:12Z",
+	"vendor": "eclipse",
+	"version_data": {
+		"build": 2,
+		"major": 21,
+		"minor": 0,
+		"openjdk_version": "21.0.13.1+2-LTS",
+		"optional": "LTS",
+		"patch": 1,
+		"security": 13,
+		"semver": "21.0.13+100000002.0.LTS"
+	}
+}

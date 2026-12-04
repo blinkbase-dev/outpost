@@ -10,7 +10,7 @@ use tokio::sync::OnceCell;
 use super::_asset_selection::Target;
 use super::_backend::ArchiveFormat;
 use super::github::tag_component;
-use crate::tools::archive::{JavaResolution, ToolResolution};
+use crate::tools::lock::{self, JavaAsset, JavaLock, LockTarget};
 use crate::tools::tool_request::JavaRequest;
 use crate::tools::version::Version;
 
@@ -29,9 +29,9 @@ impl JavaBackend {
 		}
 	}
 
-	pub(crate) async fn resolve(&self, req: &JavaRequest) -> Result<ToolResolution, JavaError> {
+	pub(crate) async fn resolve(&self, req: &JavaRequest) -> Result<JavaLock, JavaError> {
 		match req.distribution {
-			JavaDistribution::Temurin => self._temurin().resolve(&req.version).await,
+			JavaDistribution::Temurin => self._temurin().resolve(req).await,
 		}
 	}
 
@@ -55,18 +55,11 @@ impl TemurinBackend {
 		}
 	}
 
-	async fn resolve(&self, version: &Version) -> Result<ToolResolution, JavaError> {
-		let target = &self.client.options.target;
-		let unsupported = |version: String| JavaError::UnsupportedPlatform {
-			version,
-			os: target.os.to_owned(),
-			arch: target.arch.to_owned(),
-		};
-		let platform = TemurinPlatform::from_target(target).ok_or_else(|| unsupported(version.to_string()))?;
-		let release = match version {
+	async fn resolve(&self, req: &JavaRequest) -> Result<JavaLock, JavaError> {
+		let release = match &req.version {
 			Version::Latest => {
 				let available: TemurinAvailableReleases = serde_json::from_str(self._available_releases().await?)?;
-				match self.client.feature_releases(&platform, available.most_recent_feature_release, 0, 1).await? {
+				match self.client.feature_releases(available.most_recent_feature_release, 0, 1).await? {
 					Some(body) => serde_json::from_str::<Vec<TemurinRelease>>(&body)?.into_iter().next(),
 					None => None,
 				}
@@ -75,7 +68,7 @@ impl TemurinBackend {
 			Version::Prefix(prefix) => {
 				let mut page = 0;
 				loop {
-					let releases: Vec<TemurinRelease> = match self.client.feature_releases(&platform, prefix.parts()[0], page, 20).await? {
+					let releases: Vec<TemurinRelease> = match self.client.feature_releases(prefix.parts()[0], page, 20).await? {
 						Some(body) => serde_json::from_str(&body)?,
 						None => break None,
 					};
@@ -89,26 +82,44 @@ impl TemurinBackend {
 					page += 1;
 				}
 			}
-			Version::Exact(exact) => match self.client.release_name(&platform, &_release_name(exact)).await? {
+			Version::Exact(exact) => match self.client.release_name(&_release_name(exact)).await? {
 				Some(body) => Some(serde_json::from_str(&body)?),
 				None => None,
 			},
 		};
-		let release = release.ok_or_else(|| JavaError::NoMatchingVersion(version.to_string()))?;
+		let release = release.ok_or_else(|| JavaError::NoMatchingVersion(req.version.to_string()))?;
 		// strips jdk- from jdk-21.0.13.1+2 and jdk from jdk8u514-b01
 		let version = release.release_name.strip_prefix("jdk").unwrap_or(&release.release_name);
 		let version = version.strip_prefix('-').unwrap_or(version).to_owned();
-		let Some(TemurinBinary { package }) = release.binaries.into_iter().next() else {
-			return Err(unsupported(version));
-		};
-		let format = ArchiveFormat::from_name(&package.name).ok_or_else(|| JavaError::UnsupportedFormat(package.link.clone()))?;
-		Ok(ToolResolution::Java(JavaResolution {
+		// a release lists every platform it publishes a build for, and a target without one is skipped
+		let assets = lock::select_assets(
+			&LockTarget::ALL,
+			|target| {
+				let platform = TemurinPlatform::from_lock_target(target);
+				let binary = release
+					.binaries
+					.iter()
+					.find(|binary| binary.os == platform.os && binary.architecture == platform.arch)?;
+				let format = ArchiveFormat::from_name(&binary.package.name)?;
+				Some(JavaAsset {
+					targets: vec![target],
+					url: binary.package.link.clone(),
+					size: binary.package.size,
+					format,
+					integrity: format!("sha256:{}", binary.package.checksum),
+				})
+			},
+			|asset| (asset.url.as_str(), &mut asset.targets),
+		);
+		if assets.is_empty() {
+			return Err(JavaError::NoAsset(version));
+		}
+		Ok(JavaLock {
+			distribution: req.distribution,
+			requested: req.version.clone(),
 			version,
-			url: package.link,
-			size: package.size,
-			format,
-			sha256: package.checksum,
-		}))
+			assets,
+		})
 	}
 
 	async fn _available_releases(&self) -> Result<&str, JavaError> {
@@ -172,28 +183,24 @@ struct TemurinPlatform {
 }
 
 impl TemurinPlatform {
-	fn from_target(target: &Target) -> Option<Self> {
-		let os = match (target.os, target.libc) {
-			("linux", "musl") => "alpine-linux",
-			("linux", _) => "linux",
-			("macos", _) => "mac",
-			("windows", _) => "windows",
-			_ => return None,
+	fn from_lock_target(target: LockTarget) -> Self {
+		let (os, arch) = match target {
+			LockTarget::X86_64LinuxGnu => ("linux", "x64"),
+			LockTarget::Aarch64LinuxGnu => ("linux", "aarch64"),
+			LockTarget::X86_64LinuxMusl => ("alpine-linux", "x64"),
+			LockTarget::Aarch64LinuxMusl => ("alpine-linux", "aarch64"),
+			LockTarget::X86_64Macos => ("mac", "x64"),
+			LockTarget::Aarch64Macos => ("mac", "aarch64"),
+			LockTarget::X86_64WindowsMsvc => ("windows", "x64"),
+			LockTarget::Aarch64WindowsMsvc => ("windows", "aarch64"),
 		};
-		let arch = match (target.os, target.arch) {
-			(_, "x86_64") => "x64",
-			(_, "aarch64") => "aarch64",
-			("windows", "x86") => "x32",
-			_ => return None,
-		};
-		Some(Self { os, arch })
+		Self { os, arch }
 	}
 }
 
 #[derive(Clone)]
 pub(crate) struct TemurinOptions {
 	api_url: String,
-	target: Target,
 }
 
 impl TemurinOptions {
@@ -203,7 +210,7 @@ impl TemurinOptions {
 			.ok()
 			.filter(|url| !url.is_empty());
 		match api_url {
-			Some(api_url) => Self { api_url, ..Self::default() },
+			Some(api_url) => Self { api_url },
 			None => Self::default(),
 		}
 	}
@@ -213,7 +220,6 @@ impl Default for TemurinOptions {
 	fn default() -> Self {
 		Self {
 			api_url: "https://api.adoptium.net".to_owned(),
-			target: Target::current(),
 		}
 	}
 }
@@ -236,8 +242,9 @@ impl TemurinClient {
 		format!("/v3/assets/release_name/eclipse/{release_name}")
 	}
 
-	fn platform_query(platform: &TemurinPlatform) -> String {
-		format!("os={}&architecture={}&image_type=jdk&jvm_impl=hotspot", platform.os, platform.arch)
+	// every platform is listed so one release locks all targets
+	fn query() -> &'static str {
+		"image_type=jdk&jvm_impl=hotspot"
 	}
 
 	fn new(http: Client, options: TemurinOptions) -> Self {
@@ -251,15 +258,15 @@ impl TemurinClient {
 			.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
 	}
 
-	async fn feature_releases(&self, platform: &TemurinPlatform, major: u64, page: usize, page_size: usize) -> Result<Option<String>, JavaError> {
+	async fn feature_releases(&self, major: u64, page: usize, page_size: usize) -> Result<Option<String>, JavaError> {
 		let path = Self::feature_releases_path(major);
-		let query = Self::platform_query(platform);
+		let query = Self::query();
 		self._get(&format!("{path}?{query}&page={page}&page_size={page_size}")).await
 	}
 
-	async fn release_name(&self, platform: &TemurinPlatform, release_name: &str) -> Result<Option<String>, JavaError> {
+	async fn release_name(&self, release_name: &str) -> Result<Option<String>, JavaError> {
 		let path = Self::release_name_path(release_name);
-		let query = Self::platform_query(platform);
+		let query = Self::query();
 		self._get(&format!("{path}?{query}")).await
 	}
 
@@ -283,7 +290,7 @@ struct TemurinAvailableReleases {
 	most_recent_feature_release: u64,
 }
 
-// one release of the feature releases endpoint, holding only binaries for the queried platform
+// one release of the feature releases endpoint, holding a binary for each platform it publishes
 #[derive(Deserialize)]
 struct TemurinRelease {
 	release_name: String,
@@ -293,6 +300,8 @@ struct TemurinRelease {
 
 #[derive(Deserialize)]
 struct TemurinBinary {
+	os: String,
+	architecture: String,
 	package: TemurinPackage,
 }
 
@@ -324,8 +333,7 @@ pub(crate) enum JavaError {
 	Parse(serde_json::Error),
 	Status(StatusCode),
 	NoMatchingVersion(String),
-	UnsupportedPlatform { version: String, os: String, arch: String },
-	UnsupportedFormat(String),
+	NoAsset(String),
 }
 
 impl From<reqwest::Error> for JavaError {
@@ -347,8 +355,7 @@ impl fmt::Display for JavaError {
 			Self::Parse(error) => write!(f, "java release parse failed: {error}"),
 			Self::Status(status) => write!(f, "java api returned {status}"),
 			Self::NoMatchingVersion(version) => write!(f, "no java release found matching version '{version}'"),
-			Self::UnsupportedPlatform { version, os, arch } => write!(f, "no java {version} build for {os} {arch}"),
-			Self::UnsupportedFormat(url) => write!(f, "java download '{url}' has an unsupported archive format"),
+			Self::NoAsset(version) => write!(f, "no java {version} build for any supported platform"),
 		}
 	}
 }
@@ -360,8 +367,7 @@ impl std::error::Error for JavaError {
 			Self::Parse(error) => Some(error),
 			Self::Status(_) => None,
 			Self::NoMatchingVersion(_) => None,
-			Self::UnsupportedPlatform { .. } => None,
-			Self::UnsupportedFormat(_) => None,
+			Self::NoAsset(_) => None,
 		}
 	}
 }
@@ -378,15 +384,8 @@ mod temurin_tests {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
 	}
 
-	fn _target(os: &'static str, arch: &'static str, libc: &'static str) -> Target {
-		Target { os, arch, libc }
-	}
-
 	fn _backend(server: &MockServer) -> JavaBackend {
-		JavaBackend::new(http(), TemurinOptions {
-			api_url: server.uri(),
-			target: _target("linux", "x86_64", "gnu"),
-		})
+		JavaBackend::new(http(), TemurinOptions { api_url: server.uri() })
 	}
 
 	fn _request(version: &str) -> JavaRequest {
@@ -405,32 +404,28 @@ mod temurin_tests {
 	}
 
 	async fn _latest_releases() -> String {
-		read_or_record("temurin_latest_linux_x64.json", || async {
-			// snapshots are recorded for linux x64 since temurin answers per platform
+		read_or_record("temurin_latest.json", || async {
 			let client = TemurinClient::new(http(), TemurinOptions::default());
-			let platform = TemurinPlatform { os: "linux", arch: "x64" };
 			let available: TemurinAvailableReleases = serde_json::from_str(&client.available_releases().await?)?;
-			let body = client.feature_releases(&platform, available.most_recent_feature_release, 0, 1).await?;
+			let body = client.feature_releases(available.most_recent_feature_release, 0, 1).await?;
 			body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
 		})
 		.await
 	}
 
 	async fn _feature_releases() -> String {
-		read_or_record("temurin_feature_releases_21_linux_x64.json", || async {
+		read_or_record("temurin_feature_releases_21.json", || async {
 			let client = TemurinClient::new(http(), TemurinOptions::default());
-			let platform = TemurinPlatform { os: "linux", arch: "x64" };
-			let body = client.feature_releases(&platform, 21, 0, 20).await?;
+			let body = client.feature_releases(21, 0, 20).await?;
 			body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
 		})
 		.await
 	}
 
 	async fn _release_by_name() -> String {
-		read_or_record("temurin_jdk-21.0.13.1+2_linux_x64.json", || async {
+		read_or_record("temurin_jdk-21.0.13.1+2.json", || async {
 			let client = TemurinClient::new(http(), TemurinOptions::default());
-			let platform = TemurinPlatform { os: "linux", arch: "x64" };
-			let body = client.release_name(&platform, "jdk-21.0.13.1+2").await?;
+			let body = client.release_name("jdk-21.0.13.1+2").await?;
 			body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
 		})
 		.await
@@ -452,8 +447,6 @@ mod temurin_tests {
 		// only the newest release of the most recent feature release is fetched
 		Mock::given(method("GET"))
 			.and(path(TemurinClient::feature_releases_path(major)))
-			.and(query_param("os", "linux"))
-			.and(query_param("architecture", "x64"))
 			.and(query_param("page", "0"))
 			.and(query_param("page_size", "1"))
 			.respond_with(ResponseTemplate::new(200).set_body_string(latest.clone()))
@@ -461,19 +454,30 @@ mod temurin_tests {
 			.await;
 		let res = _backend(&server).resolve(&_request("latest")).await.unwrap();
 		let releases: Vec<TemurinRelease> = serde_json::from_str(&latest).unwrap();
-		let package = &releases[0].binaries[0].package;
-		assert_eq!(res.version(), "27.0.1.1+4");
-		assert_eq!(res.url(), package.link);
-		assert_eq!(res.size(), package.size);
-		assert_eq!(res.format(), &ArchiveFormat::TarGz);
-		assert_eq!(res.checksum(), package.checksum);
-		// temurin publishes no 32-bit linux build
-		let backend = JavaBackend::new(http(), TemurinOptions {
-			api_url: server.uri(),
-			target: _target("linux", "x86", "gnu"),
-		});
-		let error = backend.resolve(&_request("latest")).await.err().unwrap();
-		assert!(matches!(error, JavaError::UnsupportedPlatform { .. }), "{error}");
+		assert_eq!(res.version, "27.0.1.1+4");
+		// jdk 27 has no x86_64 macos or aarch64 windows build
+		let targets = [
+			LockTarget::X86_64LinuxGnu,
+			LockTarget::Aarch64LinuxGnu,
+			LockTarget::X86_64LinuxMusl,
+			LockTarget::Aarch64LinuxMusl,
+			LockTarget::Aarch64Macos,
+			LockTarget::X86_64WindowsMsvc,
+		];
+		for target in targets {
+			let platform = TemurinPlatform::from_lock_target(target);
+			let package = &releases[0]
+				.binaries
+				.iter()
+				.find(|binary| binary.os == platform.os && binary.architecture == platform.arch)
+				.unwrap()
+				.package;
+			let asset = res.assets.iter().find(|asset| asset.targets.contains(&target)).unwrap();
+			assert_eq!(asset.url, package.link, "{target:?}");
+			assert_eq!(asset.size, package.size, "{target:?}");
+			assert_eq!(asset.format, ArchiveFormat::from_name(&package.name).unwrap(), "{target:?}");
+			assert_eq!(asset.integrity.strip_prefix("sha256:"), Some(package.checksum.as_str()), "{target:?}");
+		}
 	}
 
 	#[tokio::test]
@@ -482,8 +486,6 @@ mod temurin_tests {
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(TemurinClient::feature_releases_path(21)))
-			.and(query_param("os", "linux"))
-			.and(query_param("architecture", "x64"))
 			.and(query_param("page", "0"))
 			.and(query_param("page_size", "20"))
 			.respond_with(ResponseTemplate::new(200).set_body_string(releases))
@@ -499,7 +501,7 @@ mod temurin_tests {
 		];
 		for (version, release) in expected {
 			let res = backend.resolve(&_request(version)).await.unwrap();
-			assert_eq!(res.version(), release, "{version}");
+			assert_eq!(res.version, release, "{version}");
 		}
 		// a prefix missing from the releases or an unknown feature release finds nothing
 		for version in ["21.0.99", "99"] {
@@ -514,19 +516,18 @@ mod temurin_tests {
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path(TemurinClient::release_name_path("jdk-21.0.13.1+2")))
-			.and(query_param("os", "linux"))
-			.and(query_param("architecture", "x64"))
 			.respond_with(ResponseTemplate::new(200).set_body_string(release))
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
 		let res = backend.resolve(&_request("=21.0.13.1+2")).await.unwrap();
 		let url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz";
-		assert_eq!(res.version(), "21.0.13.1+2");
-		assert_eq!(res.url(), url);
-		assert_eq!(res.size(), 207869899);
-		assert_eq!(res.format(), &ArchiveFormat::TarGz);
-		assert_eq!(res.checksum(), "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e");
+		let asset = res.assets.iter().find(|asset| asset.targets.contains(&LockTarget::X86_64LinuxGnu)).unwrap();
+		assert_eq!(res.version, "21.0.13.1+2");
+		assert_eq!(asset.url, url);
+		assert_eq!(asset.size, 207869899);
+		assert_eq!(asset.format, ArchiveFormat::TarGz);
+		assert_eq!(asset.integrity, "sha256:bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e");
 		// the api answers 404 for an unknown release name
 		let error = backend.resolve(&_request("=21.0.99+1")).await.err().unwrap();
 		assert!(matches!(error, JavaError::NoMatchingVersion(_)), "{error}");
@@ -562,10 +563,6 @@ mod temurin_tests {
 mod temurin_unit_tests {
 	use super::*;
 
-	fn _target(os: &'static str, arch: &'static str, libc: &'static str) -> Target {
-		Target { os, arch, libc }
-	}
-
 	#[test]
 	fn names_releases_by_version() {
 		// java 8 drops the dash before the version
@@ -576,33 +573,19 @@ mod temurin_unit_tests {
 
 	#[test]
 	fn maps_targets_to_temurin_platforms() {
-		let targets = [
-			_target("linux", "x86_64", "gnu"),
-			_target("linux", "x86_64", "musl"),
-			_target("linux", "aarch64", "gnu"),
-			_target("macos", "x86_64", ""),
-			_target("macos", "aarch64", ""),
-			_target("windows", "x86_64", "msvc"),
-			_target("windows", "x86", "msvc"),
-			_target("windows", "aarch64", "msvc"),
-			_target("linux", "x86", "gnu"),
-			_target("freebsd", "x86_64", ""),
-		];
 		let expected = [
-			Some(("linux", "x64")),
-			Some(("alpine-linux", "x64")),
-			Some(("linux", "aarch64")),
-			Some(("mac", "x64")),
-			Some(("mac", "aarch64")),
-			Some(("windows", "x64")),
-			Some(("windows", "x32")),
-			Some(("windows", "aarch64")),
-			None, // temurin publishes 32-bit builds only for windows
-			None,
+			("linux", "x64"),
+			("linux", "aarch64"),
+			("alpine-linux", "x64"),
+			("alpine-linux", "aarch64"),
+			("mac", "x64"),
+			("mac", "aarch64"),
+			("windows", "x64"),
+			("windows", "aarch64"),
 		];
-		for (target, expected) in targets.into_iter().zip(expected) {
-			let platform = TemurinPlatform::from_target(&target).map(|platform| (platform.os, platform.arch));
-			assert_eq!(platform, expected, "{target:?}");
+		for (target, expected) in LockTarget::ALL.into_iter().zip(expected) {
+			let platform = TemurinPlatform::from_lock_target(target);
+			assert_eq!((platform.os, platform.arch), expected, "{target:?}");
 		}
 	}
 
