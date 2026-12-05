@@ -716,7 +716,7 @@ mod locks_tests {
 		std::fs::write(path, text).unwrap();
 	}
 
-	pub(super) fn _config(lock_path: PathBuf) -> ConfigFile {
+	fn _config(lock_path: PathBuf) -> ConfigFile {
 		let path = lock_path.with_file_name("outpost.toml");
 		let text = indoc! {r#"
 		[tools]
@@ -804,105 +804,6 @@ mod locks_tests {
 		assert_eq!(_read(&changed).unwrap().tools, [lock]);
 		// a registered lock is not writable so it is never written
 		assert!(!registered.exists());
-	}
-
-	#[test]
-	fn rejects_different_tools_at_one_install_path_across_locks() {
-		let locks = Locks::new(BTreeMap::from([
-			(PathBuf::from("a/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo.js", "v1.0.0")],
-			}),
-			(PathBuf::from("b/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo-js", "v1.0.0")],
-			}),
-		]));
-		let error = locks.check().err().unwrap();
-		assert!(matches!(error, LockError::ConflictingInstallPath { .. }));
-		assert!(error.to_string().contains("\n  in a/outpost.lock\n  in b/outpost.lock"), "{error}");
-	}
-
-	#[test]
-	fn rejects_different_versions_at_one_install_path_across_locks() {
-		let locks = Locks::new(BTreeMap::from([
-			(PathBuf::from("a/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo", "v1.0.0")],
-			}),
-			(PathBuf::from("b/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo", "1.0.0")],
-			}),
-		]));
-		let error = locks.check().err().unwrap();
-		assert!(matches!(error, LockError::ConflictingVersion { .. }));
-		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use indoc::{formatdoc, indoc};
-
-	use super::locks_tests::_config;
-	use super::*;
-	use crate::tools::version::Version;
-
-	pub(super) fn _asset(target: LockTarget) -> GithubAsset {
-		GithubAsset {
-			targets: vec![target],
-			url: "https://example.com/tool.tar.gz".to_owned(),
-			size: 3,
-			format: ArchiveFormat::TarGz,
-			integrity: format!("sha256:{}", "0".repeat(64)),
-		}
-	}
-
-	#[test]
-	fn reads_missing_file_as_empty() {
-		let dir = tempfile::tempdir().unwrap();
-		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
-	}
-
-	#[test]
-	fn reads_empty_file_as_empty() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("outpost.lock"), "").unwrap();
-		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
-	}
-
-	#[test]
-	fn rejects_unsupported_version() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("outpost.lock"), "version = 2\n").unwrap();
-		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
-	}
-
-	#[test]
-	fn rejects_duplicate_identities() {
-		let dir = tempfile::tempdir().unwrap();
-		let text = indoc! {r#"
-		version = 1
-
-		[[tool]]
-		backend = "github"
-		api_url = ""
-		full_name = "owner/repo"
-		lane = ""
-		requested = "1.0.0"
-		tag_name = "v1.0.0"
-
-		[[tool]]
-		backend = "github"
-		api_url = ""
-		full_name = "owner/repo"
-		lane = ""
-		requested = "1.0.0"
-		tag_name = "v1.0.1"
-		"#};
-		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::DuplicateIdentity(_))));
 	}
 
 	#[cfg(windows)]
@@ -1006,6 +907,104 @@ mod tests {
 		let error = Locks::read(&[_config(dir.path().join("outpost.lock"))]).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingVersion { .. }));
 		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
+	}
+
+	#[test]
+	fn rejects_different_tools_at_one_install_path_across_locks() {
+		let locks = Locks::new(BTreeMap::from([
+			(PathBuf::from("a/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo.js", "v1.0.0")],
+			}),
+			(PathBuf::from("b/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo-js", "v1.0.0")],
+			}),
+		]));
+		let error = locks.check().err().unwrap();
+		assert!(matches!(error, LockError::ConflictingInstallPath { .. }));
+		assert!(error.to_string().contains("\n  in a/outpost.lock\n  in b/outpost.lock"), "{error}");
+	}
+
+	#[test]
+	fn rejects_different_versions_at_one_install_path_across_locks() {
+		let locks = Locks::new(BTreeMap::from([
+			(PathBuf::from("a/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo", "v1.0.0")],
+			}),
+			(PathBuf::from("b/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo", "1.0.0")],
+			}),
+		]));
+		let error = locks.check().err().unwrap();
+		assert!(matches!(error, LockError::ConflictingVersion { .. }));
+		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::*;
+	use crate::tools::version::Version;
+
+	pub(super) fn _asset(target: LockTarget) -> GithubAsset {
+		GithubAsset {
+			targets: vec![target],
+			url: "https://example.com/tool.tar.gz".to_owned(),
+			size: 3,
+			format: ArchiveFormat::TarGz,
+			integrity: format!("sha256:{}", "0".repeat(64)),
+		}
+	}
+
+	#[test]
+	fn reads_missing_file_as_empty() {
+		let dir = tempfile::tempdir().unwrap();
+		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
+	}
+
+	#[test]
+	fn reads_empty_file_as_empty() {
+		let dir = tempfile::tempdir().unwrap();
+		std::fs::write(dir.path().join("outpost.lock"), "").unwrap();
+		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
+	}
+
+	#[test]
+	fn rejects_unsupported_version() {
+		let dir = tempfile::tempdir().unwrap();
+		std::fs::write(dir.path().join("outpost.lock"), "version = 2\n").unwrap();
+		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
+	}
+
+	#[test]
+	fn rejects_duplicate_identities() {
+		let dir = tempfile::tempdir().unwrap();
+		let text = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.0.0"
+		tag_name = "v1.0.0"
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.0.0"
+		tag_name = "v1.0.1"
+		"#};
+		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::DuplicateIdentity(_))));
 	}
 
 	#[test]
