@@ -911,34 +911,73 @@ mod locks_tests {
 
 	#[test]
 	fn rejects_different_tools_at_one_install_path_across_locks() {
-		let locks = Locks::new(BTreeMap::from([
-			(PathBuf::from("a/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo.js", "v1.0.0")],
-			}),
-			(PathBuf::from("b/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo-js", "v1.0.0")],
-			}),
-		]));
-		let error = locks.check().err().unwrap();
+		let dir = tempfile::tempdir().unwrap();
+		let first = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo.js"
+		lane = ""
+		requested = "1.0.0"
+		tag_name = "v1.0.0"
+		"#};
+		let second = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo-js"
+		lane = ""
+		requested = "1.0.0"
+		tag_name = "v1.0.0"
+		"#};
+		let first_path = dir.path().join("a/outpost.lock");
+		let second_path = dir.path().join("b/outpost.lock");
+		for (path, text) in [(&first_path, first), (&second_path, second)] {
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(path, text).unwrap();
+		}
+		let error = Locks::read(&[_config(first_path.clone()), _config(second_path.clone())]).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingInstallPath { .. }));
-		assert!(error.to_string().contains("\n  in a/outpost.lock\n  in b/outpost.lock"), "{error}");
+		let lock_paths = format!("\n  in {}\n  in {}", first_path.display(), second_path.display());
+		assert!(error.to_string().contains(&lock_paths), "{error}");
 	}
 
 	#[test]
 	fn rejects_different_versions_at_one_install_path_across_locks() {
-		let locks = Locks::new(BTreeMap::from([
-			(PathBuf::from("a/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo", "v1.0.0")],
-			}),
-			(PathBuf::from("b/outpost.lock"), Lock {
-				version: 1,
-				tools: vec![_locked("owner/repo", "1.0.0")],
-			}),
-		]));
-		let error = locks.check().err().unwrap();
+		let dir = tempfile::tempdir().unwrap();
+		let first = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "latest"
+		tag_name = "v1.0.0"
+		"#};
+		let second = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.0.0"
+		tag_name = "1.0.0"
+		"#};
+		let first_path = dir.path().join("a/outpost.lock");
+		let second_path = dir.path().join("b/outpost.lock");
+		for (path, text) in [(&first_path, first), (&second_path, second)] {
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(path, text).unwrap();
+		}
+		let error = Locks::read(&[_config(first_path), _config(second_path)]).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingVersion { .. }));
 		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
 	}
