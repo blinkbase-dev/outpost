@@ -76,6 +76,7 @@ mod tests {
 	use crate::config::loader::ConfigScope;
 	use crate::tools::lock::{GithubLock, Lock, LockTarget, Locks};
 	use crate::tools::tool_request::{GithubRequest, ToolRequest};
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	fn _locks(lock: Lock) -> Locks {
@@ -90,10 +91,12 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("1.2.3"),
+				},
 				tag_name: "v1.2.3".to_owned(),
 				assets: Vec::new(),
 			})],
@@ -170,10 +173,12 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("1.2.3"),
+				},
 				tag_name: "v1.2.3".to_owned(),
 				assets: Vec::new(),
 			})],
@@ -217,10 +222,12 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/old".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("9.0.0"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/old".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("9.0.0"),
+				},
 				tag_name: "v9.0.0".to_owned(),
 				assets: Vec::new(),
 			})],
@@ -239,10 +246,12 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("1.2.3"),
+				},
 				tag_name: "v1.2.3".to_owned(),
 				assets: Vec::new(),
 			})],
@@ -319,18 +328,22 @@ mod tests {
 			version: 1,
 			tools: vec![
 				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("latest"),
+					identity: GithubIdentity {
+						api_url: String::new(),
+						full_name: "owner/repo".to_owned(),
+						lane: String::new(),
+						requested: Version::parse("latest"),
+					},
 					tag_name: "v1.0.0".to_owned(),
 					assets: Vec::new(),
 				}),
 				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("1.0.0"),
+					identity: GithubIdentity {
+						api_url: String::new(),
+						full_name: "owner/repo".to_owned(),
+						lane: String::new(),
+						requested: Version::parse("1.0.0"),
+					},
 					tag_name: "v1.0.0".to_owned(),
 					assets: Vec::new(),
 				}),

@@ -8,14 +8,15 @@ use tokio::sync::Semaphore;
 use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
-use crate::backend::python::{self, PythonBackend, PythonOptions};
+use crate::backend::python::{PythonBackend, PythonOptions};
 use crate::config::{loader, locate, state};
 use crate::tools::archive::{self, ToolResolution, ToolResolutionSet};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, Identity, LockTarget, LockedTool, Locks};
+use crate::tools::lock::{self, LockTarget, LockedTool, Locks};
 use crate::tools::resolution_cache::{ResolutionCache, ResolutionCacheError};
 use crate::tools::shims;
 use crate::tools::tool_request::{self, RequestedTool, ToolRequest, ToolRequestSet};
+use crate::tools::tool_spec::Identity;
 use crate::ui::{progress, progress_list};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -107,13 +108,7 @@ pub(crate) fn install() -> Result<(), Error> {
 		.err();
 	for resolution_set in &installed {
 		let install_dir = tools_dir.join(&resolution_set.install_path);
-		let version = resolution_set.resolution.tool.version();
-		match &resolution_set.request_sets[0].tool {
-			RequestedTool::Github(req) => println!("github:{} {version} {}", req.full_name, install_dir.display()),
-			RequestedTool::Java(req) => println!("core:java {}-{version} {}", req.distribution, install_dir.display()),
-			RequestedTool::Node(_) => println!("core:node {version} {}", install_dir.display()),
-			RequestedTool::Python(req) => println!("core:{} {version} {}", python::full_name(req.variant), install_dir.display()),
-		}
+		println!("{} {}", resolution_set.resolution.tool, install_dir.display());
 	}
 	let failures = asset_err
 		.into_iter()
@@ -232,12 +227,7 @@ pub(crate) enum ResolveStage {
 fn _progress_list(request_sets: &[ToolRequestSet]) -> (Arc<progress_list::ProgressList>, ResolveProgressFn) {
 	let labels = request_sets
 		.iter()
-		.map(|request_set| match &request_set.tool {
-			RequestedTool::Github(req) => format!("github:{} {}", req.full_name, req.version.display_with_lane(&req.lane)),
-			RequestedTool::Java(req) => format!("core:java {}", req.version.display_with_lane(&format!("{}-", req.distribution))),
-			RequestedTool::Node(req) => format!("core:node {}", req.version),
-			RequestedTool::Python(req) => format!("core:{} {}", python::full_name(req.variant), req.version),
-		})
+		.map(|request_set| request_set.tool.identity().to_string())
 		.collect::<Vec<_>>();
 	let list = Arc::new(progress_list::ProgressList::new(labels));
 	let sink: ResolveProgressFn = {
@@ -258,12 +248,7 @@ fn _progress_list(request_sets: &[ToolRequestSet]) -> (Arc<progress_list::Progre
 fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBar>, archive::ProgressFn) {
 	let labels = resolutions
 		.iter()
-		.map(|resolution_set| match &resolution_set.request_sets[0].tool {
-			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, resolution_set.resolution.tool.version()),
-			RequestedTool::Java(request) => format!("core:java {}-{}", request.distribution, resolution_set.resolution.tool.version()),
-			RequestedTool::Node(_) => format!("core:node {}", resolution_set.resolution.tool.version()),
-			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), resolution_set.resolution.tool.version()),
-		})
+		.map(|resolution_set| resolution_set.resolution.tool.to_string())
 		.collect::<Vec<_>>();
 	let bar = Arc::new(progress::ProgressBar::new(labels));
 	let sink: archive::ProgressFn = {
@@ -284,12 +269,7 @@ fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBa
 }
 
 fn _print_failure(request_set: &ToolRequestSet, error: &Error) {
-	match &request_set.tool {
-		RequestedTool::Github(req) => eprintln!("github:{} {}: {error}", req.full_name, req.version.display_with_lane(&req.lane)),
-		RequestedTool::Java(req) => eprintln!("core:java {}: {error}", req.version.display_with_lane(&format!("{}-", req.distribution))),
-		RequestedTool::Node(req) => eprintln!("core:node {}: {error}", req.version),
-		RequestedTool::Python(req) => eprintln!("core:{} {}: {error}", python::full_name(req.variant), req.version),
-	}
+	eprintln!("{}: {error}", request_set.tool.identity());
 	for config_path in &request_set.config_paths {
 		eprintln!("  from {}", config_path.display());
 	}
@@ -348,6 +328,7 @@ mod unsatisfied_tests {
 	use crate::config::loader::ConfigScope;
 	use crate::tools::lock::{GithubAsset, GithubLock, Lock};
 	use crate::tools::tool_request::GithubRequest;
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	fn _tools_dir(install_paths: &[&str]) -> TempDir {
@@ -364,10 +345,12 @@ mod unsatisfied_tests {
 
 	fn _locked(requested: &str, tag_name: &str, assets: Vec<GithubAsset>) -> LockedTool {
 		LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse(requested),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: "owner/repo".to_owned(),
+				lane: String::new(),
+				requested: Version::parse(requested),
+			},
 			tag_name: tag_name.to_owned(),
 			assets,
 		})
@@ -466,6 +449,7 @@ mod resolve_tests {
 	use crate::backend::_backend::ArchiveFormat;
 	use crate::tools::lock::{GithubAsset, GithubLock};
 	use crate::tools::tool_request::GithubRequest;
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	fn http() -> Client {
@@ -493,10 +477,12 @@ mod resolve_tests {
 			unreachable!("the requests are github requests");
 		};
 		LockedTool::Github(GithubLock {
-			api_url: req.api_url.clone(),
-			full_name: req.full_name.clone(),
-			lane: req.lane.clone(),
-			requested: req.version.clone(),
+			identity: GithubIdentity {
+				api_url: req.api_url.clone(),
+				full_name: req.full_name.clone(),
+				lane: req.lane.clone(),
+				requested: req.version.clone(),
+			},
 			tag_name: "v1.0.0".to_owned(),
 			assets: vec![GithubAsset {
 				targets: vec![LockTarget::X86_64LinuxGnu],
@@ -589,6 +575,7 @@ mod tests {
 	use crate::config::loader::ConfigScope;
 	use crate::tools::lock::{GithubAsset, GithubLock, Lock};
 	use crate::tools::tool_request::GithubRequest;
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	const TARGET: LockTarget = LockTarget::X86_64LinuxGnu;
@@ -618,10 +605,12 @@ mod tests {
 				unreachable!("the requests are github requests");
 			};
 			let entry = LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: req.full_name.clone(),
-				lane: req.lane.clone(),
-				requested: req.version.clone(),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: req.full_name.clone(),
+					lane: req.lane.clone(),
+					requested: req.version.clone(),
+				},
 				tag_name: tag_name.to_owned(),
 				assets: vec![_asset(TARGET)],
 			});
@@ -636,10 +625,12 @@ mod tests {
 
 	fn _locked(full_name: &str, lane: &str, requested: &str, tag_name: &str, assets: Vec<GithubAsset>) -> LockedTool {
 		LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: lane.to_owned(),
-			requested: Version::parse(requested),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: full_name.to_owned(),
+				lane: lane.to_owned(),
+				requested: Version::parse(requested),
+			},
 			tag_name: tag_name.to_owned(),
 			assets,
 		})

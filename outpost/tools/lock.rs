@@ -8,12 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::_asset_selection::Target;
 use crate::backend::_backend::ArchiveFormat;
-use crate::backend::java::{self, JavaDistribution};
-use crate::backend::python::{self, PythonError, PythonVariant, PythonX86_64Level};
-use crate::backend::{github, node};
+use crate::backend::python::{self, PythonError, PythonX86_64Level};
+use crate::backend::{github, java, node};
 use crate::config::loader::ConfigFile;
 use crate::tools::archive::ResolvedAsset;
-use crate::tools::version::Version;
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity};
 
 pub(crate) fn read(path: &Path) -> Result<Lock, LockError> {
 	let lock = read_unverified(path)?;
@@ -75,7 +74,7 @@ pub(crate) fn read(path: &Path) -> Result<Lock, LockError> {
 				return Err(LockError::InvalidInstallPath(install_path));
 			}
 			match tool_by_install_path.get(&(target, install_path.clone())) {
-				Some(existing) if !existing.install_prefix_matches(tool) => {
+				Some(existing) if !existing.identity().install_prefix_matches(&identity) => {
 					return Err(LockError::ConflictingInstallPath {
 						path: install_path,
 						existing: existing.identity().to_string(),
@@ -109,7 +108,7 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 			}
 			for tool in &mut lock.tools {
 				match tool {
-					LockedTool::Github(lock) => lock.full_name.make_ascii_lowercase(),
+					LockedTool::Github(lock) => lock.identity.full_name.make_ascii_lowercase(),
 					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Python(_) => {}
 				}
 			}
@@ -256,73 +255,6 @@ impl Default for Lock {
 	}
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Identity {
-	Github {
-		api_url: String,
-		full_name: String,
-		lane: String,
-		version: Version,
-	},
-	Java {
-		distribution: JavaDistribution,
-		version: Version,
-	},
-	Node {
-		version: Version,
-	},
-	Python {
-		variant: PythonVariant,
-		x86_64_level: PythonX86_64Level,
-		version: Version,
-	},
-}
-
-impl Identity {
-	// identifies a tool across versions and variants, so shim building rejects a name only when
-	// different tools provide the same binary
-	pub(crate) fn identity_key(&self) -> String {
-		match self {
-			Self::Github { api_url, full_name, lane, .. } => format!("github:{api_url}:{full_name}@{lane}"),
-			Self::Java { .. } => "core:java".to_owned(),
-			Self::Node { .. } => "core:node".to_owned(),
-			Self::Python { .. } => "core:python".to_owned(),
-		}
-	}
-
-	// identifies a tool across versions only, so shim resolution reports a missing install only
-	// when the same variant is installed at another version
-	pub(crate) fn variant_key(&self) -> String {
-		match self {
-			Self::Java { distribution, .. } => format!("core:java@{distribution}-"),
-			Self::Python { variant, .. } if *variant != PythonVariant::Default => format!("core:python+{variant}"),
-			_ => self.identity_key(),
-		}
-	}
-}
-
-impl fmt::Display for Identity {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		match self {
-			Self::Github {
-				api_url,
-				full_name,
-				lane,
-				version,
-			} => {
-				write!(f, "github:{full_name}@{}", version.display_with_lane(lane))?;
-				if !api_url.is_empty() {
-					write!(f, " ({api_url})")?;
-				}
-				Ok(())
-			}
-			Self::Java { distribution, version } => write!(f, "core:java@{}", version.display_with_lane(&format!("{distribution}-"))),
-			Self::Node { version } => write!(f, "core:node@{version}"),
-			Self::Python { variant, version, .. } => write!(f, "core:{}@{version}", python::full_name(*variant)),
-		}
-	}
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum LockedTool {
@@ -335,24 +267,10 @@ pub(crate) enum LockedTool {
 impl LockedTool {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
-			Self::Github(lock) => Identity::Github {
-				api_url: lock.api_url.clone(),
-				full_name: lock.full_name.clone(),
-				lane: lock.lane.clone(),
-				version: lock.requested.clone(),
-			},
-			Self::Java(lock) => Identity::Java {
-				distribution: lock.distribution,
-				version: lock.requested.clone(),
-			},
-			Self::Node(lock) => Identity::Node {
-				version: lock.requested.clone(),
-			},
-			Self::Python(lock) => Identity::Python {
-				variant: lock.variant,
-				x86_64_level: lock.x86_64_level,
-				version: lock.requested.clone(),
-			},
+			Self::Github(lock) => Identity::Github(lock.identity.clone()),
+			Self::Java(lock) => Identity::Java(lock.identity.clone()),
+			Self::Node(lock) => Identity::Node(lock.identity.clone()),
+			Self::Python(lock) => Identity::Python(lock.identity.clone()),
 		}
 	}
 
@@ -367,20 +285,10 @@ impl LockedTool {
 
 	pub(crate) fn install_path(&self, target: LockTarget) -> PathBuf {
 		match self {
-			Self::Github(lock) => github::install_path(&lock.api_url, &lock.full_name, &lock.tag_name),
-			Self::Java(lock) => java::install_path(lock.distribution, &lock.version),
+			Self::Github(lock) => github::install_path(&lock.identity.api_url, &lock.identity.full_name, &lock.tag_name),
+			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
-			Self::Python(lock) => python::install_path(target, lock.variant, lock.x86_64_level, &lock.version, &lock.build),
-		}
-	}
-
-	fn install_prefix_matches(&self, other: &Self) -> bool {
-		match (self, other) {
-			(Self::Github(lock), Self::Github(other)) => lock.api_url == other.api_url && lock.full_name == other.full_name,
-			(Self::Java(_), Self::Java(_)) => true,
-			(Self::Node(_), Self::Node(_)) => true,
-			(Self::Python(_), Self::Python(_)) => true,
-			_ => false,
+			Self::Python(lock) => python::install_path(target, lock.identity.variant, lock.identity.x86_64_level, &lock.version, &lock.build),
 		}
 	}
 
@@ -419,13 +327,27 @@ impl LockedTool {
 	}
 }
 
+impl fmt::Display for LockedTool {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Github(lock) => {
+				write!(f, "github:{}@{}", lock.identity.full_name, lock.tag_name)?;
+				if !lock.identity.api_url.is_empty() {
+					write!(f, " ({})", lock.identity.api_url)?;
+				}
+				Ok(())
+			}
+			Self::Java(lock) => write!(f, "core:java@{}-{}", lock.identity.distribution, lock.version),
+			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
+			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
+		}
+	}
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct GithubLock {
-	#[serde(default)]
-	pub(crate) api_url: String,
-	pub(crate) full_name: String,
-	pub(crate) lane: String,
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: GithubIdentity,
 	pub(crate) tag_name: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
 	pub(crate) assets: Vec<GithubAsset>,
@@ -433,8 +355,8 @@ pub(crate) struct GithubLock {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct JavaLock {
-	pub(crate) distribution: JavaDistribution,
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: JavaIdentity,
 	pub(crate) version: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
 	pub(crate) assets: Vec<JavaAsset>,
@@ -442,7 +364,8 @@ pub(crate) struct JavaLock {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NodeLock {
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: NodeIdentity,
 	pub(crate) version: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
 	pub(crate) assets: Vec<NodeAsset>,
@@ -450,9 +373,8 @@ pub(crate) struct NodeLock {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PythonLock {
-	pub(crate) variant: PythonVariant,
-	pub(crate) x86_64_level: PythonX86_64Level,
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: PythonIdentity,
 	pub(crate) version: String,
 	pub(crate) build: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
@@ -715,6 +637,7 @@ mod locks_tests {
 	use super::*;
 	use crate::config::loader::{Config, ConfigScope};
 	use crate::tools::tool_request::{self, ToolRequest};
+	use crate::tools::version::Version;
 
 	fn _write_lock(path: &Path, tag_name: &str) {
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -756,10 +679,12 @@ mod locks_tests {
 
 	fn _locked(full_name: &str, tag_name: &str) -> LockedTool {
 		LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: String::new(),
-			requested: Version::parse("latest"),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: full_name.to_owned(),
+				lane: String::new(),
+				requested: Version::parse("latest"),
+			},
 			tag_name: tag_name.to_owned(),
 			assets: Vec::new(),
 		})
@@ -826,6 +751,7 @@ mod tests {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
+	use crate::tools::version::Version;
 
 	pub(super) fn _asset(target: LockTarget) -> GithubAsset {
 		GithubAsset {
@@ -991,10 +917,12 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("2.20"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("2.20"),
+				},
 				tag_name: "2.20".to_owned(),
 				assets: vec![_asset(LockTarget::X86_64LinuxGnu), _asset(LockTarget::Aarch64Macos)],
 			})],
@@ -1010,26 +938,32 @@ mod tests {
 			version: 1,
 			tools: vec![
 				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "z/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("1"),
+					identity: GithubIdentity {
+						api_url: String::new(),
+						full_name: "z/repo".to_owned(),
+						lane: String::new(),
+						requested: Version::parse("1"),
+					},
 					tag_name: "1".to_owned(),
 					assets: Vec::new(),
 				}),
 				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "a/repo".to_owned(),
-					lane: "cli/".to_owned(),
-					requested: Version::parse("1"),
+					identity: GithubIdentity {
+						api_url: String::new(),
+						full_name: "a/repo".to_owned(),
+						lane: "cli/".to_owned(),
+						requested: Version::parse("1"),
+					},
 					tag_name: "1".to_owned(),
 					assets: Vec::new(),
 				}),
 				LockedTool::Github(GithubLock {
-					api_url: String::new(),
-					full_name: "a/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("2"),
+					identity: GithubIdentity {
+						api_url: String::new(),
+						full_name: "a/repo".to_owned(),
+						lane: String::new(),
+						requested: Version::parse("2"),
+					},
 					tag_name: "2".to_owned(),
 					assets: Vec::new(),
 				}),
@@ -1039,24 +973,24 @@ mod tests {
 		let lock = read(&dir.path().join("outpost.lock")).unwrap();
 		let order: Vec<Identity> = lock.tools.iter().map(LockedTool::identity).collect();
 		assert_eq!(order, vec![
-			Identity::Github {
+			Identity::Github(GithubIdentity {
 				api_url: String::new(),
 				full_name: "a/repo".to_owned(),
 				lane: String::new(),
-				version: Version::parse("2"),
-			},
-			Identity::Github {
+				requested: Version::parse("2"),
+			}),
+			Identity::Github(GithubIdentity {
 				api_url: String::new(),
 				full_name: "a/repo".to_owned(),
 				lane: "cli/".to_owned(),
-				version: Version::parse("1"),
-			},
-			Identity::Github {
+				requested: Version::parse("1"),
+			}),
+			Identity::Github(GithubIdentity {
 				api_url: String::new(),
 				full_name: "z/repo".to_owned(),
 				lane: String::new(),
-				version: Version::parse("1"),
-			},
+				requested: Version::parse("1"),
+			}),
 		]);
 	}
 
@@ -1066,10 +1000,12 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Github(GithubLock {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("2.20"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("2.20"),
+				},
 				tag_name: "2.20".to_owned(),
 				assets: vec![_asset(LockTarget::X86_64WindowsMsvc)],
 			})],
@@ -1103,7 +1039,9 @@ mod tests {
 		let lock = Lock {
 			version: 1,
 			tools: vec![LockedTool::Node(NodeLock {
-				requested: Version::parse("24"),
+				identity: NodeIdentity {
+					requested: Version::parse("24"),
+				},
 				version: "v24.1.0".to_owned(),
 				assets: Vec::new(),
 			})],
@@ -1141,6 +1079,7 @@ mod asset_tests {
 
 	use super::tests::_asset;
 	use super::*;
+	use crate::tools::version::Version;
 
 	#[test]
 	fn rejects_invalid_integrity() {
@@ -1248,10 +1187,12 @@ mod asset_tests {
 	#[test]
 	fn selects_asset_for_target() {
 		let tool = LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse("2.20"),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: "owner/repo".to_owned(),
+				lane: String::new(),
+				requested: Version::parse("2.20"),
+			},
 			tag_name: "2.20".to_owned(),
 			assets: vec![_asset(LockTarget::Aarch64Macos)],
 		});

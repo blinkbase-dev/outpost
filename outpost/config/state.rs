@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::java::JavaDistribution;
-use crate::backend::python::{PythonVariant, PythonX86_64Level};
-use crate::tools::lock::Identity;
-use crate::tools::version::Version;
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity};
 
 pub(crate) const VERSION: u32 = 1;
 
@@ -84,24 +81,10 @@ pub(crate) enum ShimEntry {
 impl ShimEntry {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
-			Self::Github(shim) => Identity::Github {
-				api_url: shim.api_url.clone(),
-				full_name: shim.full_name.clone(),
-				lane: shim.lane.clone(),
-				version: shim.requested.clone(),
-			},
-			Self::Java(shim) => Identity::Java {
-				distribution: shim.distribution,
-				version: shim.requested.clone(),
-			},
-			Self::Node(shim) => Identity::Node {
-				version: shim.requested.clone(),
-			},
-			Self::Python(shim) => Identity::Python {
-				variant: shim.variant,
-				x86_64_level: shim.x86_64_level,
-				version: shim.requested.clone(),
-			},
+			Self::Github(shim) => Identity::Github(shim.identity.clone()),
+			Self::Java(shim) => Identity::Java(shim.identity.clone()),
+			Self::Node(shim) => Identity::Node(shim.identity.clone()),
+			Self::Python(shim) => Identity::Python(shim.identity.clone()),
 		}
 	}
 
@@ -126,35 +109,32 @@ impl ShimEntry {
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct GithubShim {
-	#[serde(default)]
-	pub(crate) api_url: String,
-	pub(crate) full_name: String,
-	pub(crate) lane: String,
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: GithubIdentity,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct JavaShim {
-	pub(crate) distribution: JavaDistribution,
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: JavaIdentity,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct NodeShim {
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: NodeIdentity,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct PythonShim {
-	pub(crate) variant: PythonVariant,
-	pub(crate) x86_64_level: PythonX86_64Level,
-	pub(crate) requested: Version,
+	#[serde(flatten)]
+	pub(crate) identity: PythonIdentity,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }
@@ -210,6 +190,7 @@ mod tests {
 	use std::path::PathBuf;
 
 	use super::*;
+	use crate::tools::version::Version;
 
 	#[test]
 	fn round_trips_binaries_and_shims() {
@@ -219,10 +200,12 @@ mod tests {
 			registered_paths: vec![PathBuf::from("project/outpost.toml")],
 			binaries: BTreeMap::from([(PathBuf::from("github_owner_repo/1.2.3"), vec![PathBuf::from("rg"), PathBuf::from("doc/rg")])]),
 			shims: BTreeMap::from([("rg".to_owned(), vec![ShimEntry::Github(GithubShim {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.2.3"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse("1.2.3"),
+				},
 				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 				binary: PathBuf::from("rg"),
 			})])]),

@@ -4,12 +4,11 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
 
-use crate::backend::python;
 use crate::config::state::ShimEntry;
 use crate::config::{locate, state};
 use crate::tools::candidates;
 use crate::tools::lock::{self, LockTarget};
-use crate::tools::tool_spec::ToolSpec;
+use crate::tools::tool_spec::{Identity, ToolSpec};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -32,7 +31,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 	let tool = args.tool.ok_or("missing tool")?;
 	let tool_spec = tool.to_str().ok_or("tool must be valid utf-8")?;
 	let spec = ToolSpec::parse(tool_spec)?;
-	let Some(request) = requests.iter().find(|entry| spec.matches(&entry.tool)) else {
+	let Some(request) = requests.iter().find(|req| spec.matches_loosely(&req.tool.identity())) else {
 		return Err(format!("'{tool_spec}' is not requested by the current config").into());
 	};
 	// the winning request is pinned only by its own lock
@@ -106,7 +105,7 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 		return Err(format!("no installed tool provides '{name}'").into());
 	};
 	let requests = candidates::requests(&paths)?;
-	let mut shims_map: HashMap<lock::Identity, &ShimEntry> = HashMap::with_capacity(shims.len());
+	let mut shims_map: HashMap<Identity, &ShimEntry> = HashMap::with_capacity(shims.len());
 	let mut tools = HashSet::with_capacity(shims.len());
 	for entry in shims {
 		let identity = entry.identity();
@@ -114,7 +113,7 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 		// keep the first entry if a state file has duplicates
 		shims_map.entry(identity).or_insert(entry);
 	}
-	// several versions can share a name, so the first request in config precedence order wins
+	// run the binary from the closest config when several installs provide it
 	for request in &requests {
 		let identity = request.tool.identity();
 		let Some(entry) = shims_map.get(&identity) else {
@@ -139,12 +138,7 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<PathBuf, Error> {
 	}
 	let mut message = format!("'{name}' is provided by tools that the current config does not request:");
 	for entry in shims {
-		message.push_str(&match entry {
-			ShimEntry::Github(shim) => format!("\n  github:{} {}", shim.full_name, shim.requested.display_with_lane(&shim.lane)),
-			ShimEntry::Java(shim) => format!("\n  core:java {}", shim.requested.display_with_lane(&format!("{}-", shim.distribution))),
-			ShimEntry::Node(shim) => format!("\n  core:node {}", shim.requested),
-			ShimEntry::Python(shim) => format!("\n  core:{} {}", python::full_name(shim.variant), shim.requested),
-		});
+		message.push_str(&format!("\n  {}", entry.identity()));
 	}
 	Err(message.into())
 }

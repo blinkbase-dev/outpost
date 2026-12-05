@@ -293,7 +293,7 @@ impl ToolResolutionSet {
 			// 'owner/repo.js' and 'owner/repo-js' sanitize to github_owner_repo_js
 			if let Some(owners) = locked_by_install_path.get(install_path.as_path()) {
 				for &locked in owners {
-					if !request_set.tool.install_prefix_matches_locked(locked) {
+					if !request_set.tool.identity().install_prefix_matches(&locked.identity()) {
 						let sources: String = request_set
 							.config_paths
 							.iter()
@@ -317,7 +317,7 @@ impl ToolResolutionSet {
 			if let Some(&index) = index_by_install_path.get(&install_path) {
 				let existing = &groups[index].request_sets[0].tool;
 				// reject paths shared with another tool in this batch
-				if !existing.install_prefix_matches(&request_set.tool) {
+				if !existing.identity().install_prefix_matches(&request_set.tool.identity()) {
 					let sources = groups[index]._sources(&request_set);
 					let (path, existing, incoming) = (install_path.display(), existing.identity(), request_set.tool.identity());
 					return Err(format!("install path '{path}' is shared by '{existing}' and '{incoming}'{sources}").into());
@@ -382,6 +382,7 @@ mod install_parallel_tests {
 	use super::*;
 	use crate::tools::lock::{GithubAsset, GithubLock};
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	fn http() -> Client {
@@ -403,10 +404,12 @@ mod install_parallel_tests {
 			}),
 		};
 		let tool = LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: String::new(),
-			requested: Version::parse("1.0.0"),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: full_name.to_owned(),
+				lane: String::new(),
+				requested: Version::parse("1.0.0"),
+			},
 			tag_name: "v1.0.0".to_owned(),
 			assets: vec![GithubAsset {
 				targets: vec![LockTarget::X86_64LinuxGnu],
@@ -893,6 +896,7 @@ mod resolution_group_tests {
 	use super::*;
 	use crate::tools::lock::{GithubAsset, GithubLock, Lock};
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	fn _entry(config_path: &str, full_name: &str, version: &str, tag_name: &str) -> ResolutionEntry {
@@ -930,10 +934,12 @@ mod resolution_group_tests {
 
 	fn _lock(full_name: &str, requested: &str, tag_name: &str, assets: Vec<GithubAsset>) -> LockedTool {
 		LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: String::new(),
-			requested: Version::parse(requested),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: full_name.to_owned(),
+				lane: String::new(),
+				requested: Version::parse(requested),
+			},
 			tag_name: tag_name.to_owned(),
 			assets,
 		})

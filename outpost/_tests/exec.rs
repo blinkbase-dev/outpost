@@ -61,6 +61,7 @@ fn runs_tool_and_forwards_args() {
 
 	[[tool]]
 	backend = "github"
+	api_url = ""
 	full_name = "owner/repo"
 	lane = ""
 	requested = "1.2.3"
@@ -87,6 +88,7 @@ fn runs_nested_binary_and_forwards_args() {
 
 	[[tool]]
 	backend = "github"
+	api_url = ""
 	full_name = "owner/repo"
 	lane = ""
 	requested = "1.2.3"
@@ -113,6 +115,7 @@ version = 1
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -143,6 +146,7 @@ version = 1
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -170,6 +174,7 @@ version = 1
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -194,6 +199,7 @@ version = 1
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -206,6 +212,7 @@ tag_name = "v1.2.3"
 		r#"version = 1
 [[shims.tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -237,6 +244,7 @@ version = 1
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -247,6 +255,7 @@ tag_name = "v1.2.3"
 		r#"version = 1
 [[shims.tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"
@@ -278,7 +287,7 @@ binary = "{name}"
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("'tool' is provided by tools that the current config does not request:"), "{stderr}");
-	assert!(stderr.contains("github:owner/repo 1.2.3"), "{stderr}");
+	assert!(stderr.contains("github:owner/repo@1.2.3"), "{stderr}");
 	// indexed and requested, but the binary is gone
 	let fixture = Fixture::new(requested, lock);
 	std::fs::write(fixture.config_dir.join("state.toml"), &state).unwrap();

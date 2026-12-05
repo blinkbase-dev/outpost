@@ -1,11 +1,11 @@
 use std::fmt;
 
 use regex::regex;
+use serde::{Deserialize, Serialize};
 
-use super::tool_request::RequestedTool;
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
-use crate::backend::python::PythonVariant;
+use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpec {
@@ -60,18 +60,22 @@ impl ToolSpec {
 		})
 	}
 
-	pub(crate) fn matches(&self, request: &RequestedTool) -> bool {
-		match (self, request) {
-			(Self::Github(spec), RequestedTool::Github(req)) => {
-				spec.full_name == req.full_name
-					&& (spec.lane == req.lane || (spec.lane.is_empty() && spec.version.is_none()))
-					&& spec.version.as_ref().is_none_or(|version| version == &req.version)
+	// ignores parts the spec leaves out, such as the version, instead of comparing whole identities
+	pub(crate) fn matches_loosely(&self, identity: &Identity) -> bool {
+		match (self, identity) {
+			(Self::Github(spec), Identity::Github(identity)) => {
+				spec.full_name == identity.full_name
+					&& (spec.lane == identity.lane || (spec.lane.is_empty() && spec.version.is_none()))
+					&& spec.version.as_ref().is_none_or(|version| version == &identity.requested)
 			}
-			(Self::Java(spec), RequestedTool::Java(req)) => {
-				spec.distribution.is_none_or(|distribution| distribution == req.distribution) && spec.version.as_ref().is_none_or(|version| version == &req.version)
+			(Self::Java(spec), Identity::Java(identity)) => {
+				spec.distribution.is_none_or(|distribution| distribution == identity.distribution)
+					&& spec.version.as_ref().is_none_or(|version| version == &identity.requested)
 			}
-			(Self::Node(spec), RequestedTool::Node(req)) => spec.version.as_ref().is_none_or(|version| version == &req.version),
-			(Self::Python(spec), RequestedTool::Python(req)) => spec.variant == req.variant && spec.version.as_ref().is_none_or(|version| version == &req.version),
+			(Self::Node(spec), Identity::Node(identity)) => spec.version.as_ref().is_none_or(|version| version == &identity.requested),
+			(Self::Python(spec), Identity::Python(identity)) => {
+				spec.variant == identity.variant && spec.version.as_ref().is_none_or(|version| version == &identity.requested)
+			}
 			_ => false,
 		}
 	}
@@ -99,6 +103,90 @@ pub(crate) struct NodeSpec {
 pub(crate) struct PythonSpec {
 	variant: PythonVariant,
 	version: Option<Version>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Identity {
+	Github(GithubIdentity),
+	Java(JavaIdentity),
+	Node(NodeIdentity),
+	Python(PythonIdentity),
+}
+
+impl Identity {
+	// one key per tool, shared by all its versions, variants and levels, so a shim name provided
+	// by two families is a conflict
+	pub(crate) fn family_key(&self) -> String {
+		match self {
+			Self::Github(identity) => format!("github:{}:{}@{}", identity.api_url, identity.full_name, identity.lane),
+			Self::Java(_) => "core:java".to_owned(),
+			Self::Node(_) => "core:node".to_owned(),
+			Self::Python(_) => "core:python".to_owned(),
+		}
+	}
+
+	// identifies a tool across versions only, so shim resolution reports a missing install only
+	// when the same variant is installed at another version
+	pub(crate) fn variant_key(&self) -> String {
+		match self {
+			Self::Java(identity) => format!("core:java@{}-", identity.distribution),
+			Self::Python(identity) if identity.variant != PythonVariant::Default => format!("core:python+{}", identity.variant),
+			_ => self.family_key(),
+		}
+	}
+
+	pub(crate) fn install_prefix_matches(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Github(identity), Self::Github(other)) => identity.api_url == other.api_url && identity.full_name == other.full_name,
+			(Self::Java(_), Self::Java(_)) => true,
+			(Self::Node(_), Self::Node(_)) => true,
+			(Self::Python(_), Self::Python(_)) => true,
+			_ => false,
+		}
+	}
+}
+
+impl fmt::Display for Identity {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Github(identity) => {
+				write!(f, "github:{}@{}", identity.full_name, identity.requested.display_with_lane(&identity.lane))?;
+				if !identity.api_url.is_empty() {
+					write!(f, " ({})", identity.api_url)?;
+				}
+				Ok(())
+			}
+			Self::Java(identity) => write!(f, "core:java@{}", identity.requested.display_with_lane(&format!("{}-", identity.distribution))),
+			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
+			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
+		}
+	}
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct GithubIdentity {
+	pub(crate) api_url: String,
+	pub(crate) full_name: String,
+	pub(crate) lane: String,
+	pub(crate) requested: Version,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct JavaIdentity {
+	pub(crate) distribution: JavaDistribution,
+	pub(crate) requested: Version,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct NodeIdentity {
+	pub(crate) requested: Version,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct PythonIdentity {
+	pub(crate) variant: PythonVariant,
+	pub(crate) x86_64_level: PythonX86_64Level,
+	pub(crate) requested: Version,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -262,11 +350,8 @@ mod tests {
 
 #[cfg(test)]
 mod github_tests {
-	use std::path::PathBuf;
-
 	use super::tests::_key_error;
 	use super::*;
-	use crate::tools::tool_request::GithubRequest;
 
 	fn _spec(lane: &str, version: Option<Version>) -> ToolSpec {
 		ToolSpec::Github(GithubSpec {
@@ -276,15 +361,12 @@ mod github_tests {
 		})
 	}
 
-	fn _request(lane: &str, version: Version) -> RequestedTool {
-		RequestedTool::Github(GithubRequest {
+	fn _identity(lane: &str, requested: Version) -> Identity {
+		Identity::Github(GithubIdentity {
 			api_url: String::new(),
 			full_name: "owner/repo".to_owned(),
 			lane: lane.to_owned(),
-			version,
-			search_paths: vec![PathBuf::new()],
-			exposed: None,
-			rename_shims: None,
+			requested,
 		})
 	}
 
@@ -305,27 +387,27 @@ mod github_tests {
 	#[test]
 	fn matches_github_requests() {
 		let exact = Version::Exact("1.0.0".to_owned());
-		let latest_req = _request("", Version::Latest);
-		let exact_req = _request("", exact.clone());
-		let lane_req = _request("cli/", exact);
+		let latest_req = _identity("", Version::Latest);
+		let exact_req = _identity("", exact.clone());
+		let lane_req = _identity("cli/", exact);
 		// latest matches only the latest request
 		let latest = ToolSpec::parse("github:owner/repo@latest").unwrap();
-		assert!(latest.matches(&latest_req));
-		assert!(!latest.matches(&exact_req));
+		assert!(latest.matches_loosely(&latest_req));
+		assert!(!latest.matches_loosely(&exact_req));
 		// any version matches both requests
 		let any = ToolSpec::parse("github:owner/repo").unwrap();
-		assert!(any.matches(&latest_req));
-		assert!(any.matches(&exact_req));
+		assert!(any.matches_loosely(&latest_req));
+		assert!(any.matches_loosely(&exact_req));
 		// lane and exact version matches only the lane request
 		let lane = ToolSpec::parse("github:owner/repo@=cli/1.0.0").unwrap();
-		assert!(lane.matches(&lane_req));
-		assert!(!lane.matches(&exact_req));
+		assert!(lane.matches_loosely(&lane_req));
+		assert!(!lane.matches_loosely(&exact_req));
 		// lane without a version matches any version in that lane
 		let any_lane_version = ToolSpec::parse("github:owner/repo@cli/").unwrap();
-		assert!(any_lane_version.matches(&lane_req));
-		assert!(any_lane_version.matches(&_request("cli/", Version::Latest)));
-		assert!(!any_lane_version.matches(&exact_req));
-		assert!(!any_lane_version.matches(&_request("other/", Version::Latest)));
+		assert!(any_lane_version.matches_loosely(&lane_req));
+		assert!(any_lane_version.matches_loosely(&_identity("cli/", Version::Latest)));
+		assert!(!any_lane_version.matches_loosely(&exact_req));
+		assert!(!any_lane_version.matches_loosely(&_identity("other/", Version::Latest)));
 	}
 
 	#[test]
@@ -340,18 +422,15 @@ mod github_tests {
 mod java_tests {
 	use super::tests::_version_error;
 	use super::*;
-	use crate::backend::java;
-	use crate::tools::tool_request::JavaRequest;
 
 	fn _spec(distribution: Option<JavaDistribution>, version: Option<Version>) -> ToolSpec {
 		ToolSpec::Java(JavaSpec { distribution, version })
 	}
 
-	fn _request(version: Version) -> RequestedTool {
-		RequestedTool::Java(JavaRequest {
+	fn _identity(requested: Version) -> Identity {
+		Identity::Java(JavaIdentity {
 			distribution: JavaDistribution::Temurin,
-			version,
-			search_paths: java::search_paths(),
+			requested,
 		})
 	}
 
@@ -369,19 +448,19 @@ mod java_tests {
 
 	#[test]
 	fn matches_java_distributions() {
-		let prefix_req = _request(Version::parse("21"));
-		let latest_req = _request(Version::Latest);
+		let prefix_req = _identity(Version::parse("21"));
+		let latest_req = _identity(Version::Latest);
 		// a spec without a distribution or version matches any java request
 		let any = ToolSpec::parse("core:java").unwrap();
-		assert!(any.matches(&prefix_req));
-		assert!(any.matches(&latest_req));
+		assert!(any.matches_loosely(&prefix_req));
+		assert!(any.matches_loosely(&latest_req));
 		// a distribution without a version matches any version of it
 		let any_version = ToolSpec::parse("core:java@temurin-").unwrap();
-		assert!(any_version.matches(&prefix_req));
-		assert!(any_version.matches(&latest_req));
+		assert!(any_version.matches_loosely(&prefix_req));
+		assert!(any_version.matches_loosely(&latest_req));
 		let prefix = ToolSpec::parse("core:java@temurin-21").unwrap();
-		assert!(prefix.matches(&prefix_req));
-		assert!(!prefix.matches(&latest_req));
+		assert!(prefix.matches_loosely(&prefix_req));
+		assert!(!prefix.matches_loosely(&latest_req));
 	}
 
 	#[test]
@@ -396,19 +475,16 @@ mod java_tests {
 mod python_tests {
 	use super::tests::_key_error;
 	use super::*;
-	use crate::backend::python::{self, PythonX86_64Level};
-	use crate::tools::tool_request::PythonRequest;
 
 	fn _spec(variant: PythonVariant, version: Option<Version>) -> ToolSpec {
 		ToolSpec::Python(PythonSpec { variant, version })
 	}
 
-	fn _request(variant: PythonVariant) -> RequestedTool {
-		RequestedTool::Python(PythonRequest {
+	fn _identity(variant: PythonVariant) -> Identity {
+		Identity::Python(PythonIdentity {
 			variant,
-			version: Version::parse("3.14"),
 			x86_64_level: PythonX86_64Level::V1,
-			search_paths: python::search_paths(variant),
+			requested: Version::parse("3.14"),
 		})
 	}
 
@@ -429,15 +505,15 @@ mod python_tests {
 
 	#[test]
 	fn matches_python_variants() {
-		let default_req = _request(PythonVariant::Default);
-		let freethreaded_req = _request(PythonVariant::Freethreaded);
+		let default_req = _identity(PythonVariant::Default);
+		let freethreaded_req = _identity(PythonVariant::Freethreaded);
 		// a spec without a variant matches only the default build
 		let default = ToolSpec::parse("core:python@3.14").unwrap();
-		assert!(default.matches(&default_req));
-		assert!(!default.matches(&freethreaded_req));
+		assert!(default.matches_loosely(&default_req));
+		assert!(!default.matches_loosely(&freethreaded_req));
 		let freethreaded = ToolSpec::parse("core:python+freethreaded").unwrap();
-		assert!(freethreaded.matches(&freethreaded_req));
-		assert!(!freethreaded.matches(&default_req));
+		assert!(freethreaded.matches_loosely(&freethreaded_req));
+		assert!(!freethreaded.matches_loosely(&default_req));
 	}
 
 	#[test]

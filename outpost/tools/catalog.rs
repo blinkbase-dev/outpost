@@ -2,8 +2,9 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use super::lock::{Identity, LockTarget, LockedTool, Locks};
+use super::lock::{LockTarget, LockedTool, Locks};
 use super::tool_request::ToolRequest;
+use super::tool_spec::Identity;
 
 // builds identity indexes for config requests on demand
 pub(crate) struct Catalog<'a> {
@@ -87,6 +88,7 @@ mod tests {
 	use crate::config::loader::ConfigScope;
 	use crate::tools::lock::{GithubLock, Lock};
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
+	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
 	fn _request(version: &str) -> ToolRequest {
@@ -112,10 +114,12 @@ mod tests {
 
 	fn _locked(requested: &str, installed_version: &str) -> LockedTool {
 		LockedTool::Github(GithubLock {
-			api_url: String::new(),
-			full_name: "owner/repo".to_owned(),
-			lane: String::new(),
-			requested: Version::parse(requested),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: "owner/repo".to_owned(),
+				lane: String::new(),
+				requested: Version::parse(requested),
+			},
 			tag_name: installed_version.to_owned(),
 			assets: Vec::new(),
 		})

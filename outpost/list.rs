@@ -29,7 +29,7 @@ pub(crate) fn list() -> Result<(), Error> {
 				String::new(),
 			),
 			RequestedTool::Node(req) => ("core:node".to_owned(), req.version.to_string(), String::new()),
-			RequestedTool::Python(req) => (format!("core:{}", python::full_name(req.variant)), req.version.to_string(), String::new()),
+			RequestedTool::Python(req) => (python::display_name(req.variant, None, req.x86_64_level), req.version.to_string(), String::new()),
 		};
 		let version = match &entry.version {
 			Some(version) => match entry.install_state {
@@ -48,10 +48,14 @@ pub(crate) fn list() -> Result<(), Error> {
 	}
 	for entry in &report.unrequested {
 		let (tool, version, origin) = match entry {
-			LockedTool::Github(lock) => (format!("github:{}", lock.full_name), lock.tag_name.clone(), lock.api_url.clone()),
-			LockedTool::Java(lock) => ("core:java".to_owned(), format!("{}-{}", lock.distribution, lock.version), String::new()),
+			LockedTool::Github(lock) => (format!("github:{}", lock.identity.full_name), lock.tag_name.clone(), lock.identity.api_url.clone()),
+			LockedTool::Java(lock) => ("core:java".to_owned(), format!("{}-{}", lock.identity.distribution, lock.version), String::new()),
 			LockedTool::Node(lock) => ("core:node".to_owned(), lock.version.clone(), String::new()),
-			LockedTool::Python(lock) => (format!("core:{}", python::full_name(lock.variant)), lock.version.clone(), String::new()),
+			LockedTool::Python(lock) => (
+				python::display_name(lock.identity.variant, None, lock.identity.x86_64_level),
+				lock.version.clone(),
+				String::new(),
+			),
 		};
 		let version = if tools_dir.join(entry.install_path(target)).exists() {
 			version
