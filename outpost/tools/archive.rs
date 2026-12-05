@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
 use crate::backend::_backend::ArchiveFormat;
-use crate::tools::lock::{LockTarget, LockedTool, Locks};
+use crate::tools::lock::{LockTarget, LockedTool};
 use crate::tools::tool_request::ToolRequestSet;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -279,57 +279,12 @@ pub(crate) struct ToolResolutionSet {
 }
 
 impl ToolResolutionSet {
-	pub(crate) fn from_entries(target: LockTarget, entries: Vec<ResolutionEntry>, locks: &Locks) -> Result<Vec<Self>, Error> {
+	pub(crate) fn from_entries(target: LockTarget, entries: Vec<ResolutionEntry>) -> Vec<Self> {
 		let mut groups: Vec<Self> = Vec::with_capacity(entries.len());
 		let mut index_by_install_path: HashMap<PathBuf, usize> = HashMap::with_capacity(entries.len());
-		let mut locked_by_install_path: HashMap<PathBuf, Vec<&LockedTool>> = HashMap::new();
-		// a path owned in any lock is taken because all locks install into one tools dir
-		for locked in locks.iter().flat_map(|(_, lock)| &lock.tools) {
-			locked_by_install_path.entry(locked.install_path(target)).or_default().push(locked);
-		}
 		for (request_set, resolution) in entries {
 			let install_path = resolution.tool.install_path(target);
-			// reject paths owned by another tool from an earlier batch
-			// 'owner/repo.js' and 'owner/repo-js' sanitize to github_owner_repo_js
-			if let Some(owners) = locked_by_install_path.get(install_path.as_path()) {
-				for &locked in owners {
-					if !request_set.tool.identity().install_prefix_matches(&locked.identity()) {
-						let sources: String = request_set
-							.config_paths
-							.iter()
-							.map(|config_path| format!("\n  from {}", config_path.display()))
-							.collect();
-						let (path, incoming, existing) = (install_path.display(), request_set.tool.identity(), locked.identity());
-						return Err(format!("install path '{path}' is shared by '{existing}' and '{incoming}'{sources}").into());
-					}
-					let (tag_name, locked_tag) = (resolution.tool.version(), locked.version());
-					if locked_tag != tag_name {
-						let sources: String = request_set
-							.config_paths
-							.iter()
-							.map(|config_path| format!("\n  from {}", config_path.display()))
-							.collect();
-						let path = install_path.display();
-						return Err(format!("install path '{path}' is shared by tags '{tag_name}' and '{locked_tag}'{sources}").into());
-					}
-				}
-			}
 			if let Some(&index) = index_by_install_path.get(&install_path) {
-				let existing = &groups[index].request_sets[0].tool;
-				// reject paths shared with another tool in this batch
-				if !existing.identity().install_prefix_matches(&request_set.tool.identity()) {
-					let sources = groups[index]._sources(&request_set);
-					let (path, existing, incoming) = (install_path.display(), existing.identity(), request_set.tool.identity());
-					return Err(format!("install path '{path}' is shared by '{existing}' and '{incoming}'{sources}").into());
-				}
-				// reject different tags that normalize to the same install path
-				let (tag_name, installed_tag) = (resolution.tool.version(), groups[index].resolution.tool.version());
-				if installed_tag != tag_name {
-					let sources = groups[index]._sources(&request_set);
-					let path = install_path.display();
-					return Err(format!("install path '{path}' is shared by tags '{tag_name}' and '{installed_tag}'{sources}").into());
-				}
-				// another request for this tool that resolved to the same tag
 				groups[index].request_sets.push(request_set);
 			} else {
 				index_by_install_path.insert(install_path.clone(), groups.len());
@@ -340,18 +295,7 @@ impl ToolResolutionSet {
 				});
 			}
 		}
-		Ok(groups)
-	}
-
-	fn _sources(&self, request_set: &ToolRequestSet) -> String {
-		// include the incoming request, which is not in the group yet
-		self
-			.request_sets
-			.iter()
-			.chain(std::iter::once(request_set))
-			.flat_map(|request_set| &request_set.config_paths)
-			.map(|config_path| format!("\n  from {}", config_path.display()))
-			.collect()
+		groups
 	}
 }
 
@@ -456,7 +400,7 @@ mod install_parallel_tests {
 			_entry("owner/fast", fast_url, fast.len() as u64, ArchiveFormat::TarGz, ""),
 			_entry("owner/slow", slow_url, slow.len() as u64, ArchiveFormat::TarGz, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -518,7 +462,7 @@ mod install_parallel_tests {
 			_entry("owner/tar-zst", tar_zst_url, tar_zst_body.len() as u64, ArchiveFormat::TarZst, ""),
 			_entry("owner/zip", zip_url, zip_body.len() as u64, ArchiveFormat::Zip, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -565,7 +509,7 @@ mod install_parallel_tests {
 			_entry("owner/missing", missing_url, 4, ArchiveFormat::TarGz, ""),
 			_entry("owner/corrupt", corrupt_url, corrupt.len() as u64, ArchiveFormat::TarGz, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -615,7 +559,7 @@ mod install_parallel_tests {
 			_entry("owner/first", first_url, body.len() as u64, ArchiveFormat::TarGz, ""),
 			_entry("owner/second", second_url, body.len() as u64, ArchiveFormat::TarGz, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
@@ -893,10 +837,8 @@ mod extract_tests {
 
 #[cfg(test)]
 mod resolution_group_tests {
-	use std::collections::BTreeMap;
-
 	use super::*;
-	use crate::tools::lock::{GithubAsset, GithubLock, Lock};
+	use crate::tools::lock::{GithubAsset, GithubLock};
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
 	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
@@ -928,14 +870,6 @@ mod resolution_group_tests {
 		(request, ToolResolution { tool, asset })
 	}
 
-	fn _locks(full_name: &str, requested: &str, tag_name: &str) -> Locks {
-		let lock = Lock {
-			version: 1,
-			tools: vec![_lock(full_name, requested, tag_name, Vec::new())],
-		};
-		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), lock)]))
-	}
-
 	fn _lock(full_name: &str, requested: &str, tag_name: &str, assets: Vec<GithubAsset>) -> LockedTool {
 		LockedTool::Github(GithubLock {
 			identity: GithubIdentity {
@@ -955,58 +889,9 @@ mod resolution_group_tests {
 			_entry("/a/outpost.toml", "owner/repo", "latest", "v1.0.0"),
 			_entry("/b/outpost.toml", "owner/repo", "1.0.0", "v1.0.0"),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default()).unwrap();
+		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		assert_eq!(groups.len(), 1);
 		assert_eq!(groups[0].install_path, PathBuf::from("github_owner_repo/1.0.0"));
 		assert_eq!(groups[0].request_sets.len(), 2);
-	}
-
-	#[test]
-	fn rejects_locked_install_path_collisions() {
-		let locks = _locks("owner/repo.js", "1.0.0", "v1.0.0");
-		let entries = vec![_entry("/b/outpost.toml", "owner/repo-js", "1.0.0", "v1.0.0")];
-		let error = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &locks).err().unwrap();
-		assert!(error.to_string().contains("shared by"), "{error}");
-		assert!(error.to_string().contains("owner/repo-js"), "{error}");
-		assert!(error.to_string().contains("owner/repo.js"), "{error}");
-	}
-
-	#[test]
-	fn rejects_locked_tag_collisions() {
-		let locks = _locks("owner/repo", "latest", "v1.0.0");
-		let entries = vec![_entry("/b/outpost.toml", "owner/repo", "1.0.0", "1.0.0")];
-		let error = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &locks).err().unwrap();
-		assert!(error.to_string().contains("shared by tags '1.0.0' and 'v1.0.0'"), "{error}");
-		assert!(error.to_string().contains("\n  from /b/outpost.toml"), "{error}");
-	}
-
-	#[test]
-	fn rejects_install_path_collisions() {
-		let entries = vec![
-			_entry("/a/outpost.toml", "owner/repo.js", "1.0.0", "v1.0.0"),
-			_entry("/b/outpost.toml", "owner/repo-js", "1.0.0", "v1.0.0"),
-		];
-		let error = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default())
-			.err()
-			.unwrap();
-		assert!(error.to_string().contains("shared by"), "{error}");
-		assert!(error.to_string().contains("owner/repo.js"), "{error}");
-		assert!(error.to_string().contains("owner/repo-js"), "{error}");
-		assert!(error.to_string().contains("\n  from /a/outpost.toml"), "{error}");
-		assert!(error.to_string().contains("\n  from /b/outpost.toml"), "{error}");
-	}
-
-	#[test]
-	fn rejects_tag_collisions() {
-		let entries = vec![
-			_entry("/a/outpost.toml", "owner/repo", "1.0.0", "v1.0.0"),
-			_entry("/b/outpost.toml", "owner/repo", "1.0.0", "1.0.0"),
-		];
-		let error = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default())
-			.err()
-			.unwrap();
-		assert!(error.to_string().contains("shared by tags"), "{error}");
-		assert!(error.to_string().contains("\n  from /a/outpost.toml"), "{error}");
-		assert!(error.to_string().contains("\n  from /b/outpost.toml"), "{error}");
 	}
 }

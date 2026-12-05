@@ -14,10 +14,9 @@ use crate::config::loader::ConfigFile;
 use crate::tools::archive::ResolvedAsset;
 use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity};
 
-pub(crate) fn read(path: &Path) -> Result<Lock, LockError> {
+fn _read(path: &Path) -> Result<Lock, LockError> {
 	let lock = read_unverified(path)?;
 	let mut identities = HashSet::new();
-	let mut tool_by_install_path: HashMap<(LockTarget, PathBuf), &LockedTool> = HashMap::new();
 	for tool in &lock.tools {
 		let identity = tool.identity();
 		if !identities.insert(identity.clone()) {
@@ -65,34 +64,6 @@ pub(crate) fn read(path: &Path) -> Result<Lock, LockError> {
 		};
 		if let Some(target) = duplicate {
 			return Err(LockError::DuplicateTarget { identity, target });
-		}
-		// the lock is shared across hosts, so the install path is checked for every target
-		for target in LockTarget::ALL {
-			// a hand-edited lock can hold backslashes, and they nest the path on windows
-			let install_path = tool.install_path(target);
-			if !_valid_install_path(&install_path) {
-				return Err(LockError::InvalidInstallPath(install_path));
-			}
-			match tool_by_install_path.get(&(target, install_path.clone())) {
-				Some(existing) if !existing.identity().install_prefix_matches(&identity) => {
-					return Err(LockError::ConflictingInstallPath {
-						path: install_path,
-						existing: existing.identity().to_string(),
-						incoming: identity.to_string(),
-					});
-				}
-				Some(existing) if existing.version() != tool.version() => {
-					return Err(LockError::ConflictingVersion {
-						path: install_path,
-						existing: existing.version().to_owned(),
-						incoming: tool.version().to_owned(),
-					});
-				}
-				Some(_) => {}
-				None => {
-					tool_by_install_path.insert((target, install_path), tool);
-				}
-			}
 		}
 	}
 	Ok(lock)
@@ -163,10 +134,12 @@ impl Locks {
 		let mut lock_by_path = BTreeMap::new();
 		for file in files {
 			if !lock_by_path.contains_key(&file.lock_path) {
-				lock_by_path.insert(file.lock_path.clone(), read(&file.lock_path)?);
+				lock_by_path.insert(file.lock_path.clone(), _read(&file.lock_path)?);
 			}
 		}
-		Ok(Self::new(lock_by_path))
+		let locks = Self::new(lock_by_path);
+		locks.check()?;
+		Ok(locks)
 	}
 
 	pub(crate) fn new(lock_by_path: BTreeMap<PathBuf, Lock>) -> Self {
@@ -226,6 +199,50 @@ impl Locks {
 	pub(crate) fn write(&self, writable: &[&PathBuf]) -> Result<(), LockError> {
 		for path in self.changed.iter().filter(|path| writable.contains(path)) {
 			write(path, &self.lock_by_path[path])?;
+		}
+		Ok(())
+	}
+
+	pub(crate) fn check(&self) -> Result<(), LockError> {
+		// the lock is shared across hosts, so every target is checked
+		for target in LockTarget::ALL {
+			let mut tool_by_install_path: HashMap<PathBuf, (&PathBuf, &LockedTool)> = HashMap::new();
+			for (lock_path, lock) in &self.lock_by_path {
+				for tool in &lock.tools {
+					// a hand-edited lock can hold backslashes, and they nest the path on windows
+					let install_path = tool.install_path(target);
+					if !_valid_install_path(&install_path) {
+						return Err(LockError::InvalidInstallPath(install_path));
+					}
+					// a tool sharing an install path must be the same tool at the same version
+					match tool_by_install_path.get(&install_path) {
+						// 'owner/repo.js' and 'owner/repo-js' sanitize to github_owner_repo_js
+						Some((current_lock_path, current)) if !current.identity().install_prefix_matches(&tool.identity()) => {
+							return Err(LockError::ConflictingInstallPath {
+								path: install_path,
+								current: current.identity().to_string(),
+								current_lock_path: current_lock_path.to_path_buf(),
+								incoming: tool.identity().to_string(),
+								incoming_lock_path: lock_path.clone(),
+							});
+						}
+						// tags 'v1.0.0' and '1.0.0' normalize to github_owner_repo/1.0.0
+						Some((current_lock_path, current)) if current.version() != tool.version() => {
+							return Err(LockError::ConflictingVersion {
+								path: install_path,
+								current: current.version().to_owned(),
+								current_lock_path: current_lock_path.to_path_buf(),
+								incoming: tool.version().to_owned(),
+								incoming_lock_path: lock_path.clone(),
+							});
+						}
+						Some(_) => {}
+						None => {
+							tool_by_install_path.insert(install_path, (lock_path, tool));
+						}
+					}
+				}
+			}
 		}
 		Ok(())
 	}
@@ -542,16 +559,38 @@ pub(crate) enum LockError {
 	Serialize(toml::ser::Error),
 	Python(PythonError),
 	Busy,
-	UnsupportedPlatform { os: String, arch: String, libc: String },
+	UnsupportedPlatform {
+		os: String,
+		arch: String,
+		libc: String,
+	},
 	UnsupportedVersion(u32),
 	DuplicateIdentity(Identity),
 	InvalidIntegrity(String),
 	MissingTargets(Identity),
-	DuplicateTarget { identity: Identity, target: LockTarget },
-	NoAsset { target: LockTarget, version: String },
+	DuplicateTarget {
+		identity: Identity,
+		target: LockTarget,
+	},
+	NoAsset {
+		target: LockTarget,
+		version: String,
+	},
 	InvalidInstallPath(PathBuf),
-	ConflictingInstallPath { path: PathBuf, existing: String, incoming: String },
-	ConflictingVersion { path: PathBuf, existing: String, incoming: String },
+	ConflictingInstallPath {
+		path: PathBuf,
+		current: String,
+		current_lock_path: PathBuf,
+		incoming: String,
+		incoming_lock_path: PathBuf,
+	},
+	ConflictingVersion {
+		path: PathBuf,
+		current: String,
+		current_lock_path: PathBuf,
+		incoming: String,
+		incoming_lock_path: PathBuf,
+	},
 }
 
 impl From<std::io::Error> for LockError {
@@ -598,11 +637,33 @@ impl fmt::Display for LockError {
 			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
 			Self::NoAsset { target, version } => write!(f, "no asset locked for {target} in {version}"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
-			Self::ConflictingInstallPath { path, existing, incoming } => {
-				write!(f, "install path '{}' is shared by '{existing}' and '{incoming}' in lock", path.display())
+			Self::ConflictingInstallPath {
+				path,
+				current,
+				current_lock_path,
+				incoming,
+				incoming_lock_path,
+			} => {
+				write!(f, "install path '{}' is shared by '{current}' and '{incoming}'", path.display())?;
+				write!(f, "\n  in {}", current_lock_path.display())?;
+				if incoming_lock_path != current_lock_path {
+					write!(f, "\n  in {}", incoming_lock_path.display())?;
+				}
+				Ok(())
 			}
-			Self::ConflictingVersion { path, existing, incoming } => {
-				write!(f, "install path '{}' is shared by versions '{incoming}' and '{existing}' in lock", path.display())
+			Self::ConflictingVersion {
+				path,
+				current,
+				current_lock_path,
+				incoming,
+				incoming_lock_path,
+			} => {
+				write!(f, "install path '{}' is shared by versions '{incoming}' and '{current}'", path.display())?;
+				write!(f, "\n  in {}", current_lock_path.display())?;
+				if incoming_lock_path != current_lock_path {
+					write!(f, "\n  in {}", incoming_lock_path.display())?;
+				}
+				Ok(())
 			}
 		}
 	}
@@ -655,7 +716,7 @@ mod locks_tests {
 		std::fs::write(path, text).unwrap();
 	}
 
-	fn _config(lock_path: PathBuf) -> ConfigFile {
+	pub(super) fn _config(lock_path: PathBuf) -> ConfigFile {
 		let path = lock_path.with_file_name("outpost.toml");
 		let text = indoc! {r#"
 		[tools]
@@ -740,9 +801,43 @@ mod locks_tests {
 		locks.write(&[&untouched, &changed]).unwrap();
 		// an identical entry leaves its lock unchanged so it is not written
 		assert!(!untouched.exists());
-		assert_eq!(read(&changed).unwrap().tools, [lock]);
+		assert_eq!(_read(&changed).unwrap().tools, [lock]);
 		// a registered lock is not writable so it is never written
 		assert!(!registered.exists());
+	}
+
+	#[test]
+	fn rejects_different_tools_at_one_install_path_across_locks() {
+		let locks = Locks::new(BTreeMap::from([
+			(PathBuf::from("a/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo.js", "v1.0.0")],
+			}),
+			(PathBuf::from("b/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo-js", "v1.0.0")],
+			}),
+		]));
+		let error = locks.check().err().unwrap();
+		assert!(matches!(error, LockError::ConflictingInstallPath { .. }));
+		assert!(error.to_string().contains("\n  in a/outpost.lock\n  in b/outpost.lock"), "{error}");
+	}
+
+	#[test]
+	fn rejects_different_versions_at_one_install_path_across_locks() {
+		let locks = Locks::new(BTreeMap::from([
+			(PathBuf::from("a/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo", "v1.0.0")],
+			}),
+			(PathBuf::from("b/outpost.lock"), Lock {
+				version: 1,
+				tools: vec![_locked("owner/repo", "1.0.0")],
+			}),
+		]));
+		let error = locks.check().err().unwrap();
+		assert!(matches!(error, LockError::ConflictingVersion { .. }));
+		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
 	}
 }
 
@@ -750,6 +845,7 @@ mod locks_tests {
 mod tests {
 	use indoc::{formatdoc, indoc};
 
+	use super::locks_tests::_config;
 	use super::*;
 	use crate::tools::version::Version;
 
@@ -766,21 +862,21 @@ mod tests {
 	#[test]
 	fn reads_missing_file_as_empty() {
 		let dir = tempfile::tempdir().unwrap();
-		assert!(read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
+		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
 	}
 
 	#[test]
 	fn reads_empty_file_as_empty() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("outpost.lock"), "").unwrap();
-		assert!(read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
+		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
 	}
 
 	#[test]
 	fn rejects_unsupported_version() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("outpost.lock"), "version = 2\n").unwrap();
-		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
+		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
 	}
 
 	#[test]
@@ -806,7 +902,7 @@ mod tests {
 		tag_name = "v1.0.1"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::DuplicateIdentity(_))));
+		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::DuplicateIdentity(_))));
 	}
 
 	#[cfg(windows)]
@@ -825,7 +921,8 @@ mod tests {
 		tag_name = "v1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::InvalidInstallPath(_))));
+		let result = Locks::read(&[_config(dir.path().join("outpost.lock"))]);
+		assert!(matches!(result, Err(LockError::InvalidInstallPath(_))));
 	}
 
 	#[test]
@@ -851,7 +948,7 @@ mod tests {
 		tag_name = "v1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(read(&dir.path().join("outpost.lock")).is_ok());
+		assert!(Locks::read(&[_config(dir.path().join("outpost.lock"))]).is_ok());
 	}
 
 	#[test]
@@ -877,7 +974,7 @@ mod tests {
 		tag_name = "v1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = read(&dir.path().join("outpost.lock")).err().unwrap();
+		let error = Locks::read(&[_config(dir.path().join("outpost.lock"))]).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingInstallPath { .. }));
 		assert!(error.to_string().contains("github:owner/repo.js@1.0.0"), "{error}");
 		assert!(error.to_string().contains("github:owner/repo-js@1.0.0"), "{error}");
@@ -906,7 +1003,7 @@ mod tests {
 		tag_name = "1.0.0"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = read(&dir.path().join("outpost.lock")).err().unwrap();
+		let error = Locks::read(&[_config(dir.path().join("outpost.lock"))]).err().unwrap();
 		assert!(matches!(error, LockError::ConflictingVersion { .. }));
 		assert!(error.to_string().contains("shared by versions '1.0.0' and 'v1.0.0'"), "{error}");
 	}
@@ -928,7 +1025,7 @@ mod tests {
 			})],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
-		assert_eq!(read(&dir.path().join("outpost.lock")).unwrap().tools, lock.tools);
+		assert_eq!(_read(&dir.path().join("outpost.lock")).unwrap().tools, lock.tools);
 	}
 
 	#[test]
@@ -970,7 +1067,7 @@ mod tests {
 			],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
-		let lock = read(&dir.path().join("outpost.lock")).unwrap();
+		let lock = _read(&dir.path().join("outpost.lock")).unwrap();
 		let order: Vec<Identity> = lock.tools.iter().map(LockedTool::identity).collect();
 		assert_eq!(order, vec![
 			Identity::Github(GithubIdentity {
@@ -1101,7 +1198,7 @@ mod asset_tests {
 			integrity = "{integrity}"
 			"#};
 			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-			let error = read(&dir.path().join("outpost.lock")).err().unwrap();
+			let error = _read(&dir.path().join("outpost.lock")).err().unwrap();
 			assert!(matches!(&error, LockError::InvalidIntegrity(value) if value == integrity), "{error}");
 		}
 	}
@@ -1125,7 +1222,7 @@ mod asset_tests {
 		integrity = ""
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let lock = read(&dir.path().join("outpost.lock")).unwrap();
+		let lock = _read(&dir.path().join("outpost.lock")).unwrap();
 		let asset = lock.tools[0].asset_for(LockTarget::X86_64LinuxGnu).unwrap();
 		assert_eq!((lock.tools[0].version(), asset.digest()), ("v24.1.0", None));
 	}
@@ -1149,7 +1246,7 @@ mod asset_tests {
 		integrity = "sha256:{sha256}"
 		"#, sha256 = "0".repeat(64)};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(read(&dir.path().join("outpost.lock")), Err(LockError::MissingTargets(_))));
+		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::MissingTargets(_))));
 	}
 
 	#[test]
@@ -1178,7 +1275,7 @@ mod asset_tests {
 		integrity = "sha256:{sha256}"
 		"#, sha256 = "0".repeat(64)};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = read(&dir.path().join("outpost.lock")).err().unwrap();
+		let error = _read(&dir.path().join("outpost.lock")).err().unwrap();
 		let duplicate = matches!(error, LockError::DuplicateTarget { target, .. } if target == LockTarget::Aarch64Macos);
 		assert!(duplicate, "{error}");
 		assert!(error.to_string().contains("target aarch64-macos of 'core:node@24'"), "{error}");
