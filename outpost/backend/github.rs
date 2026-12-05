@@ -8,9 +8,9 @@ use semver::Version as Semver;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::_asset_selection::{Target, select_with};
-use super::_backend::{ArchiveFormat, PATH_SEGMENT};
-use crate::tools::archive::{GithubResolution, ToolResolution};
+use super::_asset_selection::select_with;
+use super::_backend::PATH_SEGMENT;
+use crate::tools::lock::{self, GithubAsset, GithubLock, LockTarget};
 use crate::tools::tool_request::GithubRequest;
 use crate::tools::version::{Prefix, Version, split_lane, tag_version};
 
@@ -25,16 +25,39 @@ impl GithubBackend {
 		}
 	}
 
-	pub(crate) async fn resolve(&self, req: &GithubRequest) -> Result<ToolResolution, GithubError> {
+	pub(crate) async fn resolve(&self, req: &GithubRequest) -> Result<GithubLock, GithubError> {
 		let release = self._select_release(&req.full_name, &req.lane, &req.version).await?;
-		let (url, size, format, sha256) = self._select_asset(&req.full_name, &release)?;
-		Ok(ToolResolution::Github(GithubResolution {
+		let assets = lock::select_assets(
+			&LockTarget::ALL,
+			|target| {
+				let (index, _, format) = select_with(release.assets.iter().map(|asset| asset.name.as_str()), &target.target())?;
+				let asset = &release.assets[index];
+				// older github servers omit the digest and newer ones write 'sha256:<hex>'
+				let integrity = asset.digest.as_deref().filter(|digest| digest.starts_with("sha256:")).unwrap_or_default();
+				Some(GithubAsset {
+					targets: vec![target],
+					url: asset.browser_download_url.clone(),
+					size: asset.size,
+					format,
+					integrity: integrity.to_owned(),
+				})
+			},
+			|asset| (asset.url.as_str(), &mut asset.targets),
+		);
+		if assets.is_empty() {
+			return Err(GithubError::NoAsset {
+				full_name: req.full_name.clone(),
+				tag: release.tag_name,
+			});
+		}
+		Ok(GithubLock {
+			api_url: req.api_url.clone(),
+			full_name: req.full_name.clone(),
+			lane: req.lane.clone(),
+			requested: req.version.clone(),
 			tag_name: release.tag_name,
-			url,
-			size,
-			format,
-			sha256,
-		}))
+			assets,
+		})
 	}
 
 	async fn _select_release(&self, full_name: &str, lane: &str, version: &Version) -> Result<GithubRelease, GithubError> {
@@ -119,24 +142,6 @@ impl GithubBackend {
 			}
 		}
 	}
-
-	fn _select_asset(&self, full_name: &str, release: &GithubRelease) -> Result<(String, u64, ArchiveFormat, String), GithubError> {
-		let target = &self.client.options.target;
-		let (asset, format) = select_with(release.assets.iter().map(|asset| asset.name.as_str()), target)
-			.and_then(|(index, _, format)| release.assets.get(index).map(|asset| (asset, format)))
-			.ok_or_else(|| GithubError::NoAsset {
-				full_name: full_name.to_owned(),
-				tag: release.tag_name.clone(),
-			})?;
-		// older github servers omit the digest and newer ones write 'sha256:<hex>'
-		let digest = asset
-			.digest
-			.as_deref()
-			.and_then(|value| value.strip_prefix("sha256:"))
-			.unwrap_or_default()
-			.to_owned();
-		Ok((asset.browser_download_url.clone(), asset.size, format, digest))
-	}
 }
 
 fn _pick_latest_release(releases: Vec<GithubRelease>, lane: &str) -> Option<GithubRelease> {
@@ -217,7 +222,6 @@ pub(crate) struct GithubOptions {
 	api_url: String,
 	api_version: String,
 	token: Option<String>,
-	target: Target,
 }
 
 impl GithubOptions {
@@ -244,7 +248,6 @@ impl Default for GithubOptions {
 			api_url: "https://api.github.com".to_owned(),
 			api_version: "2026-03-10".to_owned(),
 			token: None,
-			target: Target::current(),
 		}
 	}
 }
@@ -316,11 +319,11 @@ pub(crate) struct GithubRelease {
 	pub(crate) tag_name: String,
 	draft: bool,
 	prerelease: bool,
-	assets: Vec<GithubAsset>,
+	assets: Vec<GithubReleaseAsset>,
 }
 
 #[derive(Deserialize)]
-struct GithubAsset {
+struct GithubReleaseAsset {
 	name: String,
 	browser_download_url: String,
 	size: u64,
@@ -381,20 +384,16 @@ mod tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
+	use crate::backend::_backend::ArchiveFormat;
 	use crate::backend::_fixtures::read_or_record;
 
 	fn http() -> Client {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
 	}
 
-	fn _target(os: &'static str, arch: &'static str, libc: &'static str) -> Target {
-		Target { os, arch, libc }
-	}
-
 	fn _backend(server: &MockServer) -> GithubBackend {
 		GithubBackend::new(http(), GithubOptions {
 			api_url: server.uri(),
-			target: _target("linux", "x86_64", "gnu"),
 			..GithubOptions::default()
 		})
 	}
@@ -475,12 +474,28 @@ mod tests {
 		let backend = _backend(&server);
 		let res = backend.resolve(&_request("cli/cli", "latest")).await.unwrap();
 		let release: GithubRelease = serde_json::from_str(&body).unwrap();
-		let asset = release.assets.iter().find(|asset| asset.name == "gh_2.103.3_linux_amd64.tar.gz").unwrap();
-		assert_eq!(res.version(), "v2.103.3");
-		assert_eq!(res.url(), asset.browser_download_url);
-		assert_eq!(res.size(), asset.size);
-		assert_eq!(res.format(), &ArchiveFormat::TarGz);
-		assert_eq!(Some(res.checksum()), asset.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:")));
+		let locked = |name: &str, targets: &[LockTarget], format: ArchiveFormat| {
+			let asset = release.assets.iter().find(|asset| asset.name == name).unwrap();
+			GithubAsset {
+				targets: targets.to_vec(),
+				url: asset.browser_download_url.clone(),
+				size: asset.size,
+				format,
+				integrity: asset.digest.clone().unwrap(),
+			}
+		};
+		// every supported target gets an asset and the linux archives also serve musl
+		#[rustfmt::skip]
+		let expected = [
+			locked("gh_2.103.3_linux_amd64.tar.gz", &[LockTarget::X86_64LinuxGnu, LockTarget::X86_64LinuxMusl], ArchiveFormat::TarGz),
+			locked("gh_2.103.3_linux_arm64.tar.gz", &[LockTarget::Aarch64LinuxGnu, LockTarget::Aarch64LinuxMusl], ArchiveFormat::TarGz),
+			locked("gh_2.103.3_macOS_amd64.zip", &[LockTarget::X86_64Macos], ArchiveFormat::Zip),
+			locked("gh_2.103.3_macOS_arm64.zip", &[LockTarget::Aarch64Macos], ArchiveFormat::Zip),
+			locked("gh_2.103.3_windows_amd64.zip", &[LockTarget::X86_64WindowsMsvc], ArchiveFormat::Zip),
+			locked("gh_2.103.3_windows_arm64.zip", &[LockTarget::Aarch64WindowsMsvc], ArchiveFormat::Zip),
+		];
+		assert_eq!(res.tag_name, "v2.103.3");
+		assert_eq!(res.assets, expected);
 	}
 
 	#[tokio::test]
@@ -494,15 +509,7 @@ mod tests {
 			.await;
 		let backend = _backend(&server);
 		let res = backend.resolve(&_request("google/magika", "cli-latest")).await.unwrap();
-		assert_eq!(res.version(), "cli-latest");
-		// magika publishes no 32-bit linux archive
-		let backend = GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
-			target: _target("linux", "x86", "gnu"),
-			..GithubOptions::default()
-		});
-		let error = backend.resolve(&_request("google/magika", "cli-latest")).await.err().unwrap();
-		assert!(matches!(error, GithubError::NoAsset { .. }), "{error}");
+		assert_eq!(res.tag_name, "cli-latest");
 	}
 
 	#[tokio::test]
@@ -524,7 +531,7 @@ mod tests {
 			.await;
 		let backend = _backend(&server);
 		let res = backend.resolve(&_request("google/magika", "cli/latest")).await.unwrap();
-		assert_eq!(res.version(), "cli/v1.1.0");
+		assert_eq!(res.tag_name, "cli/v1.1.0");
 		server.verify().await;
 	}
 
@@ -565,7 +572,7 @@ mod tests {
 			("0", "v0.12.0"),
 		] {
 			let res = backend.resolve(&_request("cli/cli", prefix)).await.unwrap();
-			assert_eq!(res.version(), expected, "{prefix}");
+			assert_eq!(res.tag_name, expected, "{prefix}");
 		}
 
 		for prefix in ["3", "2.999"] {
@@ -588,7 +595,7 @@ mod tests {
 		let backend = _backend(&server);
 		for (version, expected) in [("cli/1", "cli/v1.1.0"), ("cli/1.0", "cli/v1.0.2"), ("cli/0.1", "cli/v0.1.4")] {
 			let res = backend.resolve(&_request("google/magika", version)).await.unwrap();
-			assert_eq!(res.version(), expected, "{version}");
+			assert_eq!(res.tag_name, expected, "{version}");
 		}
 		// python releases match their lane but publish no archive
 		for version in ["python-1", "python-0.6"] {
@@ -620,11 +627,12 @@ mod tests {
 		let res = backend.resolve(&_request("cli/cli", "=2.102.1")).await.unwrap();
 		let release: GithubRelease = serde_json::from_str(&body).unwrap();
 		let asset = release.assets.iter().find(|asset| asset.name == "gh_2.102.1_linux_amd64.tar.gz").unwrap();
-		assert_eq!(res.version(), "v2.102.1");
-		assert_eq!(res.url(), asset.browser_download_url);
-		assert_eq!(res.size(), asset.size);
-		assert_eq!(res.format(), &ArchiveFormat::TarGz);
-		assert_eq!(Some(res.checksum()), asset.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:")));
+		let locked = res.assets.iter().find(|locked| locked.targets.contains(&LockTarget::X86_64LinuxGnu)).unwrap();
+		assert_eq!(res.tag_name, "v2.102.1");
+		assert_eq!(locked.url, asset.browser_download_url);
+		assert_eq!(locked.size, asset.size);
+		assert_eq!(locked.format, ArchiveFormat::TarGz);
+		assert_eq!(Some(&locked.integrity), asset.digest.as_ref());
 	}
 
 	#[tokio::test]
@@ -643,7 +651,7 @@ mod tests {
 			.await;
 		let backend = _backend(&server);
 		let res = backend.resolve(&_request("google/magika", "=cli/1.0.2")).await.unwrap();
-		assert_eq!(res.version(), "cli/v1.0.2");
+		assert_eq!(res.tag_name, "cli/v1.0.2");
 	}
 }
 

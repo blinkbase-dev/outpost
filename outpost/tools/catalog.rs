@@ -2,11 +2,12 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use super::lock::{Identity, LockedTool, Locks};
+use super::lock::{Identity, LockTarget, LockedTool, Locks};
 use super::tool_request::ToolRequest;
 
 // builds identity indexes for config requests on demand
 pub(crate) struct Catalog<'a> {
+	target: LockTarget,
 	locks: &'a Locks,
 	requests: &'a [ToolRequest],
 	requests_by_identity: OnceCell<HashMap<(&'a PathBuf, Identity), Vec<&'a ToolRequest>>>,
@@ -14,13 +15,18 @@ pub(crate) struct Catalog<'a> {
 }
 
 impl<'a> Catalog<'a> {
-	pub(crate) fn new(locks: &'a Locks, requests: &'a [ToolRequest]) -> Self {
+	pub(crate) fn new(target: LockTarget, locks: &'a Locks, requests: &'a [ToolRequest]) -> Self {
 		Self {
+			target,
 			locks,
 			requests,
 			requests_by_identity: OnceCell::new(),
 			installations: OnceCell::new(),
 		}
+	}
+
+	pub(crate) fn target(&self) -> LockTarget {
+		self.target
 	}
 
 	pub(crate) fn locks(&self) -> &'a Locks {
@@ -43,7 +49,7 @@ impl<'a> Catalog<'a> {
 		index.get(&(lock_path, identity)).map_or(&[], Vec::as_slice)
 	}
 
-	// a request is pinned only by the row in its own lock
+	// a request is pinned only by the entry in its own lock
 	pub(crate) fn lock_for(&self, lock_path: &PathBuf, identity: Identity) -> Option<&'a LockedTool> {
 		self.locks.get(lock_path, &identity)
 	}
@@ -53,10 +59,10 @@ impl<'a> Catalog<'a> {
 			let mut items_by_path: BTreeMap<PathBuf, Vec<InstallationItem<'a>>> = BTreeMap::new();
 			for (path, lock) in self.locks.iter() {
 				for tool in &lock.tools {
-					// only requests pinned by this lock own its row
+					// only requests pinned by this lock own its entry
 					let requests = self.requests_for(path, tool.identity()).to_vec();
 					items_by_path
-						.entry(tool.install_path())
+						.entry(tool.install_path(self.target))
 						.or_default()
 						.push(InstallationItem { locked: tool, requests });
 				}
@@ -119,7 +125,7 @@ mod tests {
 	fn looks_up_requests_and_lock_rows_by_identity() {
 		let request = _request("1.0.0");
 		let locks = _locks(vec![_locked("1.0.0", "v1.0.0")]);
-		let catalog = Catalog::new(&locks, std::slice::from_ref(&request));
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, std::slice::from_ref(&request));
 		assert_eq!(catalog.requests_for(&request.lock_path, request.tool.identity()).len(), 1);
 		assert!(catalog.lock_for(&request.lock_path, request.tool.identity()).is_some());
 		let missing = _request("2.0.0");
@@ -131,7 +137,7 @@ mod tests {
 	fn groups_installation_items_by_install_path() {
 		let locks = _locks(vec![_locked("latest", "v1.0.0"), _locked("1.0.0", "v1.0.0"), _locked("2.0.0", "v2.0.0")]);
 		let requests = [_request("latest"), _request("1.0.0")];
-		let catalog = Catalog::new(&locks, &requests);
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &requests);
 		let installations = catalog.installations_by_path();
 		assert_eq!(installations.len(), 2);
 		let shared = installations.get(Path::new("github_owner_repo/1.0.0")).unwrap();

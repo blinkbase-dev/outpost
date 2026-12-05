@@ -7,15 +7,15 @@ use super::tool_request::RequestedTool;
 
 pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 	let requests = catalog.requests();
-	let mut requested_rows = HashSet::with_capacity(requests.len());
+	let mut requested_entries = HashSet::with_capacity(requests.len());
 	let mut requested = Vec::with_capacity(requests.len());
 	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(requests.len());
 	for request in requests {
 		let identity = request.tool.identity();
-		requested_rows.insert((&request.lock_path, identity.clone()));
+		requested_entries.insert((&request.lock_path, identity.clone()));
 		let (install_state, version) = match catalog.lock_for(&request.lock_path, identity) {
 			Some(locked) => {
-				let install_state = if _installed_cached(&mut checked, tools_dir, locked.install_path()) {
+				let install_state = if _installed_cached(&mut checked, tools_dir, locked.install_path(catalog.target())) {
 					InstallState::Installed
 				} else {
 					InstallState::Missing
@@ -35,7 +35,7 @@ pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 	let mut unrequested = Vec::new();
 	for (path, lock) in catalog.locks().iter() {
 		for tool in &lock.tools {
-			if !requested_rows.contains(&(path, tool.identity())) {
+			if !requested_entries.contains(&(path, tool.identity())) {
 				unrequested.push(tool.clone());
 			}
 		}
@@ -74,7 +74,7 @@ mod tests {
 
 	use super::*;
 	use crate::config::loader::ConfigScope;
-	use crate::tools::lock::{GithubLock, Lock, Locks};
+	use crate::tools::lock::{GithubLock, Lock, LockTarget, Locks};
 	use crate::tools::tool_request::{GithubRequest, ToolRequest};
 	use crate::tools::version::Version;
 
@@ -128,7 +128,7 @@ mod tests {
 				}),
 			},
 		];
-		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
+		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![
 			ToolStatus {
 				origin: PathBuf::from("outpost.toml"),
@@ -192,7 +192,7 @@ mod tests {
 				rename_shims: None,
 			}),
 		}];
-		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
+		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![ToolStatus {
 			origin: PathBuf::from("outpost.toml"),
 			install_state: InstallState::Missing,
@@ -226,7 +226,7 @@ mod tests {
 			})],
 		};
 		let expected = lock.tools.clone();
-		let report = report(&Catalog::new(&_locks(lock), &[]), &tools);
+		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &[]), &tools);
 		assert!(report.requested.is_empty());
 		assert_eq!(report.unrequested, expected);
 	}
@@ -277,7 +277,7 @@ mod tests {
 				}),
 			},
 		];
-		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
+		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![
 			ToolStatus {
 				origin: PathBuf::from("system/outpost.toml"),
@@ -366,7 +366,7 @@ mod tests {
 				}),
 			},
 		];
-		let report = report(&Catalog::new(&_locks(lock), &requests), &tools);
+		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested.len(), 2);
 		for status in &report.requested {
 			assert_eq!(status.install_state, InstallState::Installed);
