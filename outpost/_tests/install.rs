@@ -184,7 +184,7 @@ mod github {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
-		assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
+		assert!(stdout.contains("github:owner/repo@v1.0.0"), "{stdout}");
 		// the binary is extracted into the origin/repo/tag directory
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let installed = fixture.config_dir.join("tools").join(&install_path).join(binary);
@@ -273,8 +273,8 @@ mod github {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
-		assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
-		assert!(stdout.contains("github:owner/repo v2.0.0"), "{stdout}");
+		assert!(stdout.contains("github:owner/repo@v1.0.0"), "{stdout}");
+		assert!(stdout.contains("github:owner/repo@v2.0.0"), "{stdout}");
 		// each version is extracted into its own directory
 		let one_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let two_path = _install_path(&api_url, "owner_repo", "2.0.0");
@@ -357,7 +357,7 @@ mod github {
 		let output = fixture.run(None);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
-		assert!(stderr.contains("github:owner/repo =1.0.0: no release found"), "{stderr}");
+		assert!(stderr.contains(&format!("github:owner/repo@=1.0.0 ({api_url}): no release found")), "{stderr}");
 		// a failed resolve names every config that requested the tool
 		let system = std::fs::canonicalize(fixture.config_dir.join("outpost.toml")).unwrap().display().to_string();
 		let dev = std::fs::canonicalize(fixture.config_dir.join("outpost.dev.toml"))
@@ -460,7 +460,7 @@ mod java {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
-		assert!(stdout.contains("core:java temurin-21.0.13.1+2"), "{stdout}");
+		assert!(stdout.contains("core:java@temurin-21.0.13.1+2"), "{stdout}");
 		// the jdk directory is stripped so the binaries sit under the install path
 		let install_dir = fixture.config_dir.join("tools/core_java/temurin_21.0.13.1+2");
 		assert_eq!(std::fs::read(install_dir.join(java)).unwrap(), b"java 21.0.13.1+2".as_slice());
@@ -575,7 +575,7 @@ mod node {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
-		assert!(stdout.contains("core:node v26.13.1"), "{stdout}");
+		assert!(stdout.contains("core:node@v26.13.1"), "{stdout}");
 		// the wrapper directory is stripped so the binary sits under the install path
 		let installed = fixture.config_dir.join("tools/core_node/26.13.1").join(binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"node 26.13.1".as_slice());
@@ -705,7 +705,7 @@ mod python {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
-		assert!(stdout.contains("core:python 3.13.5"), "{stdout}");
+		assert!(stdout.contains("core:python@3.13.5"), "{stdout}");
 		// the python directory is stripped so the binary sits under the install path
 		let installed = fixture.config_dir.join("tools/core_python/3.13.5+20261124").join(binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"python 3.13.5".as_slice());
@@ -1319,7 +1319,7 @@ mod rename_shims {
 		// origins do not merge, so both artifacts are installed
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		assert_eq!(stdout.lines().count(), 2, "{stdout}");
-		assert!(stdout.contains("github:owner/repo v1.0.0"), "{stdout}");
+		assert!(stdout.contains("github:owner/repo@v1.0.0"), "{stdout}");
 		let one_path = _install_path(&one_url, "owner_repo", "1.0.0");
 		let two_path = _install_path(&two_url, "owner_repo", "1.0.0");
 		let tools = fixture.config_dir.join("tools");

@@ -12,6 +12,7 @@ use super::_backend::ArchiveFormat;
 use super::github::tag_component;
 use crate::tools::lock::{self, JavaAsset, JavaLock, LockTarget};
 use crate::tools::tool_request::JavaRequest;
+use crate::tools::tool_spec::JavaIdentity;
 use crate::tools::version::Version;
 
 pub(crate) struct JavaBackend {
@@ -115,8 +116,10 @@ impl TemurinBackend {
 			return Err(JavaError::NoAsset(version));
 		}
 		Ok(JavaLock {
-			distribution: req.distribution,
-			requested: req.version.clone(),
+			identity: JavaIdentity {
+				distribution: req.distribution,
+				requested: req.version.clone(),
+			},
 			version,
 			assets,
 		})

@@ -12,6 +12,7 @@ use super::_asset_selection::select_with;
 use super::github::tag_component;
 use crate::tools::lock::{self, LockTarget, NodeAsset, NodeLock};
 use crate::tools::tool_request::NodeRequest;
+use crate::tools::tool_spec::NodeIdentity;
 use crate::tools::version::{Version, tag_version};
 
 pub(crate) struct NodeBackend {
@@ -68,7 +69,9 @@ impl NodeBackend {
 			asset.size = size;
 		}
 		Ok(NodeLock {
-			requested: req.version.clone(),
+			identity: NodeIdentity {
+				requested: req.version.clone(),
+			},
 			version: release.version,
 			assets,
 		})

@@ -13,6 +13,7 @@ use super::_backend::ArchiveFormat;
 use super::github::tag_component;
 use crate::tools::lock::{self, LockTarget, PythonAsset, PythonLock};
 use crate::tools::tool_request::PythonRequest;
+use crate::tools::tool_spec::PythonIdentity;
 use crate::tools::version::Version;
 
 pub(crate) struct PythonBackend {
@@ -92,9 +93,11 @@ impl PythonBackend {
 			asset.size = size;
 		}
 		Ok(PythonLock {
-			variant: req.variant,
-			x86_64_level: req.x86_64_level,
-			requested: req.version.clone(),
+			identity: PythonIdentity {
+				variant: req.variant,
+				x86_64_level: req.x86_64_level,
+				requested: req.version.clone(),
+			},
 			version,
 			build,
 			assets,
@@ -138,9 +141,9 @@ pub(crate) fn install_path(target: LockTarget, variant: PythonVariant, x86_64_le
 }
 
 pub(crate) fn asset_for(target: LockTarget, lock: &PythonLock) -> Result<Option<PythonAsset>, PythonError> {
-	let x86_64_level = lock.x86_64_level.for_target(target);
+	let x86_64_level = lock.identity.x86_64_level.for_target(target);
 	if !x86_64_level.supported() {
-		return Err(PythonError::UnsupportedCpu(lock.x86_64_level));
+		return Err(PythonError::UnsupportedCpu(lock.identity.x86_64_level));
 	}
 	Ok(
 		lock
@@ -159,12 +162,19 @@ pub(crate) fn search_paths(variant: PythonVariant) -> Vec<PathBuf> {
 	}
 }
 
-// names a variant the way its config key does
-pub(crate) fn full_name(variant: PythonVariant) -> String {
-	match variant {
-		PythonVariant::Default => "python".to_owned(),
-		variant => format!("python+{variant}"),
+// core:python@3.15, core:python+freethreaded@3.15 (x86_64 v3)
+pub(crate) fn display_name(variant: PythonVariant, version: Option<&dyn fmt::Display>, x86_64_level: PythonX86_64Level) -> String {
+	let mut name = match variant {
+		PythonVariant::Default => "core:python".to_owned(),
+		variant => format!("core:python+{variant}"),
+	};
+	if let Some(version) = version {
+		name = format!("{name}@{version}");
 	}
+	if x86_64_level != PythonX86_64Level::V1 {
+		name = format!("{name} (x86_64 {x86_64_level})");
+	}
+	name
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

@@ -2,8 +2,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use super::lock::{Identity, LockedTool};
-use super::tool_spec::{ParseVersionError, ToolKey, parse_github_version, parse_java_version, parse_plain_version};
+use super::tool_spec::{
+	GithubIdentity,
+	Identity,
+	JavaIdentity,
+	NodeIdentity,
+	ParseVersionError,
+	PythonIdentity,
+	ToolKey,
+	parse_github_version,
+	parse_java_version,
+	parse_plain_version,
+};
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
 use crate::backend::python::{PythonVariant, PythonX86_64Level};
@@ -44,22 +54,24 @@ pub(crate) enum RequestedTool {
 impl RequestedTool {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
-			Self::Github(req) => Identity::Github {
+			Self::Github(req) => Identity::Github(GithubIdentity {
 				api_url: req.api_url.clone(),
 				full_name: req.full_name.clone(),
 				lane: req.lane.clone(),
-				version: req.version.clone(),
-			},
-			Self::Java(req) => Identity::Java {
+				requested: req.version.clone(),
+			}),
+			Self::Java(req) => Identity::Java(JavaIdentity {
 				distribution: req.distribution,
-				version: req.version.clone(),
-			},
-			Self::Node(req) => Identity::Node { version: req.version.clone() },
-			Self::Python(req) => Identity::Python {
+				requested: req.version.clone(),
+			}),
+			Self::Node(req) => Identity::Node(NodeIdentity {
+				requested: req.version.clone(),
+			}),
+			Self::Python(req) => Identity::Python(PythonIdentity {
 				variant: req.variant,
 				x86_64_level: req.x86_64_level,
-				version: req.version.clone(),
-			},
+				requested: req.version.clone(),
+			}),
 		}
 	}
 
@@ -69,26 +81,6 @@ impl RequestedTool {
 			Self::Java(req) => &req.search_paths,
 			Self::Node(req) => &req.search_paths,
 			Self::Python(req) => &req.search_paths,
-		}
-	}
-
-	pub(crate) fn install_prefix_matches(&self, other: &Self) -> bool {
-		match (self, other) {
-			(Self::Github(req), Self::Github(other)) => req.api_url == other.api_url && req.full_name == other.full_name,
-			(Self::Java(_), Self::Java(_)) => true,
-			(Self::Node(_), Self::Node(_)) => true,
-			(Self::Python(_), Self::Python(_)) => true,
-			_ => false,
-		}
-	}
-
-	pub(crate) fn install_prefix_matches_locked(&self, locked: &LockedTool) -> bool {
-		match (self, locked) {
-			(Self::Github(req), LockedTool::Github(lock)) => req.api_url == lock.api_url && req.full_name == lock.full_name,
-			(Self::Java(_), LockedTool::Java(_)) => true,
-			(Self::Node(_), LockedTool::Node(_)) => true,
-			(Self::Python(_), LockedTool::Python(_)) => true,
-			_ => false,
 		}
 	}
 

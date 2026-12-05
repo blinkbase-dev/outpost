@@ -37,6 +37,7 @@ impl Fixture {
 		version = 1
 		[[shims.{shim}]]
 		backend = "github"
+		api_url = ""
 		full_name = "owner/repo"
 		lane = ""
 		requested = "1.2.3"
@@ -72,6 +73,7 @@ version = 1
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "owner/repo"
 lane = ""
 requested = "1.2.3"

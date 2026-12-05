@@ -204,6 +204,7 @@ tag_name = "v1.0.0"
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "b/repo"
 lane = ""
 requested = "1"
@@ -268,6 +269,7 @@ tag_name = "v1.0.0"
 
 [[tool]]
 backend = "github"
+api_url = ""
 full_name = "b/repo"
 lane = ""
 requested = "1"
@@ -329,6 +331,7 @@ mod force {
 
 	[[tool]]
 	backend = "github"
+	api_url = ""
 	full_name = "a/repo"
 	lane = ""
 	requested = "1"
@@ -394,6 +397,7 @@ mod search_paths {
 
 	[[tool]]
 	backend = "github"
+	api_url = ""
 	full_name = "a/repo"
 	lane = ""
 	requested = "1"
@@ -513,6 +517,7 @@ mod exposed {
 
 	[[tool]]
 	backend = "github"
+	api_url = ""
 	full_name = "a/repo"
 	lane = ""
 	requested = "1"
@@ -637,6 +642,7 @@ mod rename_shims {
 
 	[[tool]]
 	backend = "github"
+	api_url = ""
 	full_name = "a/repo"
 	lane = ""
 	requested = "1"

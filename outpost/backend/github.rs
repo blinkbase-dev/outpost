@@ -12,6 +12,7 @@ use super::_asset_selection::select_with;
 use super::_backend::PATH_SEGMENT;
 use crate::tools::lock::{self, GithubAsset, GithubLock, LockTarget};
 use crate::tools::tool_request::GithubRequest;
+use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::{Prefix, Version, split_lane, tag_version};
 
 pub(crate) struct GithubBackend {
@@ -51,10 +52,12 @@ impl GithubBackend {
 			});
 		}
 		Ok(GithubLock {
-			api_url: req.api_url.clone(),
-			full_name: req.full_name.clone(),
-			lane: req.lane.clone(),
-			requested: req.version.clone(),
+			identity: GithubIdentity {
+				api_url: req.api_url.clone(),
+				full_name: req.full_name.clone(),
+				lane: req.lane.clone(),
+				requested: req.version.clone(),
+			},
 			tag_name: release.tag_name,
 			assets,
 		})

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::github;
 use crate::tools::lock::{GithubAsset, GithubLock, LockedTool};
 use crate::tools::tool_request::{RequestedTool, ToolRequestSet};
+use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::Version;
 
 const CACHE_VERSION: u32 = 1;
@@ -65,10 +66,12 @@ impl ResolutionCache {
 					.find(|entry| entry.lane == req.lane && entry.requested == req.version && now.saturating_sub(entry.resolved_at) < RESOLUTION_TTL)
 					.map(|entry| {
 						LockedTool::Github(GithubLock {
-							api_url: req.api_url.clone(),
-							full_name: req.full_name.clone(),
-							lane: req.lane.clone(),
-							requested: req.version.clone(),
+							identity: GithubIdentity {
+								api_url: req.api_url.clone(),
+								full_name: req.full_name.clone(),
+								lane: req.lane.clone(),
+								requested: req.version.clone(),
+							},
 							tag_name: entry.tag_name.clone(),
 							assets: entry.assets.clone(),
 						})

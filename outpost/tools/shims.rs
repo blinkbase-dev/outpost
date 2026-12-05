@@ -273,34 +273,28 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 				match item.locked {
 					LockedTool::Github(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Github(GithubShim {
-							api_url: lock.api_url.clone(),
-							full_name: lock.full_name.clone(),
-							lane: lock.lane.clone(),
-							requested: lock.requested.clone(),
+							identity: lock.identity.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
 					}
 					LockedTool::Java(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Java(JavaShim {
-							distribution: lock.distribution,
-							requested: lock.requested.clone(),
+							identity: lock.identity.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
 					}
 					LockedTool::Node(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Node(NodeShim {
-							requested: lock.requested.clone(),
+							identity: lock.identity.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
 					}
 					LockedTool::Python(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Python(PythonShim {
-							variant: lock.variant,
-							x86_64_level: lock.x86_64_level,
-							requested: lock.requested.clone(),
+							identity: lock.identity.clone(),
 							install_path: install_path.to_path_buf(),
 							binary: binary.to_path_buf(),
 						}));
@@ -312,12 +306,12 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 	// this loop compares tools, not binaries, so exec must pick the real binary
 	// at run time for versions that share a name with different layouts
 	for (name, entries) in &shims {
-		// a name provided by more than one tool cannot be shimmed unambiguously
-		let mut tools: HashSet<String> = HashSet::new();
+		// a name provided by more than one family cannot be shimmed unambiguously
+		let mut families: HashSet<String> = HashSet::new();
 		for entry in entries {
-			tools.insert(entry.identity().identity_key());
+			families.insert(entry.identity().family_key());
 		}
-		if tools.len() > 1 || conflicts.contains_key(name) {
+		if families.len() > 1 || conflicts.contains_key(name) {
 			conflicts
 				.entry(name.clone())
 				.or_default()
