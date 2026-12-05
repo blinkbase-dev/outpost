@@ -130,8 +130,8 @@ fn _exposed_binaries(items: &[InstallationItem<'_>], binaries: &mut Vec<PathBuf>
 			continue;
 		}
 		let identity = request.tool.identity();
-		if warned.insert((request.origin.clone(), identity.clone(), *pattern)) {
-			eprintln!("warning: no binary matches '{pattern}' in {identity}\n  from {}", request.origin.display());
+		if warned.insert((request.config_path.clone(), identity.clone(), *pattern)) {
+			eprintln!("warning: no binary matches '{pattern}' in {identity}\n  from {}", request.config_path.display());
 		}
 	}
 	Ok(())

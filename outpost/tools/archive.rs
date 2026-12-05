@@ -294,13 +294,21 @@ impl ToolResolutionSet {
 			if let Some(owners) = locked_by_install_path.get(install_path.as_path()) {
 				for &locked in owners {
 					if !request_set.tool.install_prefix_matches_locked(locked) {
-						let sources: String = request_set.origins.iter().map(|origin| format!("\n  from {}", origin.display())).collect();
+						let sources: String = request_set
+							.config_paths
+							.iter()
+							.map(|config_path| format!("\n  from {}", config_path.display()))
+							.collect();
 						let (path, incoming, existing) = (install_path.display(), request_set.tool.identity(), locked.identity());
 						return Err(format!("install path '{path}' is shared by '{existing}' and '{incoming}'{sources}").into());
 					}
 					let (tag_name, locked_tag) = (resolution.tool.version(), locked.version());
 					if locked_tag != tag_name {
-						let sources: String = request_set.origins.iter().map(|origin| format!("\n  from {}", origin.display())).collect();
+						let sources: String = request_set
+							.config_paths
+							.iter()
+							.map(|config_path| format!("\n  from {}", config_path.display()))
+							.collect();
 						let path = install_path.display();
 						return Err(format!("install path '{path}' is shared by tags '{tag_name}' and '{locked_tag}'{sources}").into());
 					}
@@ -341,8 +349,8 @@ impl ToolResolutionSet {
 			.requests
 			.iter()
 			.chain(std::iter::once(request_set))
-			.flat_map(|request_set| &request_set.origins)
-			.map(|origin| format!("\n  from {}", origin.display()))
+			.flat_map(|request_set| &request_set.config_paths)
+			.map(|config_path| format!("\n  from {}", config_path.display()))
 			.collect()
 	}
 }
@@ -382,7 +390,7 @@ mod install_parallel_tests {
 
 	fn _entry(full_name: &str, url: String, size: u64, format: ArchiveFormat, integrity: &str) -> ResolutionEntry {
 		let request = ToolRequestSet {
-			origins: Vec::new(),
+			config_paths: Vec::new(),
 			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),
@@ -887,9 +895,9 @@ mod resolution_group_tests {
 	use crate::tools::tool_request::{GithubRequest, RequestedTool};
 	use crate::tools::version::Version;
 
-	fn _entry(origin: &str, full_name: &str, version: &str, tag_name: &str) -> ResolutionEntry {
+	fn _entry(config_path: &str, full_name: &str, version: &str, tag_name: &str) -> ResolutionEntry {
 		let request = ToolRequestSet {
-			origins: vec![PathBuf::from(origin)],
+			config_paths: vec![PathBuf::from(config_path)],
 			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: String::new(),

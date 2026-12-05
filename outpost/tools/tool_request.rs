@@ -15,7 +15,7 @@ pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolReq
 	for file in files {
 		for (key, tool) in &file.config.tools {
 			requests.push(ToolRequest {
-				origin: file.path.clone(),
+				config_path: file.path.clone(),
 				scope: file.scope,
 				lock_path: file.lock_path.clone(),
 				tool: RequestedTool::parse(&file.path, key, tool)?,
@@ -27,7 +27,7 @@ pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolReq
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct ToolRequest {
-	pub(crate) origin: PathBuf,
+	pub(crate) config_path: PathBuf,
 	pub(crate) scope: ConfigScope,
 	pub(crate) lock_path: PathBuf,
 	pub(crate) tool: RequestedTool,
@@ -223,7 +223,7 @@ pub(crate) struct PythonRequest {
 
 #[derive(Clone)]
 pub(crate) struct ToolRequestSet {
-	pub(crate) origins: Vec<PathBuf>,
+	pub(crate) config_paths: Vec<PathBuf>,
 	pub(crate) lock_paths: Vec<PathBuf>,
 	pub(crate) tool: RequestedTool,
 }
@@ -236,11 +236,11 @@ impl ToolRequestSet {
 		for request in requests {
 			let key = (&request.lock_path, request.tool.identity());
 			match index.get(&key) {
-				Some(&index) => sets[index].origins.push(request.origin.clone()),
+				Some(&index) => sets[index].config_paths.push(request.config_path.clone()),
 				None => {
 					index.insert(key, sets.len());
 					sets.push(Self {
-						origins: vec![request.origin.clone()],
+						config_paths: vec![request.config_path.clone()],
 						lock_paths: vec![request.lock_path.clone()],
 						tool: request.tool.clone(),
 					});
@@ -258,7 +258,7 @@ impl ToolRequestSet {
 			let identity = set.tool.identity();
 			match index.get(&identity) {
 				Some(&index) => {
-					merged[index].origins.extend(set.origins);
+					merged[index].config_paths.extend(set.config_paths);
 					merged[index].lock_paths.extend(set.lock_paths);
 				}
 				None => {
@@ -309,7 +309,7 @@ mod tests {
 
 	pub(super) fn _request(full_name: &str, lane: &str, version: Version) -> ToolRequest {
 		ToolRequest {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
@@ -430,16 +430,16 @@ mod tests {
 		let nested = _config("project/nested/outpost.toml", nested_body);
 		assert_eq!(requests(&[system, project, nested]).unwrap(), vec![
 			ToolRequest {
-				origin: PathBuf::from("system/outpost.toml"),
+				config_path: PathBuf::from("system/outpost.toml"),
 				.._request("owner/repo", "", Version::parse("1"))
 			},
 			ToolRequest {
-				origin: PathBuf::from("project/outpost.toml"),
+				config_path: PathBuf::from("project/outpost.toml"),
 				.._request("owner/repo", "", Version::parse("2"))
 			},
 			// the same request from another file is still a separate request
 			ToolRequest {
-				origin: PathBuf::from("project/nested/outpost.toml"),
+				config_path: PathBuf::from("project/nested/outpost.toml"),
 				.._request("owner/repo", "", Version::parse("1"))
 			},
 		]);
@@ -543,7 +543,7 @@ mod java_tests {
 
 	fn _request(version: Version) -> ToolRequest {
 		ToolRequest {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Java(JavaRequest {
@@ -581,7 +581,7 @@ mod python_tests {
 
 	fn _request(variant: PythonVariant, version: Version) -> ToolRequest {
 		ToolRequest {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Python(PythonRequest {
@@ -634,19 +634,19 @@ mod requests_set_tests {
 	fn groups_requests_by_tool_and_lock() {
 		let requests = vec![
 			ToolRequest {
-				origin: PathBuf::from("a.toml"),
+				config_path: PathBuf::from("a.toml"),
 				.._request("owner/repo", "", Version::parse("1.2.3"))
 			},
 			ToolRequest {
-				origin: PathBuf::from("b.toml"),
+				config_path: PathBuf::from("b.toml"),
 				.._request("owner/repo", "", Version::parse("1.2.3"))
 			},
 			ToolRequest {
-				origin: PathBuf::from("c.toml"),
+				config_path: PathBuf::from("c.toml"),
 				.._request("owner/repo", "", Version::parse("2.0.0"))
 			},
 			ToolRequest {
-				origin: PathBuf::from("d.toml"),
+				config_path: PathBuf::from("d.toml"),
 				lock_path: PathBuf::from("other.lock"),
 				.._request("owner/repo", "", Version::parse("1.2.3"))
 			},
@@ -654,13 +654,13 @@ mod requests_set_tests {
 		let sets = ToolRequestSet::from_requests(&requests);
 		assert_eq!(sets.len(), 3);
 		assert_eq!(sets[0].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
-		assert_eq!(sets[0].origins, vec![PathBuf::from("a.toml"), PathBuf::from("b.toml")]);
+		assert_eq!(sets[0].config_paths, vec![PathBuf::from("a.toml"), PathBuf::from("b.toml")]);
 		assert_eq!(sets[0].lock_paths, vec![PathBuf::from("outpost.lock")]);
 		assert_eq!(sets[1].tool, _request("owner/repo", "", Version::parse("2.0.0")).tool);
-		assert_eq!(sets[1].origins, vec![PathBuf::from("c.toml")]);
+		assert_eq!(sets[1].config_paths, vec![PathBuf::from("c.toml")]);
 		// the same tool in another lock is checked on its own
 		assert_eq!(sets[2].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
-		assert_eq!(sets[2].origins, vec![PathBuf::from("d.toml")]);
+		assert_eq!(sets[2].config_paths, vec![PathBuf::from("d.toml")]);
 		assert_eq!(sets[2].lock_paths, vec![PathBuf::from("other.lock")]);
 	}
 }
