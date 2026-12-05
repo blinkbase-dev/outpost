@@ -336,7 +336,7 @@ mod tests {
 		let names: Vec<_> = requests
 			.iter()
 			.map(|entry| match &entry.tool {
-				RequestedTool::Github(req) => req.full_name.as_str(),
+				RequestedTool::Github(req) => req.identity.full_name.as_str(),
 				RequestedTool::Java(_) => "core:java",
 				RequestedTool::Node(_) => "core:node",
 				RequestedTool::Python(_) => "core:python",

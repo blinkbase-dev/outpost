@@ -22,14 +22,22 @@ pub(crate) fn list() -> Result<(), Error> {
 	let mut rows = Vec::with_capacity(report.requested.len() + report.unrequested.len());
 	for entry in &report.requested {
 		let (tool, requested, origin) = match &entry.tool {
-			RequestedTool::Github(req) => (format!("github:{}", req.full_name), req.version.display_with_lane(&req.lane), req.api_url.clone()),
+			RequestedTool::Github(req) => (
+				format!("github:{}", req.identity.full_name),
+				req.identity.requested.display_with_lane(&req.identity.lane),
+				req.identity.api_url.clone(),
+			),
 			RequestedTool::Java(req) => (
 				"core:java".to_owned(),
-				req.version.display_with_lane(&format!("{}-", req.distribution)),
+				req.identity.requested.display_with_lane(&format!("{}-", req.identity.distribution)),
 				String::new(),
 			),
-			RequestedTool::Node(req) => ("core:node".to_owned(), req.version.to_string(), String::new()),
-			RequestedTool::Python(req) => (python::display_name(req.variant, None, req.x86_64_level), req.version.to_string(), String::new()),
+			RequestedTool::Node(req) => ("core:node".to_owned(), req.identity.requested.to_string(), String::new()),
+			RequestedTool::Python(req) => (
+				python::display_name(req.identity.variant, None, req.identity.x86_64_level),
+				req.identity.requested.to_string(),
+				String::new(),
+			),
 		};
 		let version = match &entry.version {
 			Some(version) => match entry.install_state {

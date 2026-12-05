@@ -12,7 +12,6 @@ use super::_backend::ArchiveFormat;
 use super::github::tag_component;
 use crate::tools::lock::{self, JavaAsset, JavaLock, LockTarget};
 use crate::tools::tool_request::JavaRequest;
-use crate::tools::tool_spec::JavaIdentity;
 use crate::tools::version::Version;
 
 pub(crate) struct JavaBackend {
@@ -31,7 +30,7 @@ impl JavaBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &JavaRequest) -> Result<JavaLock, JavaError> {
-		match req.distribution {
+		match req.identity.distribution {
 			JavaDistribution::Temurin => self._temurin().resolve(req).await,
 		}
 	}
@@ -57,7 +56,8 @@ impl TemurinBackend {
 	}
 
 	async fn resolve(&self, req: &JavaRequest) -> Result<JavaLock, JavaError> {
-		let release = match &req.version {
+		let identity = &req.identity;
+		let release = match &identity.requested {
 			Version::Latest => {
 				let available: TemurinAvailableReleases = serde_json::from_str(self._available_releases().await?)?;
 				match self.client.feature_releases(available.most_recent_feature_release, 0, 1).await? {
@@ -88,7 +88,7 @@ impl TemurinBackend {
 				None => None,
 			},
 		};
-		let release = release.ok_or_else(|| JavaError::NoMatchingVersion(req.version.to_string()))?;
+		let release = release.ok_or_else(|| JavaError::NoMatchingVersion(identity.requested.to_string()))?;
 		// strips jdk- from jdk-21.0.13.1+2 and jdk from jdk8u514-b01
 		let version = release.release_name.strip_prefix("jdk").unwrap_or(&release.release_name);
 		let version = version.strip_prefix('-').unwrap_or(version).to_owned();
@@ -116,10 +116,7 @@ impl TemurinBackend {
 			return Err(JavaError::NoAsset(version));
 		}
 		Ok(JavaLock {
-			identity: JavaIdentity {
-				distribution: req.distribution,
-				requested: req.version.clone(),
-			},
+			identity: identity.clone(),
 			version,
 			assets,
 		})
@@ -382,6 +379,7 @@ mod temurin_tests {
 
 	use super::*;
 	use crate::backend::_fixtures::read_or_record;
+	use crate::tools::tool_spec::JavaIdentity;
 
 	fn http() -> Client {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
@@ -393,8 +391,10 @@ mod temurin_tests {
 
 	fn _request(version: &str) -> JavaRequest {
 		JavaRequest {
-			distribution: JavaDistribution::Temurin,
-			version: Version::parse(version),
+			identity: JavaIdentity {
+				distribution: JavaDistribution::Temurin,
+				requested: Version::parse(version),
+			},
 			search_paths: search_paths(),
 		}
 	}
