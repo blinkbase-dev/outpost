@@ -190,7 +190,7 @@ impl Locks {
 		Some(&self.lock_by_path[path].tools[*position])
 	}
 
-	// a row replaces the row of the same tool and marks the lock only when it differs
+	// an entry replaces the entry of the same tool and marks the lock only when it differs
 	pub(crate) fn upsert(&mut self, path: &PathBuf, entry: LockedTool) {
 		let (Some(lock), Some(index)) = (self.lock_by_path.get_mut(path), self.lock_by_identity.get_mut(path)) else {
 			unreachable!("every request's lock is read before install");
@@ -212,7 +212,7 @@ impl Locks {
 			let len = lock.tools.len();
 			lock.tools.retain(|tool| keep(path, tool));
 			if lock.tools.len() != len {
-				// reindex because dropped rows shift the positions after them
+				// reindex because dropped entries shift the positions after them
 				let index = self.lock_by_identity.entry(path.clone()).or_default();
 				index.clear();
 				for (position, tool) in lock.tools.iter().enumerate() {
@@ -788,7 +788,7 @@ mod locks_tests {
 		let tools = vec![first.clone(), second.clone(), third.clone()];
 		let mut locks = Locks::new(BTreeMap::from([(path.clone(), Lock { version: 1, tools })]));
 		locks.retain(|_, tool| *tool != first);
-		// the rows after the dropped one moved up so they are found at their new positions
+		// the entries after the dropped one moved up so they are found at their new positions
 		assert_eq!(locks.get(&path, &first.identity()), None);
 		assert_eq!(locks.get(&path, &second.identity()), Some(&second));
 		assert_eq!(locks.get(&path, &third.identity()), Some(&third));
@@ -800,22 +800,22 @@ mod locks_tests {
 		let untouched = tmp.path().join("untouched.lock");
 		let changed = tmp.path().join("changed.lock");
 		let registered = tmp.path().join("registered.lock");
-		let row = _locked("owner/repo", "v1.0.0");
+		let lock = _locked("owner/repo", "v1.0.0");
 		let mut locks = Locks::new(BTreeMap::from([
 			(untouched.clone(), Lock {
 				version: 1,
-				tools: vec![row.clone()],
+				tools: vec![lock.clone()],
 			}),
 			(changed.clone(), Lock::default()),
 			(registered.clone(), Lock::default()),
 		]));
 		for path in [&untouched, &changed, &registered] {
-			locks.upsert(path, row.clone());
+			locks.upsert(path, lock.clone());
 		}
 		locks.write(&[&untouched, &changed]).unwrap();
-		// an identical row leaves its lock unchanged so it is not written
+		// an identical entry leaves its lock unchanged so it is not written
 		assert!(!untouched.exists());
-		assert_eq!(read(&changed).unwrap().tools, [row]);
+		assert_eq!(read(&changed).unwrap().tools, [lock]);
 		// a registered lock is not writable so it is never written
 		assert!(!registered.exists());
 	}

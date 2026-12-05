@@ -117,7 +117,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	}
 	let failures = asset_err
 		.into_iter()
-		.map(|(request, error)| (vec![request], error))
+		.map(|(request_set, error)| (vec![request_set], error))
 		.chain(install_err.into_iter().map(|(resolution_set, error)| (resolution_set.requests, error)))
 		.collect::<Vec<_>>();
 	for (request_sets, error) in &failures {
@@ -125,7 +125,7 @@ pub(crate) fn install() -> Result<(), Error> {
 			_print_failure(request_set, error);
 		}
 	}
-	let failed = failures.iter().map(|(requests, _)| requests.len()).sum::<usize>();
+	let failed = failures.iter().map(|(request_sets, _)| request_sets.len()).sum::<usize>();
 	let mut message = (failed > 0).then(|| format!("failed to install {failed} tool(s)"));
 	// conflicts surface while indexing
 	if let Some(error) = index_err.map(Error::from).or(generate_err) {
@@ -207,9 +207,9 @@ async fn resolve_parallel(
 	for handle in handles {
 		let (request, result) = handle.await?;
 		match result {
-			Ok(item) => {
-				cache.put(&request.tool, &item);
-				resolutions.push((request, item));
+			Ok(lock) => {
+				cache.put(&request.tool, &lock);
+				resolutions.push((request, lock));
 			}
 			Err(error) => failures.push((request, error)),
 		}

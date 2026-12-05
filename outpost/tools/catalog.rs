@@ -49,7 +49,7 @@ impl<'a> Catalog<'a> {
 		index.get(&(lock_path, identity)).map_or(&[], Vec::as_slice)
 	}
 
-	// a request is pinned only by the row in its own lock
+	// a request is pinned only by the entry in its own lock
 	pub(crate) fn lock_for(&self, lock_path: &PathBuf, identity: Identity) -> Option<&'a LockedTool> {
 		self.locks.get(lock_path, &identity)
 	}
@@ -59,7 +59,7 @@ impl<'a> Catalog<'a> {
 			let mut items_by_path: BTreeMap<PathBuf, Vec<InstallationItem<'a>>> = BTreeMap::new();
 			for (path, lock) in self.locks.iter() {
 				for tool in &lock.tools {
-					// only requests pinned by this lock own its row
+					// only requests pinned by this lock own its entry
 					let requests = self.requests_for(path, tool.identity()).to_vec();
 					items_by_path
 						.entry(tool.install_path(self.target))

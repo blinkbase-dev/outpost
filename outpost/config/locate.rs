@@ -106,7 +106,7 @@ fn project_configs(cwd: &Path, config_dir: Option<&Path>, system_configs: &[Path
 		.collect()
 }
 
-// an env file gets its own lock so switching envs never prunes another env's rows
+// an env file gets its own lock so switching envs never prunes another env's entries
 pub(crate) fn lock_path(config: &Path) -> PathBuf {
 	let Some(dir) = config.parent() else {
 		unreachable!("a config path has a parent dir");

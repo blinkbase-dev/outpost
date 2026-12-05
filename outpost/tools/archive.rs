@@ -251,7 +251,7 @@ impl<R: Seek> Seek for ProgressReader<'_, R> {
 	}
 }
 
-// a locked row with the asset this host installs
+// a lock entry with the asset this host installs
 pub(crate) struct ToolResolution {
 	pub(crate) tool: LockedTool,
 	pub(crate) asset: ResolvedAsset,

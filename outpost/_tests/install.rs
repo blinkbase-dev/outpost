@@ -158,7 +158,7 @@ fn skips_installed_tools() {
 	assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
 	let second = fixture.run(None);
 	assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-	// the lock row and installed dir make the second run a no-op
+	// the lock entry and installed dir make the second run a no-op
 	assert!(second.stdout.is_empty(), "{}", String::from_utf8_lossy(&second.stdout));
 	let requests = runtime.block_on(server.received_requests()).unwrap();
 	let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
@@ -883,7 +883,7 @@ mod lock {
 		[tools]
 		"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
 		"#};
-		// the stale row is no longer requested by the registered config
+		// the stale entry is no longer requested by the registered config
 		let registered_lock = indoc! {r#"
 		version = 1
 
@@ -1329,14 +1329,14 @@ mod rename_shims {
 		for (lock_file, api_url) in [("outpost.lock", &one_url), ("outpost.dev.lock", &two_url)] {
 			let lock = std::fs::read_to_string(fixture.config_dir.join(lock_file)).unwrap();
 			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
-			let row = formatdoc! {r#"
+			let entry = formatdoc! {r#"
 			api_url = "{api_url}"
 			full_name = "owner/repo"
 			lane = ""
 			requested = "=1.0.0"
 			tag_name = "v1.0.0"
 			"#};
-			assert!(lock.contains(&row), "{lock}");
+			assert!(lock.contains(&entry), "{lock}");
 		}
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
 		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
