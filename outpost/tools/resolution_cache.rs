@@ -21,15 +21,15 @@ pub(crate) struct ResolutionCache {
 }
 
 impl ResolutionCache {
-	pub(crate) fn load(data_dir: &Path, requests: &[ToolRequestSet]) -> Self {
+	pub(crate) fn load(data_dir: &Path, request_sets: &[ToolRequestSet]) -> Self {
 		let mut cache = Self {
 			data_dir: data_dir.to_path_buf(),
 			github: HashMap::new(),
 			github_dirty: HashSet::new(),
 		};
 		let mut paths = HashSet::new();
-		for request in requests {
-			match &request.tool {
+		for request_set in request_sets {
+			match &request_set.tool {
 				RequestedTool::Github(req) => {
 					let path = github::resolution_cache_path(data_dir, &req.api_url, &req.full_name);
 					if !paths.insert(path.clone()) {
