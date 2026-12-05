@@ -71,6 +71,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	};
 	// write the lock first so a failed resolve or install keeps the resolved entries
 	_update_lock_entries(&mut locks, &lock_entries, &requests);
+	locks.check()?;
 	locks.write(&writable_locks)?;
 	if !resolve_err.is_empty() {
 		state::register_config(&mut state, &paths.system, &paths.project);
@@ -89,7 +90,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	}
 	let (resolutions, asset_err) = _resolve_from_lock(missing, target);
 	// group by install path so each tool downloads once
-	let resolutions = ToolResolutionSet::from_entries(target, resolutions, &locks)?;
+	let resolutions = ToolResolutionSet::from_entries(target, resolutions);
 	let (bar, sink) = _progress_bar(&resolutions);
 	let (installed, install_err) = runtime.block_on(archive::install_parallel(resolutions, http, downloads_dir, tools_dir, sink))?;
 	drop(bar);
