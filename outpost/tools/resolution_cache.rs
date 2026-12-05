@@ -6,10 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::_asset_selection::Target;
-use crate::backend::_backend::ArchiveFormat;
 use crate::backend::github;
-use crate::tools::archive::{GithubResolution, ToolResolution};
+use crate::tools::lock::{GithubAsset, GithubLock, LockedTool};
 use crate::tools::tool_request::{RequestedTool, ToolRequestSet};
 use crate::tools::version::Version;
 
@@ -55,31 +53,24 @@ impl ResolutionCache {
 		cache
 	}
 
-	pub(crate) fn get(&self, tool: &RequestedTool) -> Option<ToolResolution> {
+	pub(crate) fn get(&self, tool: &RequestedTool) -> Option<LockedTool> {
 		match tool {
 			RequestedTool::Github(req) => {
 				let path = github::resolution_cache_path(&self.data_dir, &req.api_url, &req.full_name);
 				let file = self.github.get(&path).filter(|file| _valid_github_file(file, &req.api_url, &req.full_name))?;
-				let target = Target::current();
 				let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 				file
 					.resolution
 					.iter()
-					.find(|entry| {
-						entry.lane == req.lane
-							&& entry.requested == req.version
-							&& entry.os == target.os
-							&& entry.arch == target.arch
-							&& entry.libc == target.libc
-							&& now.saturating_sub(entry.resolved_at) < RESOLUTION_TTL
-					})
+					.find(|entry| entry.lane == req.lane && entry.requested == req.version && now.saturating_sub(entry.resolved_at) < RESOLUTION_TTL)
 					.map(|entry| {
-						ToolResolution::Github(GithubResolution {
+						LockedTool::Github(GithubLock {
+							api_url: req.api_url.clone(),
+							full_name: req.full_name.clone(),
+							lane: req.lane.clone(),
+							requested: req.version.clone(),
 							tag_name: entry.tag_name.clone(),
-							url: entry.url.clone(),
-							size: entry.size,
-							format: entry.format.clone(),
-							sha256: entry.sha256.clone(),
+							assets: entry.assets.clone(),
 						})
 					})
 			}
@@ -88,9 +79,9 @@ impl ResolutionCache {
 	}
 
 	#[expect(clippy::single_match, reason = "more backends will add arms")]
-	pub(crate) fn put(&mut self, tool: &RequestedTool, resolution: &ToolResolution) {
-		match (tool, resolution) {
-			(RequestedTool::Github(req), ToolResolution::Github(res)) => {
+	pub(crate) fn put(&mut self, tool: &RequestedTool, lock: &LockedTool) {
+		match (tool, lock) {
+			(RequestedTool::Github(req), LockedTool::Github(res)) => {
 				let path = github::resolution_cache_path(&self.data_dir, &req.api_url, &req.full_name);
 				let invalid = self
 					.github
@@ -106,27 +97,17 @@ impl ResolutionCache {
 					full_name: req.full_name.clone(),
 					resolution: Vec::new(),
 				});
-				let target = Target::current();
 				let incoming = GithubResolutionRecord {
 					lane: req.lane.clone(),
 					requested: req.version.clone(),
-					os: target.os.to_owned(),
-					arch: target.arch.to_owned(),
-					libc: target.libc.to_owned(),
 					resolved_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
 					tag_name: res.tag_name.clone(),
-					url: res.url.clone(),
-					size: res.size,
-					format: res.format.clone(),
-					sha256: res.sha256.clone(),
+					assets: res.assets.clone(),
 				};
-				let existing = file.resolution.iter_mut().find(|existing| {
-					existing.lane == incoming.lane
-						&& existing.requested == incoming.requested
-						&& existing.os == incoming.os
-						&& existing.arch == incoming.arch
-						&& existing.libc == incoming.libc
-				});
+				let existing = file
+					.resolution
+					.iter_mut()
+					.find(|existing| existing.lane == incoming.lane && existing.requested == incoming.requested);
 				if let Some(existing) = existing {
 					*existing = incoming;
 				} else {
@@ -186,15 +167,10 @@ struct GithubCacheFile {
 struct GithubResolutionRecord {
 	lane: String,
 	requested: Version,
-	os: String,
-	arch: String,
-	libc: String,
 	resolved_at: u64,
 	tag_name: String,
-	url: String,
-	size: u64,
-	format: ArchiveFormat,
-	sha256: String, // empty when the server published no digest
+	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
+	assets: Vec<GithubAsset>,
 }
 
 #[derive(Debug)]

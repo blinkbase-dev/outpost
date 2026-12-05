@@ -1,0 +1,263 @@
+[
+	{
+		"binaries": [
+			{
+				"architecture": "x64",
+				"download_count": 181141,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "linux",
+				"package": {
+					"checksum": "005e57ee860978acfeeff1be2b30f770664fe2b941e9b803c61c76992086d107",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 181141,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 142746421
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-18T10:09:13Z"
+			},
+			{
+				"architecture": "x64",
+				"download_count": 627,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "alpine-linux",
+				"package": {
+					"checksum": "5ac34cbeed56fba0456cf94d1d8df3568ab852e196f54abf5172257f3d167dda",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_alpine-linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 627,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_alpine-linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_alpine-linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_x64_alpine-linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_alpine-linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 142014089
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-18T20:38:08Z"
+			},
+			{
+				"architecture": "aarch64",
+				"download_count": 66648,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"installer": {
+					"checksum": "3f54805362180e0cb8df754bb6447132b82a12999f60843e8d7d343957dbbe21",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.pkg.sha256.txt",
+					"download_count": 41448,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.pkg",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.pkg.json",
+					"name": "OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.pkg",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.pkg.sig",
+					"size": 138733109
+				},
+				"jvm_impl": "hotspot",
+				"os": "mac",
+				"package": {
+					"checksum": "bd5ff11de5e247372e8b27df700938bd02fe8fe81e24cd297e1daeb027d3151b",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 25200,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_mac_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 138176968
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-19T16:58:03Z"
+			},
+			{
+				"architecture": "ppc64le",
+				"download_count": 117,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "linux",
+				"package": {
+					"checksum": "7250ecc091b6b4020918dc084b3ad0ee5e7bd136a52ee9a29e85954147ebb694",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64le_linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 117,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64le_linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64le_linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_ppc64le_linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64le_linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 141093789
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-19T19:45:34Z"
+			},
+			{
+				"architecture": "aarch64",
+				"download_count": 231,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "alpine-linux",
+				"package": {
+					"checksum": "59acad2d59372019deed763257b4f0b3413399f964462bd64bbf4cf9af6e8367",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_alpine-linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 231,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_alpine-linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_alpine-linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_aarch64_alpine-linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_alpine-linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 140796535
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-20T09:13:47Z"
+			},
+			{
+				"architecture": "s390x",
+				"download_count": 59,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "linux",
+				"package": {
+					"checksum": "32950ee8da75cb0472b3c77f3559384ecf2740652c664a9db0f24c3423c0a79f",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_s390x_linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 59,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_s390x_linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_s390x_linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_s390x_linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_s390x_linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 137963164
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-20T09:20:40Z"
+			},
+			{
+				"architecture": "riscv64",
+				"download_count": 97,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "linux",
+				"package": {
+					"checksum": "8d03b2a87e5a9acf19b84d45d1195064656bbb17c5381a060d8d0ba7a3f409ed",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_riscv64_linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 97,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_riscv64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_riscv64_linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_riscv64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_riscv64_linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 141278154
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-23T15:01:53Z"
+			},
+			{
+				"architecture": "aarch64",
+				"download_count": 3731,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "linux",
+				"package": {
+					"checksum": "fc6986815165fc9506eb6a01ace00942f5c91c993102355ab01cea3e2de9736d",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_linux_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 3731,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_linux_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_aarch64_linux_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_aarch64_linux_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 141655252
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-23T15:03:36Z"
+			},
+			{
+				"architecture": "ppc64",
+				"download_count": 41,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"jvm_impl": "hotspot",
+				"os": "aix",
+				"package": {
+					"checksum": "b3be3f254176fbdbb99fa0619958d4e27509c238a6acac1e4d37f8daaccbc94d",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64_aix_hotspot_27.0.1.1_4.tar.gz.sha256.txt",
+					"download_count": 41,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64_aix_hotspot_27.0.1.1_4.tar.gz",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64_aix_hotspot_27.0.1.1_4.tar.gz.json",
+					"name": "OpenJDK27U-jdk_ppc64_aix_hotspot_27.0.1.1_4.tar.gz",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_ppc64_aix_hotspot_27.0.1.1_4.tar.gz.sig",
+					"size": 116804501
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-24T08:00:33Z"
+			},
+			{
+				"architecture": "x64",
+				"download_count": 50868,
+				"heap_size": "normal",
+				"image_type": "jdk",
+				"installer": {
+					"checksum": "239ca99288443a844857fa06f61a4723297e1b89f060e7c1b79aca3b0f63f5ae",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.msi.sha256.txt",
+					"download_count": 2152,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.msi",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.msi.json",
+					"name": "OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.msi",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.msi.sig",
+					"size": 117297152
+				},
+				"jvm_impl": "hotspot",
+				"os": "windows",
+				"package": {
+					"checksum": "e3e9ac4d0f9213ae8b79021063bcfe3111aabf42b94b9a28e836fe75e719fd87",
+					"checksum_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.zip.sha256.txt",
+					"download_count": 48716,
+					"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.zip",
+					"metadata_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.zip.json",
+					"name": "OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.zip",
+					"signature_link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk_x64_windows_hotspot_27.0.1.1_4.zip.sig",
+					"size": 142778498
+				},
+				"project": "jdk",
+				"scm_ref": "jdk-27.0.1.1+4_adopt",
+				"updated_at": "2026-11-30T14:12:02Z"
+			}
+		],
+		"download_count": 313975,
+		"id": "RE_kwDOQ0GVfs4az3Cg.v1dbqPypLUDo1w==",
+		"release_link": "https://github.com/adoptium/temurin27-binaries/releases/tag/jdk-27.0.1.1%2B4",
+		"release_name": "jdk-27.0.1.1+4",
+		"release_notes": {
+			"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27-jdk-release-notes_27.0.1.1_4.json",
+			"name": "OpenJDK27-jdk-release-notes_27.0.1.1_4.json",
+			"size": 5768
+		},
+		"release_type": "ga",
+		"source": {
+			"link": "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/OpenJDK27U-jdk-sources_27.0.1.1_4.tar.gz",
+			"name": "OpenJDK27U-jdk-sources_27.0.1.1_4.tar.gz",
+			"size": 122473478
+		},
+		"timestamp": "2026-11-18T10:08:11Z",
+		"updated_at": "2026-11-30T14:12:47Z",
+		"vendor": "eclipse",
+		"version_data": {
+			"build": 4,
+			"major": 27,
+			"minor": 0,
+			"openjdk_version": "27.0.1.1+4",
+			"patch": 1,
+			"security": 1,
+			"semver": "27.0.1+100000004"
+		}
+	}
+]

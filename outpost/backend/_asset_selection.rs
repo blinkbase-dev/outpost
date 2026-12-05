@@ -32,6 +32,9 @@ fn score(name: &str, format: &ArchiveFormat, target: &Target) -> Option<i32> {
 	}
 	if libc_matches(&name, target.libc) {
 		score += 8;
+	} else if target.libc == "musl" && libc_matches(&name, "gnu") {
+		// a glibc build does not run on musl, though a static musl build runs on glibc
+		return None;
 	} else if ["gnu", "musl", "msvc"].into_iter().any(|libc| libc_matches(&name, libc)) {
 		// a name for another libc ranks below one that names none
 		score -= 8;
@@ -209,6 +212,7 @@ mod tests {
 	#[test]
 	fn selects_libc_only() {
 		let targets = [
+			_target("linux", "x86_64", "musl"),
 			_target("linux", "aarch64", "musl"),
 			_target("linux", "x86_64", "gnu"),
 			_target("windows", "x86", "msvc"),
@@ -223,12 +227,17 @@ mod tests {
 		];
 		let expected = [
 			(0, "tool-musl.tar.gz", ArchiveFormat::TarGz), //
+			(0, "tool-musl.tar.gz", ArchiveFormat::TarGz),
 			(1, "tool-gnu.tar.gz", ArchiveFormat::TarGz),
 			(3, "tool-msvc32.zip", ArchiveFormat::Zip),
 			(4, "tool-msvc64.zip", ArchiveFormat::Zip),
 		];
 		for (target, (index, name, format)) in targets.into_iter().zip(expected) {
 			assert_eq!(select_with(names, &target), Some((index, name, format)), "{target:?}");
+		}
+		// a glibc build is never selected for musl
+		for target in [_target("linux", "x86_64", "musl"), _target("linux", "aarch64", "musl")] {
+			assert_eq!(select_with(["tool-gnu.tar.gz"], &target), None, "{target:?}");
 		}
 	}
 
