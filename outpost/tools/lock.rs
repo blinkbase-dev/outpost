@@ -14,61 +14,6 @@ use crate::config::loader::ConfigFile;
 use crate::tools::archive::ResolvedAsset;
 use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity};
 
-fn _read(path: &Path) -> Result<Lock, LockError> {
-	let lock = read_unverified(path)?;
-	let mut identities = HashSet::new();
-	for tool in &lock.tools {
-		let identity = tool.identity();
-		if !identities.insert(identity.clone()) {
-			return Err(LockError::DuplicateIdentity(identity));
-		}
-		// the integrity and targets of every asset, borrowed from the backend's own assets
-		let assets: Vec<(&str, &[LockTarget])> = match tool {
-			LockedTool::Github(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
-			LockedTool::Java(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
-			LockedTool::Node(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
-			LockedTool::Python(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
-		};
-		for &(integrity, targets) in &assets {
-			let well_formed = integrity.split_once(':').is_some_and(|(algorithm, hex)| {
-				INTEGRITY_ALGORITHMS
-					.iter()
-					.any(|(name, length)| *name == algorithm && hex.len() == *length && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-			});
-			// an asset published without a checksum has no integrity, and any other must be well-formed
-			if !integrity.is_empty() && !well_formed {
-				return Err(LockError::InvalidIntegrity(integrity.to_owned()));
-			}
-			if targets.is_empty() {
-				return Err(LockError::MissingTargets(identity));
-			}
-		}
-		// each target installs from exactly one asset, and python from one of each level
-		let duplicate = match tool {
-			LockedTool::Python(lock) => {
-				let mut seen = HashSet::new();
-				lock
-					.assets
-					.iter()
-					.flat_map(|asset| asset.targets.iter().map(move |target| (*target, asset.x86_64_level)))
-					.find(|key| !seen.insert(*key))
-					.map(|(target, _)| target)
-			}
-			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) => {
-				let mut seen = HashSet::new();
-				assets
-					.iter()
-					.flat_map(|(_, targets)| targets.iter().copied())
-					.find(|target| !seen.insert(*target))
-			}
-		};
-		if let Some(target) = duplicate {
-			return Err(LockError::DuplicateTarget { identity, target });
-		}
-	}
-	Ok(lock)
-}
-
 pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 	match std::fs::read_to_string(path) {
 		Ok(text) if text.trim().is_empty() => Ok(Lock::default()),
@@ -88,11 +33,6 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Lock::default()),
 		Err(error) => Err(error.into()),
 	}
-}
-
-fn _valid_install_path(path: &Path) -> bool {
-	let mut components = path.components();
-	matches!(components.next(), Some(Component::Normal(_))) && matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 pub(crate) fn write(path: &Path, lock: &Lock) -> Result<(), LockError> {
@@ -134,7 +74,7 @@ impl Locks {
 		let mut lock_by_path = BTreeMap::new();
 		for file in files {
 			if !lock_by_path.contains_key(&file.lock_path) {
-				lock_by_path.insert(file.lock_path.clone(), _read(&file.lock_path)?);
+				lock_by_path.insert(file.lock_path.clone(), read_unverified(&file.lock_path)?);
 			}
 		}
 		let locks = Self::new(lock_by_path);
@@ -204,6 +144,9 @@ impl Locks {
 	}
 
 	pub(crate) fn check(&self) -> Result<(), LockError> {
+		for lock in self.lock_by_path.values() {
+			_check_tools(&lock.tools)?;
+		}
 		// the lock is shared across hosts, so every target is checked
 		for target in LockTarget::ALL {
 			let mut tool_by_install_path: HashMap<PathBuf, (&PathBuf, &LockedTool)> = HashMap::new();
@@ -250,6 +193,65 @@ impl Locks {
 	pub(crate) fn iter(&self) -> impl Iterator<Item = (&PathBuf, &Lock)> {
 		self.lock_by_path.iter()
 	}
+}
+
+fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
+	let mut identities = HashSet::new();
+	for tool in tools {
+		let identity = tool.identity();
+		if !identities.insert(identity.clone()) {
+			return Err(LockError::DuplicateIdentity(identity));
+		}
+		// the integrity and targets of every asset, borrowed from the backend's own assets
+		let assets: Vec<(&str, &[LockTarget])> = match tool {
+			LockedTool::Github(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
+			LockedTool::Java(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
+			LockedTool::Node(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
+			LockedTool::Python(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
+		};
+		for &(integrity, targets) in &assets {
+			if targets.is_empty() {
+				return Err(LockError::MissingTargets(identity));
+			}
+			let well_formed = integrity.split_once(':').is_some_and(|(algorithm, hex)| {
+				INTEGRITY_ALGORITHMS
+					.iter()
+					.any(|(name, length)| *name == algorithm && hex.len() == *length && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+			});
+			// an asset published without a checksum has no integrity, and any other must be well-formed
+			if !integrity.is_empty() && !well_formed {
+				return Err(LockError::InvalidIntegrity(integrity.to_owned()));
+			}
+		}
+		// each target installs from exactly one asset, and python from one of each level
+		let duplicate = match tool {
+			LockedTool::Python(lock) => {
+				let mut seen = HashSet::new();
+				lock
+					.assets
+					.iter()
+					.flat_map(|asset| asset.targets.iter().map(move |target| (*target, asset.x86_64_level)))
+					.find(|key| !seen.insert(*key))
+					.map(|(target, _)| target)
+			}
+			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) => {
+				let mut seen = HashSet::new();
+				assets
+					.iter()
+					.flat_map(|(_, targets)| targets.iter().copied())
+					.find(|target| !seen.insert(*target))
+			}
+		};
+		if let Some(target) = duplicate {
+			return Err(LockError::DuplicateTarget { identity, target });
+		}
+	}
+	Ok(())
+}
+
+fn _valid_install_path(path: &Path) -> bool {
+	let mut components = path.components();
+	matches!(components.next(), Some(Component::Normal(_))) && matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 #[derive(Deserialize)]
@@ -556,25 +558,15 @@ impl fmt::Display for LockTarget {
 pub(crate) enum LockError {
 	Io(std::io::Error),
 	Parse(toml::de::Error),
-	Serialize(toml::ser::Error),
-	Python(PythonError),
-	Busy,
-	UnsupportedPlatform {
-		os: String,
-		arch: String,
-		libc: String,
-	},
 	UnsupportedVersion(u32),
+	Serialize(toml::ser::Error),
+	Busy,
 	DuplicateIdentity(Identity),
-	InvalidIntegrity(String),
 	MissingTargets(Identity),
+	InvalidIntegrity(String),
 	DuplicateTarget {
 		identity: Identity,
 		target: LockTarget,
-	},
-	NoAsset {
-		target: LockTarget,
-		version: String,
 	},
 	InvalidInstallPath(PathBuf),
 	ConflictingInstallPath {
@@ -590,6 +582,16 @@ pub(crate) enum LockError {
 		current_lock_path: PathBuf,
 		incoming: String,
 		incoming_lock_path: PathBuf,
+	},
+	Python(PythonError),
+	NoAsset {
+		target: LockTarget,
+		version: String,
+	},
+	UnsupportedPlatform {
+		os: String,
+		arch: String,
+		libc: String,
 	},
 }
 
@@ -622,20 +624,16 @@ impl fmt::Display for LockError {
 		match self {
 			Self::Io(error) => write!(f, "lock file io failed: {error}"),
 			Self::Parse(error) => write!(f, "lock file parse failed: {error}"),
-			Self::Serialize(error) => write!(f, "lock file serialize failed: {error}"),
-			Self::Python(error) => write!(f, "{error}"),
-			Self::Busy => write!(f, "another outpost install is already running"),
-			Self::UnsupportedPlatform { os, arch, libc } if libc.is_empty() => write!(f, "unsupported platform {arch}-{os}"),
-			Self::UnsupportedPlatform { os, arch, libc } => write!(f, "unsupported platform {arch}-{os}-{libc}"),
 			Self::UnsupportedVersion(version) => write!(f, "unsupported lock version {version}, expected 1"),
+			Self::Serialize(error) => write!(f, "lock file serialize failed: {error}"),
+			Self::Busy => write!(f, "another outpost install is already running"),
 			Self::DuplicateIdentity(identity) => write!(f, "duplicate tool '{identity}' in lock"),
+			Self::MissingTargets(identity) => write!(f, "asset of '{identity}' has no targets in lock"),
 			Self::InvalidIntegrity(integrity) => {
 				let algorithms = INTEGRITY_ALGORITHMS.map(|(name, _)| name).join("|");
 				write!(f, "invalid integrity '{integrity}' in lock, expected {algorithms}:<hex>")
 			}
-			Self::MissingTargets(identity) => write!(f, "asset of '{identity}' has no targets in lock"),
 			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
-			Self::NoAsset { target, version } => write!(f, "no asset locked for {target} in {version}"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
 			Self::ConflictingInstallPath {
 				path,
@@ -665,6 +663,10 @@ impl fmt::Display for LockError {
 				}
 				Ok(())
 			}
+			Self::Python(error) => write!(f, "{error}"),
+			Self::NoAsset { target, version } => write!(f, "no asset locked for {target} in {version}"),
+			Self::UnsupportedPlatform { os, arch, libc } if libc.is_empty() => write!(f, "unsupported platform {arch}-{os}"),
+			Self::UnsupportedPlatform { os, arch, libc } => write!(f, "unsupported platform {arch}-{os}-{libc}"),
 		}
 	}
 }
@@ -674,19 +676,19 @@ impl std::error::Error for LockError {
 		match self {
 			Self::Io(error) => Some(error),
 			Self::Parse(error) => Some(error),
-			Self::Serialize(error) => Some(error),
-			Self::Python(error) => std::error::Error::source(error),
-			Self::Busy => None,
-			Self::UnsupportedPlatform { .. } => None,
 			Self::UnsupportedVersion(_) => None,
+			Self::Serialize(error) => Some(error),
+			Self::Busy => None,
 			Self::DuplicateIdentity(_) => None,
-			Self::InvalidIntegrity(_) => None,
 			Self::MissingTargets(_) => None,
+			Self::InvalidIntegrity(_) => None,
 			Self::DuplicateTarget { .. } => None,
-			Self::NoAsset { .. } => None,
 			Self::InvalidInstallPath(_) => None,
 			Self::ConflictingInstallPath { .. } => None,
 			Self::ConflictingVersion { .. } => None,
+			Self::Python(error) => std::error::Error::source(error),
+			Self::NoAsset { .. } => None,
+			Self::UnsupportedPlatform { .. } => None,
 		}
 	}
 }
@@ -801,7 +803,7 @@ mod locks_tests {
 		locks.write(&[&untouched, &changed]).unwrap();
 		// an identical entry leaves its lock unchanged so it is not written
 		assert!(!untouched.exists());
-		assert_eq!(_read(&changed).unwrap().tools, [lock]);
+		assert_eq!(read_unverified(&changed).unwrap().tools, [lock]);
 		// a registered lock is not writable so it is never written
 		assert!(!registered.exists());
 	}
@@ -1003,21 +1005,21 @@ mod tests {
 	#[test]
 	fn reads_missing_file_as_empty() {
 		let dir = tempfile::tempdir().unwrap();
-		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
+		assert!(read_unverified(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
 	}
 
 	#[test]
 	fn reads_empty_file_as_empty() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("outpost.lock"), "").unwrap();
-		assert!(_read(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
+		assert!(read_unverified(&dir.path().join("outpost.lock")).unwrap().tools.is_empty());
 	}
 
 	#[test]
 	fn rejects_unsupported_version() {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("outpost.lock"), "version = 2\n").unwrap();
-		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
+		assert!(matches!(read_unverified(&dir.path().join("outpost.lock")), Err(LockError::UnsupportedVersion(2))));
 	}
 
 	#[test]
@@ -1043,7 +1045,8 @@ mod tests {
 		tag_name = "v1.0.1"
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::DuplicateIdentity(_))));
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		assert!(matches!(_check_tools(&lock.tools), Err(LockError::DuplicateIdentity(_))));
 	}
 
 	#[test]
@@ -1063,7 +1066,7 @@ mod tests {
 			})],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
-		assert_eq!(_read(&dir.path().join("outpost.lock")).unwrap().tools, lock.tools);
+		assert_eq!(read_unverified(&dir.path().join("outpost.lock")).unwrap().tools, lock.tools);
 	}
 
 	#[test]
@@ -1105,7 +1108,7 @@ mod tests {
 			],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
-		let lock = _read(&dir.path().join("outpost.lock")).unwrap();
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
 		let order: Vec<Identity> = lock.tools.iter().map(LockedTool::identity).collect();
 		assert_eq!(order, vec![
 			Identity::Github(GithubIdentity {
@@ -1236,7 +1239,8 @@ mod asset_tests {
 			integrity = "{integrity}"
 			"#};
 			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-			let error = _read(&dir.path().join("outpost.lock")).err().unwrap();
+			let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+			let error = _check_tools(&lock.tools).err().unwrap();
 			assert!(matches!(&error, LockError::InvalidIntegrity(value) if value == integrity), "{error}");
 		}
 	}
@@ -1260,7 +1264,8 @@ mod asset_tests {
 		integrity = ""
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let lock = _read(&dir.path().join("outpost.lock")).unwrap();
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		assert!(_check_tools(&lock.tools).is_ok());
 		let asset = lock.tools[0].asset_for(LockTarget::X86_64LinuxGnu).unwrap();
 		assert_eq!((lock.tools[0].version(), asset.digest()), ("v24.1.0", None));
 	}
@@ -1284,7 +1289,8 @@ mod asset_tests {
 		integrity = "sha256:{sha256}"
 		"#, sha256 = "0".repeat(64)};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		assert!(matches!(_read(&dir.path().join("outpost.lock")), Err(LockError::MissingTargets(_))));
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		assert!(matches!(_check_tools(&lock.tools), Err(LockError::MissingTargets(_))));
 	}
 
 	#[test]
@@ -1313,7 +1319,8 @@ mod asset_tests {
 		integrity = "sha256:{sha256}"
 		"#, sha256 = "0".repeat(64)};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
-		let error = _read(&dir.path().join("outpost.lock")).err().unwrap();
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		let error = _check_tools(&lock.tools).err().unwrap();
 		let duplicate = matches!(error, LockError::DuplicateTarget { target, .. } if target == LockTarget::Aarch64Macos);
 		assert!(duplicate, "{error}");
 		assert!(error.to_string().contains("target aarch64-macos of 'core:node@24'"), "{error}");
