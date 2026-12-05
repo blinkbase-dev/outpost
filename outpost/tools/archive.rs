@@ -274,7 +274,7 @@ impl ResolvedAsset {
 
 pub(crate) struct ToolResolutionSet {
 	pub(crate) install_path: PathBuf,
-	pub(crate) requests: Vec<ToolRequestSet>,
+	pub(crate) request_sets: Vec<ToolRequestSet>,
 	pub(crate) resolution: ToolResolution,
 }
 
@@ -315,7 +315,7 @@ impl ToolResolutionSet {
 				}
 			}
 			if let Some(&index) = index_by_install_path.get(&install_path) {
-				let existing = &groups[index].requests[0].tool;
+				let existing = &groups[index].request_sets[0].tool;
 				// reject paths shared with another tool in this batch
 				if !existing.install_prefix_matches(&request_set.tool) {
 					let sources = groups[index]._sources(&request_set);
@@ -330,12 +330,12 @@ impl ToolResolutionSet {
 					return Err(format!("install path '{path}' is shared by tags '{tag_name}' and '{installed_tag}'{sources}").into());
 				}
 				// another request for this tool that resolved to the same tag
-				groups[index].requests.push(request_set);
+				groups[index].request_sets.push(request_set);
 			} else {
 				index_by_install_path.insert(install_path.clone(), groups.len());
 				groups.push(Self {
 					install_path,
-					requests: vec![request_set],
+					request_sets: vec![request_set],
 					resolution,
 				});
 			}
@@ -346,7 +346,7 @@ impl ToolResolutionSet {
 	fn _sources(&self, request_set: &ToolRequestSet) -> String {
 		// include the incoming request, which is not in the group yet
 		self
-			.requests
+			.request_sets
 			.iter()
 			.chain(std::iter::once(request_set))
 			.flat_map(|request_set| &request_set.config_paths)
@@ -948,7 +948,7 @@ mod resolution_group_tests {
 		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries, &Locks::default()).unwrap();
 		assert_eq!(groups.len(), 1);
 		assert_eq!(groups[0].install_path, PathBuf::from("github_owner_repo/1.0.0"));
-		assert_eq!(groups[0].requests.len(), 2);
+		assert_eq!(groups[0].request_sets.len(), 2);
 	}
 
 	#[test]

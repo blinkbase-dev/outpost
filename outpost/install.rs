@@ -44,10 +44,8 @@ pub(crate) fn install() -> Result<(), Error> {
 		.filter(|config| config.scope != loader::ConfigScope::Registered)
 		.map(|config| &config.lock_path)
 		.collect();
-	let request_sets = ToolRequestSet::from_requests(installable);
-	let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-	let http = Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build()?;
 	// only requests with no lock entry resolve so locked entries stay pinned
+	let request_sets = ToolRequestSet::group_by_lock_and_identity(installable);
 	let mut locks = Locks::read(&configs)?;
 	let unpinned = request_sets
 		.iter()
@@ -55,7 +53,9 @@ pub(crate) fn install() -> Result<(), Error> {
 		.cloned()
 		.collect::<Vec<_>>();
 	// a tool requested by both project and system configs with no entry in either lock resolves once
-	let unpinned = ToolRequestSet::merge_by_identity(unpinned);
+	let unpinned = ToolRequestSet::group_by_identity(unpinned);
+	let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+	let http = Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build()?;
 	let (lock_entries, resolve_err) = if unpinned.is_empty() {
 		(Vec::new(), Vec::new())
 	} else {
@@ -108,7 +108,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	for resolution_set in &installed {
 		let install_dir = tools_dir.join(&resolution_set.install_path);
 		let version = resolution_set.resolution.tool.version();
-		match &resolution_set.requests[0].tool {
+		match &resolution_set.request_sets[0].tool {
 			RequestedTool::Github(req) => println!("github:{} {version} {}", req.full_name, install_dir.display()),
 			RequestedTool::Java(req) => println!("core:java {}-{version} {}", req.distribution, install_dir.display()),
 			RequestedTool::Node(_) => println!("core:node {version} {}", install_dir.display()),
@@ -118,7 +118,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	let failures = asset_err
 		.into_iter()
 		.map(|(request_set, error)| (vec![request_set], error))
-		.chain(install_err.into_iter().map(|(resolution_set, error)| (resolution_set.requests, error)))
+		.chain(install_err.into_iter().map(|(resolution_set, error)| (resolution_set.request_sets, error)))
 		.collect::<Vec<_>>();
 	for (request_sets, error) in &failures {
 		for request_set in request_sets {
@@ -139,21 +139,21 @@ pub(crate) fn install() -> Result<(), Error> {
 }
 
 async fn resolve_parallel(
-	requests: Vec<ToolRequestSet>,
+	request_sets: Vec<ToolRequestSet>,
 	http: Client,
 	data_dir: &Path,
 	progress: ResolveProgressFn,
 ) -> Result<(Vec<LockEntry>, Vec<ResolutionFailure>, Option<ResolutionCacheError>), Error> {
-	let mut resolutions = Vec::with_capacity(requests.len());
-	let mut cache = ResolutionCache::load(data_dir, &requests);
+	let mut resolutions = Vec::with_capacity(request_sets.len());
+	let mut cache = ResolutionCache::load(data_dir, &request_sets);
 	let semaphore = Arc::new(Semaphore::new(8));
-	let mut handles = Vec::with_capacity(requests.len());
+	let mut handles = Vec::with_capacity(request_sets.len());
 	let github_options = Arc::new(GithubOptions::from_process());
 	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()));
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()));
 	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()));
-	for (index, request) in requests.into_iter().enumerate() {
-		if let Some(resolution) = cache.get(&request.tool) {
+	for (index, request_set) in request_sets.into_iter().enumerate() {
+		if let Some(resolution) = cache.get(&request_set.tool) {
 			// a cache hit starts and finishes at once
 			progress(ResolveProgress {
 				index,
@@ -165,7 +165,7 @@ async fn resolve_parallel(
 				stage: ResolveStage::Resolve,
 				done: true,
 			});
-			resolutions.push((request, resolution));
+			resolutions.push((request_set, resolution));
 			continue;
 		}
 		let semaphore = Arc::clone(&semaphore);
@@ -184,7 +184,7 @@ async fn resolve_parallel(
 				done: false,
 			});
 			let result = match permit {
-				Ok(_permit) => match &request.tool {
+				Ok(_permit) => match &request_set.tool {
 					RequestedTool::Github(req) => {
 						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(&req.api_url));
 						backend.resolve(req).await.map(LockedTool::Github).map_err(Error::from)
@@ -200,18 +200,18 @@ async fn resolve_parallel(
 				stage: ResolveStage::Resolve,
 				done: true,
 			});
-			(request, result)
+			(request_set, result)
 		}));
 	}
 	let mut failures = Vec::new();
 	for handle in handles {
-		let (request, result) = handle.await?;
+		let (request_set, result) = handle.await?;
 		match result {
 			Ok(lock) => {
-				cache.put(&request.tool, &lock);
-				resolutions.push((request, lock));
+				cache.put(&request_set.tool, &lock);
+				resolutions.push((request_set, lock));
 			}
-			Err(error) => failures.push((request, error)),
+			Err(error) => failures.push((request_set, error)),
 		}
 	}
 	Ok((resolutions, failures, cache.flush().err()))
@@ -229,14 +229,14 @@ pub(crate) enum ResolveStage {
 	Resolve,
 }
 
-fn _progress_list(requests: &[ToolRequestSet]) -> (Arc<progress_list::ProgressList>, ResolveProgressFn) {
-	let labels = requests
+fn _progress_list(request_sets: &[ToolRequestSet]) -> (Arc<progress_list::ProgressList>, ResolveProgressFn) {
+	let labels = request_sets
 		.iter()
-		.map(|request| match &request.tool {
-			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, request.version.display_with_lane(&request.lane)),
-			RequestedTool::Java(request) => format!("core:java {}", request.version.display_with_lane(&format!("{}-", request.distribution))),
-			RequestedTool::Node(request) => format!("core:node {}", request.version),
-			RequestedTool::Python(request) => format!("core:{} {}", python::full_name(request.variant), request.version),
+		.map(|request_set| match &request_set.tool {
+			RequestedTool::Github(req) => format!("github:{} {}", req.full_name, req.version.display_with_lane(&req.lane)),
+			RequestedTool::Java(req) => format!("core:java {}", req.version.display_with_lane(&format!("{}-", req.distribution))),
+			RequestedTool::Node(req) => format!("core:node {}", req.version),
+			RequestedTool::Python(req) => format!("core:{} {}", python::full_name(req.variant), req.version),
 		})
 		.collect::<Vec<_>>();
 	let list = Arc::new(progress_list::ProgressList::new(labels));
@@ -258,7 +258,7 @@ fn _progress_list(requests: &[ToolRequestSet]) -> (Arc<progress_list::ProgressLi
 fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBar>, archive::ProgressFn) {
 	let labels = resolutions
 		.iter()
-		.map(|resolution_set| match &resolution_set.requests[0].tool {
+		.map(|resolution_set| match &resolution_set.request_sets[0].tool {
 			RequestedTool::Github(request) => format!("github:{} {}", request.full_name, resolution_set.resolution.tool.version()),
 			RequestedTool::Java(request) => format!("core:java {}-{}", request.distribution, resolution_set.resolution.tool.version()),
 			RequestedTool::Node(_) => format!("core:node {}", resolution_set.resolution.tool.version()),
@@ -394,7 +394,7 @@ mod unsatisfied_tests {
 	fn treats_shared_install_path_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.0.0"]);
 		let locks = _locks(vec![_locked("latest", "v1.0.0", Vec::new()), _locked("1.0.0", "v1.0.0", Vec::new())]);
-		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")]);
+		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")]);
 		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
 		assert!(missing.is_empty());
 	}
@@ -403,7 +403,7 @@ mod unsatisfied_tests {
 	fn treats_tool_with_existing_directory_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
-		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "1.2.3")]);
+		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "1.2.3")]);
 		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
 		assert!(missing.is_empty());
 	}
@@ -412,7 +412,7 @@ mod unsatisfied_tests {
 	fn treats_tool_with_missing_directory_as_not_installed() {
 		let tools = _tools_dir(&[]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
-		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "1.2.3")]);
+		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "1.2.3")]);
 		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
 		assert_eq!(missing.len(), 1);
 	}
@@ -421,7 +421,7 @@ mod unsatisfied_tests {
 	fn treats_mixed_batch_as_partially_missing() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new()), _locked("2.0.0", "v2.0.0", Vec::new())]);
-		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "1.2.3"), _request("owner/repo", "", "2.0.0")]);
+		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "1.2.3"), _request("owner/repo", "", "2.0.0")]);
 		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
 		assert_eq!(missing.len(), 1);
 		assert_eq!(missing[0].1.version(), "v2.0.0");
@@ -439,7 +439,7 @@ mod unsatisfied_tests {
 		};
 		let locks = _locks(vec![_locked("latest", "v1.0.0", vec![asset])]);
 		let tools = _tools_dir(&[]);
-		let request_sets = ToolRequestSet::from_requests(&[_request("owner/repo", "", "latest")]);
+		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "latest")]);
 		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::Aarch64Macos, &locks, &[]), tools.path());
 		let (resolved, failed) = _resolve_from_lock(missing.clone(), LockTarget::Aarch64Macos);
 		let (_, resolution) = &resolved[0];
@@ -472,7 +472,7 @@ mod resolve_tests {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
 	}
 
-	fn _request(api_url: &str, full_name: &str) -> ToolRequestSet {
+	fn _request_set(api_url: &str, full_name: &str) -> ToolRequestSet {
 		ToolRequestSet {
 			config_paths: Vec::new(),
 			lock_paths: vec![PathBuf::from("outpost.lock")],
@@ -488,8 +488,8 @@ mod resolve_tests {
 		}
 	}
 
-	fn _locked(request: &ToolRequestSet, checksum: &str) -> LockedTool {
-		let RequestedTool::Github(req) = &request.tool else {
+	fn _locked(request_set: &ToolRequestSet, checksum: &str) -> LockedTool {
+		let RequestedTool::Github(req) = &request_set.tool else {
 			unreachable!("the requests are github requests");
 		};
 		LockedTool::Github(GithubLock {
@@ -541,25 +541,25 @@ mod resolve_tests {
 			.mount(&server)
 			.await;
 		// owner/missing has no mock, so the server answers 404
-		let requests = vec![
-			_request(&api_url, "owner/cached"),
-			_request(&api_url, "owner/fresh"),
-			_request(&api_url, "owner/missing"),
+		let request_sets = vec![
+			_request_set(&api_url, "owner/cached"),
+			_request_set(&api_url, "owner/fresh"),
+			_request_set(&api_url, "owner/missing"),
 		];
 		let data_dir = tempfile::tempdir().unwrap();
 		// seed the cache so owner/cached never reaches the server
-		let mut cache = ResolutionCache::load(data_dir.path(), &requests[..1]);
-		cache.put(&requests[0].tool, &_locked(&requests[0], &cached_checksum));
+		let mut cache = ResolutionCache::load(data_dir.path(), &request_sets[..1]);
+		cache.put(&request_sets[0].tool, &_locked(&request_sets[0], &cached_checksum));
 		cache.flush().unwrap();
 		let (progress, events) = _progress_events();
-		let (resolutions, failures, flush_err) = resolve_parallel(requests, http(), data_dir.path(), progress).await.unwrap();
+		let (resolutions, failures, flush_err) = resolve_parallel(request_sets, http(), data_dir.path(), progress).await.unwrap();
 		assert_eq!(resolutions.len(), 2);
 		assert_eq!(failures.len(), 1);
 		assert!(flush_err.is_none());
 		let checksum = |full_name: &str| {
 			let entry = resolutions
 				.iter()
-				.find(|(request, _)| matches!(&request.tool, RequestedTool::Github(req) if req.full_name == full_name));
+				.find(|(request_set, _)| matches!(&request_set.tool, RequestedTool::Github(req) if req.full_name == full_name));
 			let Some((_, LockedTool::Github(lock))) = entry else {
 				return None;
 			};
@@ -613,7 +613,7 @@ mod tests {
 	// every request resolves to the same tag
 	fn _resolved(requests: &[ToolRequest], tag_name: &str) -> Vec<LockEntry> {
 		let mut entries = Vec::new();
-		for request_set in ToolRequestSet::from_requests(requests) {
+		for request_set in ToolRequestSet::group_by_lock_and_identity(requests) {
 			let RequestedTool::Github(req) = &request_set.tool else {
 				unreachable!("the requests are github requests");
 			};

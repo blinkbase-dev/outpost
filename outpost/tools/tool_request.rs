@@ -229,17 +229,17 @@ pub(crate) struct ToolRequestSet {
 }
 
 impl ToolRequestSet {
-	// group requests by tool and lock so each tool is checked against its own lock
-	pub(crate) fn from_requests<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> Vec<Self> {
+	// group requests by lock and identity so each tool is checked against its own lock
+	pub(crate) fn group_by_lock_and_identity<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> Vec<Self> {
 		let mut index: HashMap<(&'a PathBuf, Identity), usize> = HashMap::new();
-		let mut sets: Vec<Self> = Vec::new();
+		let mut request_sets: Vec<Self> = Vec::new();
 		for request in requests {
 			let key = (&request.lock_path, request.tool.identity());
 			match index.get(&key) {
-				Some(&index) => sets[index].config_paths.push(request.config_path.clone()),
+				Some(&index) => request_sets[index].config_paths.push(request.config_path.clone()),
 				None => {
-					index.insert(key, sets.len());
-					sets.push(Self {
+					index.insert(key, request_sets.len());
+					request_sets.push(Self {
 						config_paths: vec![request.config_path.clone()],
 						lock_paths: vec![request.lock_path.clone()],
 						tool: request.tool.clone(),
@@ -247,27 +247,27 @@ impl ToolRequestSet {
 				}
 			}
 		}
-		sets
+		request_sets
 	}
 
-	// merge sets of the same tool across locks so each tool resolves once
-	pub(crate) fn merge_by_identity(sets: Vec<Self>) -> Vec<Self> {
-		let mut index: HashMap<Identity, usize> = HashMap::with_capacity(sets.len());
-		let mut merged: Vec<Self> = Vec::with_capacity(sets.len());
-		for set in sets {
-			let identity = set.tool.identity();
+	// group request sets by identity across locks so each tool resolves once
+	pub(crate) fn group_by_identity(request_sets: Vec<Self>) -> Vec<Self> {
+		let mut index: HashMap<Identity, usize> = HashMap::with_capacity(request_sets.len());
+		let mut grouped: Vec<Self> = Vec::with_capacity(request_sets.len());
+		for request_set in request_sets {
+			let identity = request_set.tool.identity();
 			match index.get(&identity) {
 				Some(&index) => {
-					merged[index].config_paths.extend(set.config_paths);
-					merged[index].lock_paths.extend(set.lock_paths);
+					grouped[index].config_paths.extend(request_set.config_paths);
+					grouped[index].lock_paths.extend(request_set.lock_paths);
 				}
 				None => {
-					index.insert(identity, merged.len());
-					merged.push(set);
+					index.insert(identity, grouped.len());
+					grouped.push(request_set);
 				}
 			}
 		}
-		merged
+		grouped
 	}
 }
 
@@ -651,16 +651,16 @@ mod requests_set_tests {
 				.._request("owner/repo", "", Version::parse("1.2.3"))
 			},
 		];
-		let sets = ToolRequestSet::from_requests(&requests);
-		assert_eq!(sets.len(), 3);
-		assert_eq!(sets[0].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
-		assert_eq!(sets[0].config_paths, vec![PathBuf::from("a.toml"), PathBuf::from("b.toml")]);
-		assert_eq!(sets[0].lock_paths, vec![PathBuf::from("outpost.lock")]);
-		assert_eq!(sets[1].tool, _request("owner/repo", "", Version::parse("2.0.0")).tool);
-		assert_eq!(sets[1].config_paths, vec![PathBuf::from("c.toml")]);
+		let request_sets = ToolRequestSet::group_by_lock_and_identity(&requests);
+		assert_eq!(request_sets.len(), 3);
+		assert_eq!(request_sets[0].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
+		assert_eq!(request_sets[0].config_paths, vec![PathBuf::from("a.toml"), PathBuf::from("b.toml")]);
+		assert_eq!(request_sets[0].lock_paths, vec![PathBuf::from("outpost.lock")]);
+		assert_eq!(request_sets[1].tool, _request("owner/repo", "", Version::parse("2.0.0")).tool);
+		assert_eq!(request_sets[1].config_paths, vec![PathBuf::from("c.toml")]);
 		// the same tool in another lock is checked on its own
-		assert_eq!(sets[2].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
-		assert_eq!(sets[2].config_paths, vec![PathBuf::from("d.toml")]);
-		assert_eq!(sets[2].lock_paths, vec![PathBuf::from("other.lock")]);
+		assert_eq!(request_sets[2].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
+		assert_eq!(request_sets[2].config_paths, vec![PathBuf::from("d.toml")]);
+		assert_eq!(request_sets[2].lock_paths, vec![PathBuf::from("other.lock")]);
 	}
 }
