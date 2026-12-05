@@ -181,7 +181,7 @@ async fn resolve_parallel(
 			let result = match permit {
 				Ok(_permit) => match &request_set.tool {
 					RequestedTool::Github(req) => {
-						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(&req.api_url));
+						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(&req.identity.api_url));
 						backend.resolve(req).await.map(LockedTool::Github).map_err(Error::from)
 					}
 					RequestedTool::Java(req) => java_backend.resolve(req).await.map(LockedTool::Java).map_err(Error::from),
@@ -362,10 +362,12 @@ mod unsatisfied_tests {
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: lane.to_owned(),
-				version: Version::parse(version),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: full_name.to_owned(),
+					lane: lane.to_owned(),
+					requested: Version::parse(version),
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
@@ -461,10 +463,12 @@ mod resolve_tests {
 			config_paths: Vec::new(),
 			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: api_url.to_owned(),
-				full_name: full_name.to_owned(),
-				lane: String::new(),
-				version: Version::parse("latest"),
+				identity: GithubIdentity {
+					api_url: api_url.to_owned(),
+					full_name: full_name.to_owned(),
+					lane: String::new(),
+					requested: Version::parse("latest"),
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
@@ -477,12 +481,7 @@ mod resolve_tests {
 			unreachable!("the requests are github requests");
 		};
 		LockedTool::Github(GithubLock {
-			identity: GithubIdentity {
-				api_url: req.api_url.clone(),
-				full_name: req.full_name.clone(),
-				lane: req.lane.clone(),
-				requested: req.version.clone(),
-			},
+			identity: req.identity.clone(),
 			tag_name: "v1.0.0".to_owned(),
 			assets: vec![GithubAsset {
 				targets: vec![LockTarget::X86_64LinuxGnu],
@@ -545,7 +544,7 @@ mod resolve_tests {
 		let checksum = |full_name: &str| {
 			let entry = resolutions
 				.iter()
-				.find(|(request_set, _)| matches!(&request_set.tool, RequestedTool::Github(req) if req.full_name == full_name));
+				.find(|(request_set, _)| matches!(&request_set.tool, RequestedTool::Github(req) if req.identity.full_name == full_name));
 			let Some((_, LockedTool::Github(lock))) = entry else {
 				return None;
 			};
@@ -586,10 +585,12 @@ mod tests {
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: lane.to_owned(),
-				version: Version::parse(version),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: full_name.to_owned(),
+					lane: lane.to_owned(),
+					requested: Version::parse(version),
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
@@ -605,12 +606,7 @@ mod tests {
 				unreachable!("the requests are github requests");
 			};
 			let entry = LockedTool::Github(GithubLock {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: req.full_name.clone(),
-					lane: req.lane.clone(),
-					requested: req.version.clone(),
-				},
+				identity: req.identity.clone(),
 				tag_name: tag_name.to_owned(),
 				assets: vec![_asset(TARGET)],
 			});

@@ -14,9 +14,6 @@ use super::tool_spec::{
 	parse_java_version,
 	parse_plain_version,
 };
-use super::version::Version;
-use crate::backend::java::JavaDistribution;
-use crate::backend::python::{PythonVariant, PythonX86_64Level};
 use crate::backend::{java, python};
 use crate::config::loader::{ConfigFile, ConfigScope, ToolOptions, ToolTable};
 
@@ -54,24 +51,10 @@ pub(crate) enum RequestedTool {
 impl RequestedTool {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
-			Self::Github(req) => Identity::Github(GithubIdentity {
-				api_url: req.api_url.clone(),
-				full_name: req.full_name.clone(),
-				lane: req.lane.clone(),
-				requested: req.version.clone(),
-			}),
-			Self::Java(req) => Identity::Java(JavaIdentity {
-				distribution: req.distribution,
-				requested: req.version.clone(),
-			}),
-			Self::Node(req) => Identity::Node(NodeIdentity {
-				requested: req.version.clone(),
-			}),
-			Self::Python(req) => Identity::Python(PythonIdentity {
-				variant: req.variant,
-				x86_64_level: req.x86_64_level,
-				requested: req.version.clone(),
-			}),
+			Self::Github(req) => Identity::Github(req.identity.clone()),
+			Self::Java(req) => Identity::Java(req.identity.clone()),
+			Self::Node(req) => Identity::Node(req.identity.clone()),
+			Self::Python(req) => Identity::Python(req.identity.clone()),
 		}
 	}
 
@@ -114,10 +97,12 @@ impl RequestedTool {
 					}
 				}
 				Ok(Self::Github(GithubRequest {
-					api_url: table.api_url.clone(),
-					full_name: full_name.clone(),
-					lane: lane.to_owned(),
-					version,
+					identity: GithubIdentity {
+						api_url: table.api_url.clone(),
+						full_name: full_name.clone(),
+						lane: lane.to_owned(),
+						requested: version,
+					},
 					search_paths,
 					exposed: table.exposed.clone(),
 					rename_shims: table.rename_shims.clone(),
@@ -127,19 +112,25 @@ impl RequestedTool {
 				let (distribution, version) = parse_java_version(&table.version).map_err(invalid_version)?;
 				let version = version.ok_or_else(|| invalid_version(ParseVersionError::EmptyVersion))?;
 				Ok(Self::Java(JavaRequest {
-					distribution,
-					version,
+					identity: JavaIdentity {
+						distribution,
+						requested: version,
+					},
 					search_paths: _search_paths(path, key, table.search_paths.as_deref(), java::search_paths)?,
 				}))
 			}
 			(ToolKey::Node, ToolOptions::Node(table)) => Ok(Self::Node(NodeRequest {
-				version: parse_plain_version(&table.version).map_err(invalid_version)?,
+				identity: NodeIdentity {
+					requested: parse_plain_version(&table.version).map_err(invalid_version)?,
+				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?,
 			})),
 			(&ToolKey::Python { variant }, ToolOptions::Python(table)) => Ok(Self::Python(PythonRequest {
-				variant,
-				version: parse_plain_version(&table.version).map_err(invalid_version)?,
-				x86_64_level: table.x86_64_level.unwrap_or_default(), // v1 is the baseline so leaving the level out asks for the same build
+				identity: PythonIdentity {
+					variant,
+					x86_64_level: table.x86_64_level.unwrap_or_default(), // v1 is the baseline so leaving the level out asks for the same build
+					requested: parse_plain_version(&table.version).map_err(invalid_version)?,
+				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
 			})),
 			_ => unreachable!("the loader picks the options from the key"),
@@ -183,10 +174,7 @@ fn _is_plain_name(name: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GithubRequest {
-	pub(crate) api_url: String,
-	pub(crate) full_name: String,
-	pub(crate) lane: String,
-	pub(crate) version: Version,
+	pub(crate) identity: GithubIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
 	pub(crate) exposed: Option<Vec<String>>,
 	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
@@ -194,22 +182,19 @@ pub(crate) struct GithubRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct JavaRequest {
-	pub(crate) distribution: JavaDistribution,
-	pub(crate) version: Version,
+	pub(crate) identity: JavaIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NodeRequest {
-	pub(crate) version: Version,
+	pub(crate) identity: NodeIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PythonRequest {
-	pub(crate) variant: PythonVariant,
-	pub(crate) version: Version,
-	pub(crate) x86_64_level: PythonX86_64Level,
+	pub(crate) identity: PythonIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 
@@ -298,6 +283,7 @@ mod tests {
 
 	use super::*;
 	use crate::config::loader::Config;
+	use crate::tools::version::Version;
 
 	pub(super) fn _request(full_name: &str, lane: &str, version: Version) -> ToolRequest {
 		ToolRequest {
@@ -305,10 +291,12 @@ mod tests {
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: lane.to_owned(),
-				version,
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: full_name.to_owned(),
+					lane: lane.to_owned(),
+					requested: version,
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
@@ -394,7 +382,7 @@ mod tests {
 		let RequestedTool::Github(req) = &mut other.tool else {
 			panic!("expected a github request");
 		};
-		req.api_url = "http://127.0.0.1:8080".to_owned();
+		req.identity.api_url = "http://127.0.0.1:8080".to_owned();
 		req.exposed = Some(vec!["tool".to_owned(), "bin/*".to_owned()]);
 		req.rename_shims = Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())]));
 		assert_eq!(requests(&[config]).unwrap(), vec![
@@ -532,6 +520,8 @@ mod java_tests {
 
 	use super::tests::_config;
 	use super::*;
+	use crate::backend::java::JavaDistribution;
+	use crate::tools::version::Version;
 
 	fn _request(version: Version) -> ToolRequest {
 		ToolRequest {
@@ -539,8 +529,10 @@ mod java_tests {
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Java(JavaRequest {
-				distribution: JavaDistribution::Temurin,
-				version,
+				identity: JavaIdentity {
+					distribution: JavaDistribution::Temurin,
+					requested: version,
+				},
 				search_paths: java::search_paths(),
 			}),
 		}
@@ -570,6 +562,8 @@ mod python_tests {
 
 	use super::tests::_config;
 	use super::*;
+	use crate::backend::python::{PythonVariant, PythonX86_64Level};
+	use crate::tools::version::Version;
 
 	fn _request(variant: PythonVariant, version: Version) -> ToolRequest {
 		ToolRequest {
@@ -577,9 +571,11 @@ mod python_tests {
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Python(PythonRequest {
-				variant,
-				version,
-				x86_64_level: PythonX86_64Level::V1,
+				identity: PythonIdentity {
+					variant,
+					x86_64_level: PythonX86_64Level::V1,
+					requested: version,
+				},
 				search_paths: python::search_paths(variant),
 			}),
 		}
@@ -621,6 +617,7 @@ mod python_tests {
 mod requests_set_tests {
 	use super::tests::_request;
 	use super::*;
+	use crate::tools::version::Version;
 
 	#[test]
 	fn groups_requests_by_tool_and_lock() {

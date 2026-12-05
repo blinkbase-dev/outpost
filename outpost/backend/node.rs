@@ -12,7 +12,6 @@ use super::_asset_selection::select_with;
 use super::github::tag_component;
 use crate::tools::lock::{self, LockTarget, NodeAsset, NodeLock};
 use crate::tools::tool_request::NodeRequest;
-use crate::tools::tool_spec::NodeIdentity;
 use crate::tools::version::{Version, tag_version};
 
 pub(crate) struct NodeBackend {
@@ -29,8 +28,9 @@ impl NodeBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &NodeRequest) -> Result<NodeLock, NodeError> {
+		let identity = &req.identity;
 		let releases: Vec<NodeRelease> = serde_json::from_str(self._index().await?)?;
-		let release = _pick_release(releases, &req.version).ok_or_else(|| NodeError::NoMatchingVersion(req.version.to_string()))?;
+		let release = _pick_release(releases, &identity.requested).ok_or_else(|| NodeError::NoMatchingVersion(identity.requested.to_string()))?;
 		let shasums = self.client.shasums(&release.version).await?;
 		// each line holds a sha256 then a file name
 		let entries: Vec<(&str, &str)> = shasums
@@ -69,9 +69,7 @@ impl NodeBackend {
 			asset.size = size;
 		}
 		Ok(NodeLock {
-			identity: NodeIdentity {
-				requested: req.version.clone(),
-			},
+			identity: identity.clone(),
 			version: release.version,
 			assets,
 		})
@@ -263,6 +261,7 @@ mod tests {
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
 	use crate::backend::_fixtures::read_or_record;
+	use crate::tools::tool_spec::NodeIdentity;
 
 	fn http() -> Client {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
@@ -300,7 +299,9 @@ mod tests {
 			.mount(&server)
 			.await;
 		let request = NodeRequest {
-			version: Version::parse("26.13.1"),
+			identity: NodeIdentity {
+				requested: Version::parse("26.13.1"),
+			},
 			search_paths: vec![PathBuf::new()],
 		};
 		let mut expected = Vec::new();
@@ -366,11 +367,15 @@ mod tests {
 		let backend = NodeBackend::new(http(), NodeOptions { dist_url: server.uri() });
 		let (exact, prefix) = (
 			NodeRequest {
-				version: Version::parse("26.13.1"),
+				identity: NodeIdentity {
+					requested: Version::parse("26.13.1"),
+				},
 				search_paths: vec![PathBuf::new()],
 			},
 			NodeRequest {
-				version: Version::parse("26"),
+				identity: NodeIdentity {
+					requested: Version::parse("26"),
+				},
 				search_paths: vec![PathBuf::new()],
 			},
 		);

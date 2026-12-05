@@ -97,10 +97,12 @@ mod tests {
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				version: Version::parse(version),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: "owner/repo".to_owned(),
+					lane: String::new(),
+					requested: Version::parse(version),
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,

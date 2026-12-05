@@ -394,10 +394,12 @@ mod install_parallel_tests {
 			config_paths: Vec::new(),
 			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: String::new(),
-				version: Version::parse("1.0.0"),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: full_name.to_owned(),
+					lane: String::new(),
+					requested: Version::parse("1.0.0"),
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,
@@ -904,10 +906,12 @@ mod resolution_group_tests {
 			config_paths: vec![PathBuf::from(config_path)],
 			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: String::new(),
-				version: Version::parse(version),
+				identity: GithubIdentity {
+					api_url: String::new(),
+					full_name: full_name.to_owned(),
+					lane: String::new(),
+					requested: Version::parse(version),
+				},
 				search_paths: vec![PathBuf::new()],
 				exposed: None,
 				rename_shims: None,

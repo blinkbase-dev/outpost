@@ -12,7 +12,6 @@ use super::_asset_selection::select_with;
 use super::_backend::PATH_SEGMENT;
 use crate::tools::lock::{self, GithubAsset, GithubLock, LockTarget};
 use crate::tools::tool_request::GithubRequest;
-use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::{Prefix, Version, split_lane, tag_version};
 
 pub(crate) struct GithubBackend {
@@ -27,7 +26,8 @@ impl GithubBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &GithubRequest) -> Result<GithubLock, GithubError> {
-		let release = self._select_release(&req.full_name, &req.lane, &req.version).await?;
+		let identity = &req.identity;
+		let release = self._select_release(&identity.full_name, &identity.lane, &identity.requested).await?;
 		let assets = lock::select_assets(
 			&LockTarget::ALL,
 			|target| {
@@ -47,17 +47,12 @@ impl GithubBackend {
 		);
 		if assets.is_empty() {
 			return Err(GithubError::NoAsset {
-				full_name: req.full_name.clone(),
+				full_name: identity.full_name.clone(),
 				tag: release.tag_name,
 			});
 		}
 		Ok(GithubLock {
-			identity: GithubIdentity {
-				api_url: req.api_url.clone(),
-				full_name: req.full_name.clone(),
-				lane: req.lane.clone(),
-				requested: req.version.clone(),
-			},
+			identity: identity.clone(),
 			tag_name: release.tag_name,
 			assets,
 		})
@@ -389,6 +384,7 @@ mod tests {
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
 	use crate::backend::_fixtures::read_or_record;
+	use crate::tools::tool_spec::GithubIdentity;
 
 	fn http() -> Client {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
@@ -405,10 +401,12 @@ mod tests {
 	fn _request(full_name: &str, version: &str) -> GithubRequest {
 		let (lane, version) = Version::parse_with_lane(version);
 		GithubRequest {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: lane.to_owned(),
-			version: version.unwrap(),
+			identity: GithubIdentity {
+				api_url: String::new(),
+				full_name: full_name.to_owned(),
+				lane: lane.to_owned(),
+				requested: version.unwrap(),
+			},
 			search_paths: vec![PathBuf::new()],
 			exposed: None,
 			rename_shims: None,

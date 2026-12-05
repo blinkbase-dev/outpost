@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::backend::github;
 use crate::tools::lock::{GithubAsset, GithubLock, LockedTool};
 use crate::tools::tool_request::{RequestedTool, ToolRequestSet};
-use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::Version;
 
 const CACHE_VERSION: u32 = 1;
@@ -32,7 +31,8 @@ impl ResolutionCache {
 		for request_set in request_sets {
 			match &request_set.tool {
 				RequestedTool::Github(req) => {
-					let path = github::resolution_cache_path(data_dir, &req.api_url, &req.full_name);
+					let identity = &req.identity;
+					let path = github::resolution_cache_path(data_dir, &identity.api_url, &identity.full_name);
 					if !paths.insert(path.clone()) {
 						continue;
 					}
@@ -42,7 +42,7 @@ impl ResolutionCache {
 					let Ok(file) = toml::from_str::<GithubCacheFile>(&text) else {
 						continue;
 					};
-					if !_valid_github_file(&file, &req.api_url, &req.full_name) {
+					if !_valid_github_file(&file, &identity.api_url, &identity.full_name) {
 						continue;
 					}
 					cache.github.insert(path, file);
@@ -57,21 +57,20 @@ impl ResolutionCache {
 	pub(crate) fn get(&self, tool: &RequestedTool) -> Option<LockedTool> {
 		match tool {
 			RequestedTool::Github(req) => {
-				let path = github::resolution_cache_path(&self.data_dir, &req.api_url, &req.full_name);
-				let file = self.github.get(&path).filter(|file| _valid_github_file(file, &req.api_url, &req.full_name))?;
+				let identity = &req.identity;
+				let path = github::resolution_cache_path(&self.data_dir, &identity.api_url, &identity.full_name);
+				let file = self
+					.github
+					.get(&path)
+					.filter(|file| _valid_github_file(file, &identity.api_url, &identity.full_name))?;
 				let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 				file
 					.resolution
 					.iter()
-					.find(|entry| entry.lane == req.lane && entry.requested == req.version && now.saturating_sub(entry.resolved_at) < RESOLUTION_TTL)
+					.find(|entry| entry.lane == identity.lane && entry.requested == identity.requested && now.saturating_sub(entry.resolved_at) < RESOLUTION_TTL)
 					.map(|entry| {
 						LockedTool::Github(GithubLock {
-							identity: GithubIdentity {
-								api_url: req.api_url.clone(),
-								full_name: req.full_name.clone(),
-								lane: req.lane.clone(),
-								requested: req.version.clone(),
-							},
+							identity: identity.clone(),
 							tag_name: entry.tag_name.clone(),
 							assets: entry.assets.clone(),
 						})
@@ -85,24 +84,25 @@ impl ResolutionCache {
 	pub(crate) fn put(&mut self, tool: &RequestedTool, lock: &LockedTool) {
 		match (tool, lock) {
 			(RequestedTool::Github(req), LockedTool::Github(res)) => {
-				let path = github::resolution_cache_path(&self.data_dir, &req.api_url, &req.full_name);
+				let identity = &req.identity;
+				let path = github::resolution_cache_path(&self.data_dir, &identity.api_url, &identity.full_name);
 				let invalid = self
 					.github
 					.get(&path)
-					.is_some_and(|file| !_valid_github_file(file, &req.api_url, &req.full_name));
+					.is_some_and(|file| !_valid_github_file(file, &identity.api_url, &identity.full_name));
 				if invalid {
 					self.github.remove(&path);
 				}
 				let file = self.github.entry(path.clone()).or_insert_with(|| GithubCacheFile {
 					version: CACHE_VERSION,
 					backend: "github".to_owned(),
-					api_url: req.api_url.clone(),
-					full_name: req.full_name.clone(),
+					api_url: identity.api_url.clone(),
+					full_name: identity.full_name.clone(),
 					resolution: Vec::new(),
 				});
 				let incoming = GithubResolutionRecord {
-					lane: req.lane.clone(),
-					requested: req.version.clone(),
+					lane: identity.lane.clone(),
+					requested: identity.requested.clone(),
 					resolved_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
 					tag_name: res.tag_name.clone(),
 					assets: res.assets.clone(),

@@ -13,7 +13,6 @@ use super::_backend::ArchiveFormat;
 use super::github::tag_component;
 use crate::tools::lock::{self, LockTarget, PythonAsset, PythonLock};
 use crate::tools::tool_request::PythonRequest;
-use crate::tools::tool_spec::PythonIdentity;
 use crate::tools::version::Version;
 
 pub(crate) struct PythonBackend {
@@ -31,8 +30,9 @@ impl PythonBackend {
 	}
 
 	pub(crate) async fn resolve(&self, req: &PythonRequest) -> Result<PythonLock, PythonError> {
+		let identity = &req.identity;
 		let metadata: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(self._metadata().await?)?;
-		let variant = req.variant.to_string();
+		let variant = identity.variant.to_string();
 		let releases: Vec<PythonDownloadMetadata> = metadata
 			.into_values()
 			.filter(|metadata| metadata.name == "cpython" && metadata.variant.as_deref().unwrap_or_default() == variant)
@@ -40,9 +40,9 @@ impl PythonBackend {
 		// the version and build come from the requested level so its builds exist
 		let leveled: Vec<&PythonDownloadMetadata> = releases
 			.iter()
-			.filter(|metadata| metadata.x86_64_level() == req.x86_64_level.to_string())
+			.filter(|metadata| metadata.x86_64_level() == identity.x86_64_level.to_string())
 			.collect();
-		let picked = _pick_release(leveled.iter().copied(), &req.version).ok_or_else(|| PythonError::NoMatchingVersion(req.version.to_string()))?;
+		let picked = _pick_release(leveled.iter().copied(), &identity.requested).ok_or_else(|| PythonError::NoMatchingVersion(identity.requested.to_string()))?;
 		let version = picked.version();
 		// platforms share the build of a version, and the newest wins if they ever differ
 		let build = leveled
@@ -84,7 +84,7 @@ impl PythonBackend {
 		if assets.is_empty() {
 			return Err(PythonError::NoAsset {
 				version,
-				x86_64_level: req.x86_64_level,
+				x86_64_level: identity.x86_64_level,
 			});
 		}
 		// the metadata lists no sizes so every archive is asked for its own at once
@@ -93,11 +93,7 @@ impl PythonBackend {
 			asset.size = size;
 		}
 		Ok(PythonLock {
-			identity: PythonIdentity {
-				variant: req.variant,
-				x86_64_level: req.x86_64_level,
-				requested: req.version.clone(),
-			},
+			identity: identity.clone(),
 			version,
 			build,
 			assets,
@@ -470,6 +466,7 @@ mod tests {
 
 	use super::*;
 	use crate::backend::_fixtures::read_or_record;
+	use crate::tools::tool_spec::PythonIdentity;
 
 	const RELEASES_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download";
 
@@ -501,9 +498,11 @@ mod tests {
 			.mount(&server)
 			.await;
 		let request = PythonRequest {
-			variant: PythonVariant::Default,
-			version: Version::parse("3.14.10"),
-			x86_64_level: PythonX86_64Level::V1,
+			identity: PythonIdentity {
+				variant: PythonVariant::Default,
+				x86_64_level: PythonX86_64Level::V1,
+				requested: Version::parse("3.14.10"),
+			},
 			search_paths: search_paths(PythonVariant::Default),
 		};
 		let backend = PythonBackend::new(http(), PythonOptions {
@@ -568,9 +567,11 @@ mod tests {
 			metadata_url: format!("{}/download-metadata.json", server.uri()),
 		});
 		let request = |variant| PythonRequest {
-			variant,
-			version: Version::parse("3.14.10"),
-			x86_64_level: PythonX86_64Level::V1,
+			identity: PythonIdentity {
+				variant,
+				x86_64_level: PythonX86_64Level::V1,
+				requested: Version::parse("3.14.10"),
+			},
 			search_paths: search_paths(variant),
 		};
 		// freethreaded ships an install only archive like the default build
@@ -622,9 +623,11 @@ mod tests {
 			metadata_url: format!("{}/download-metadata.json", server.uri()),
 		});
 		let request = |version| PythonRequest {
-			variant: PythonVariant::Default,
-			version: Version::parse(version),
-			x86_64_level: PythonX86_64Level::V1,
+			identity: PythonIdentity {
+				variant: PythonVariant::Default,
+				x86_64_level: PythonX86_64Level::V1,
+				requested: Version::parse(version),
+			},
 			search_paths: search_paths(PythonVariant::Default),
 		};
 		let (exact, prefix) = (request("3.14.10"), request("3.13"));
