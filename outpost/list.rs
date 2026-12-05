@@ -3,7 +3,8 @@ use crate::config::{loader, locate, state};
 use crate::tools::catalog::Catalog;
 use crate::tools::lock::{LockTarget, LockedTool, Locks};
 use crate::tools::status::{self, InstallState};
-use crate::tools::tool_request::{self, RequestedTool};
+use crate::tools::tool_request;
+use crate::tools::tool_spec::Identity;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -21,21 +22,21 @@ pub(crate) fn list() -> Result<(), Error> {
 	let report = status::report(&catalog, tools_dir);
 	let mut rows = Vec::with_capacity(report.requested.len() + report.unrequested.len());
 	for entry in &report.requested {
-		let (tool, requested, origin) = match &entry.tool {
-			RequestedTool::Github(req) => (
-				format!("github:{}", req.identity.full_name),
-				req.identity.requested.display_with_lane(&req.identity.lane),
-				req.identity.api_url.clone(),
+		let (tool, requested, origin) = match entry.tool.identity() {
+			Identity::Github(identity) => (
+				format!("github:{}", identity.full_name),
+				identity.requested.display_with_lane(&identity.lane),
+				identity.api_url,
 			),
-			RequestedTool::Java(req) => (
+			Identity::Java(identity) => (
 				"core:java".to_owned(),
-				req.identity.requested.display_with_lane(&format!("{}-", req.identity.distribution)),
+				identity.requested.display_with_lane(&format!("{}-", identity.distribution)),
 				String::new(),
 			),
-			RequestedTool::Node(req) => ("core:node".to_owned(), req.identity.requested.to_string(), String::new()),
-			RequestedTool::Python(req) => (
-				python::display_name(req.identity.variant, None, req.identity.x86_64_level),
-				req.identity.requested.to_string(),
+			Identity::Node(identity) => ("core:node".to_owned(), identity.requested.to_string(), String::new()),
+			Identity::Python(identity) => (
+				python::display_name(identity.variant, None, identity.x86_64_level),
+				identity.requested.to_string(),
 				String::new(),
 			),
 		};
