@@ -42,7 +42,7 @@ pub(crate) fn list() -> Result<(), Error> {
 			tool,
 			requested,
 			version,
-			source: entry.origin.display().to_string(),
+			source: entry.config_path.display().to_string(),
 			origin,
 		});
 	}

@@ -91,7 +91,7 @@ mod tests {
 
 	fn _request(version: &str) -> ToolRequest {
 		ToolRequest {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {

@@ -290,8 +290,8 @@ fn _print_failure(request_set: &ToolRequestSet, error: &Error) {
 		RequestedTool::Node(req) => eprintln!("core:node {}: {error}", req.version),
 		RequestedTool::Python(req) => eprintln!("core:{} {}: {error}", python::full_name(req.variant), req.version),
 	}
-	for origin in &request_set.origins {
-		eprintln!("  from {}", origin.display());
+	for config_path in &request_set.config_paths {
+		eprintln!("  from {}", config_path.display());
 	}
 }
 
@@ -375,7 +375,7 @@ mod unsatisfied_tests {
 
 	fn _request(full_name: &str, lane: &str, version: &str) -> ToolRequest {
 		ToolRequest {
-			origin: PathBuf::new(),
+			config_path: PathBuf::new(),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
@@ -474,7 +474,7 @@ mod resolve_tests {
 
 	fn _request(api_url: &str, full_name: &str) -> ToolRequestSet {
 		ToolRequestSet {
-			origins: Vec::new(),
+			config_paths: Vec::new(),
 			lock_paths: vec![PathBuf::from("outpost.lock")],
 			tool: RequestedTool::Github(GithubRequest {
 				api_url: api_url.to_owned(),
@@ -595,7 +595,7 @@ mod tests {
 
 	fn _request(full_name: &str, lane: &str, version: &str) -> ToolRequest {
 		ToolRequest {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {

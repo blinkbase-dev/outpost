@@ -42,7 +42,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 		return Err(
 			format!(
 				"'{tool_spec}' is not installed\n  from {}\nrun 'op install' to install it",
-				request.origin.display()
+				request.config_path.display()
 			)
 			.into(),
 		);
@@ -72,12 +72,12 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 				return Err(
 					format!(
 						"'{tool_spec}' is not installed\n  from {}\nrun 'op install' to install it",
-						request.origin.display()
+						request.config_path.display()
 					)
 					.into(),
 				);
 			}
-			return Err(format!("'{binary}' was not found in {} ({})", request.origin.display(), locked.version()).into());
+			return Err(format!("'{binary}' was not found in {} ({})", request.config_path.display(), locked.version()).into());
 		}
 		paths => {
 			let mut message = format!("multiple '{binary}' binaries found in {}:", install_dir.display());

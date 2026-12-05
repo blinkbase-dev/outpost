@@ -25,7 +25,7 @@ pub(crate) fn report(catalog: &Catalog<'_>, tools_dir: &Path) -> Report {
 			None => (InstallState::Missing, None),
 		};
 		requested.push(ToolStatus {
-			origin: request.origin.clone(),
+			config_path: request.config_path.clone(),
 			install_state,
 			version,
 			tool: request.tool.clone(),
@@ -50,7 +50,7 @@ pub(crate) struct Report {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct ToolStatus {
-	pub(crate) origin: PathBuf,
+	pub(crate) config_path: PathBuf,
 	pub(crate) install_state: InstallState,
 	pub(crate) version: Option<String>,
 	pub(crate) tool: RequestedTool,
@@ -100,7 +100,7 @@ mod tests {
 		};
 		let requests = vec![
 			ToolRequest {
-				origin: PathBuf::from("outpost.toml"),
+				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
@@ -114,7 +114,7 @@ mod tests {
 				}),
 			},
 			ToolRequest {
-				origin: PathBuf::from("outpost.toml"),
+				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
@@ -131,7 +131,7 @@ mod tests {
 		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![
 			ToolStatus {
-				origin: PathBuf::from("outpost.toml"),
+				config_path: PathBuf::from("outpost.toml"),
 				install_state: InstallState::Installed,
 				version: Some("v1.2.3".to_owned()),
 				tool: RequestedTool::Github(GithubRequest {
@@ -145,7 +145,7 @@ mod tests {
 				}),
 			},
 			ToolStatus {
-				origin: PathBuf::from("outpost.toml"),
+				config_path: PathBuf::from("outpost.toml"),
 				install_state: InstallState::Missing,
 				version: None,
 				tool: RequestedTool::Github(GithubRequest {
@@ -179,7 +179,7 @@ mod tests {
 			})],
 		};
 		let requests = vec![ToolRequest {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
 			tool: RequestedTool::Github(GithubRequest {
@@ -194,7 +194,7 @@ mod tests {
 		}];
 		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![ToolStatus {
-			origin: PathBuf::from("outpost.toml"),
+			config_path: PathBuf::from("outpost.toml"),
 			install_state: InstallState::Missing,
 			version: Some("v1.2.3".to_owned()),
 			tool: RequestedTool::Github(GithubRequest {
@@ -232,7 +232,7 @@ mod tests {
 	}
 
 	#[test]
-	fn reports_duplicate_requests_per_origin() {
+	fn reports_duplicate_requests_per_config() {
 		let dir = tempfile::tempdir().unwrap();
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(tools.join("github_owner_repo/1.2.3")).unwrap();
@@ -249,7 +249,7 @@ mod tests {
 		};
 		let requests = vec![
 			ToolRequest {
-				origin: PathBuf::from("system/outpost.toml"),
+				config_path: PathBuf::from("system/outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
@@ -263,7 +263,7 @@ mod tests {
 				}),
 			},
 			ToolRequest {
-				origin: PathBuf::from("project/outpost.toml"),
+				config_path: PathBuf::from("project/outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
@@ -280,7 +280,7 @@ mod tests {
 		let report = report(&Catalog::new(LockTarget::X86_64LinuxGnu, &_locks(lock), &requests), &tools);
 		assert_eq!(report.requested, vec![
 			ToolStatus {
-				origin: PathBuf::from("system/outpost.toml"),
+				config_path: PathBuf::from("system/outpost.toml"),
 				install_state: InstallState::Installed,
 				version: Some("v1.2.3".to_owned()),
 				tool: RequestedTool::Github(GithubRequest {
@@ -294,7 +294,7 @@ mod tests {
 				}),
 			},
 			ToolStatus {
-				origin: PathBuf::from("project/outpost.toml"),
+				config_path: PathBuf::from("project/outpost.toml"),
 				install_state: InstallState::Installed,
 				version: Some("v1.2.3".to_owned()),
 				tool: RequestedTool::Github(GithubRequest {
@@ -338,7 +338,7 @@ mod tests {
 		};
 		let requests = vec![
 			ToolRequest {
-				origin: PathBuf::from("outpost.toml"),
+				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
@@ -352,7 +352,7 @@ mod tests {
 				}),
 			},
 			ToolRequest {
-				origin: PathBuf::from("outpost.toml"),
+				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
 				tool: RequestedTool::Github(GithubRequest {
