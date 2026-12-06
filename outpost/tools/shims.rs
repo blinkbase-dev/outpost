@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
-use super::catalog::{InstallationItem, Installations};
+use super::catalog::PinnedInstalls;
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
 use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, PythonShim, ShimEntry, State, StateError};
@@ -29,46 +29,62 @@ use windows_import::*;
 pub(crate) fn index_binaries_at(
 	state: &mut State,
 	tools_dir: &Path,
-	installations: &Installations<'_>,
+	pinned_installs: &PinnedInstalls<'_>,
 	install_paths: Option<&[PathBuf]>,
 ) -> Result<(), ShimError> {
-	let mut walks = Vec::new();
+	let installs: Vec<_> = pinned_installs.iter().collect();
+	let mut selected_indices = BTreeSet::new();
+	let mut indices_by_path = HashMap::new();
+	let mut options = Vec::new();
+	let mut search_paths = Vec::new();
+	let mut exposed_patterns = Vec::new();
+	for (index, (install_path, pinned)) in installs.iter().enumerate() {
+		indices_by_path.insert(*install_path, index);
+		let paths = _search_paths(&pinned.requests);
+		let exposed = _exposed_patterns(pinned.requests.iter().copied());
+		let indexed = _indexed_binaries(&paths, exposed.as_deref(), Vec::new());
+		// installs whose options changed are indexed again
+		let changed = state
+			.binaries
+			.get(*install_path)
+			.is_some_and(|stored| stored.search_paths != indexed.search_paths || stored.exposed != indexed.exposed);
+		if changed {
+			selected_indices.insert(index);
+		}
+		options.push(indexed);
+		search_paths.push(paths);
+		exposed_patterns.push(exposed);
+	}
+	// index the given installs or every install when none are given
 	match install_paths {
-		Some(install_paths) => {
-			for install_path in install_paths {
-				if let Some(items) = installations.get(install_path) {
-					walks.push((install_path.as_path(), _search_paths(items)));
-				}
-			}
-		}
-		None => {
-			for (install_path, items) in installations {
-				walks.push((install_path.as_path(), _search_paths(items)));
-			}
-		}
+		Some(install_paths) => selected_indices.extend(install_paths.iter().filter_map(|install_path| indices_by_path.get(install_path).copied())),
+		None => selected_indices.extend(0..installs.len()),
+	}
+	let mut walks = Vec::new();
+	for &index in &selected_indices {
+		walks.push((installs[index].0.as_path(), std::mem::take(&mut search_paths[index])));
 	}
 	let found = candidates::find_binaries_by_tool(tools_dir, &walks)?;
-	for ((install_path, search_paths), binaries) in walks.into_iter().zip(found) {
+	for (&index, binaries) in selected_indices.iter().zip(found) {
 		// a missing install directory has nothing to index
 		let Some(mut binaries) = binaries else {
 			continue;
 		};
-		let items = &installations[install_path];
-		let patterns = _exposed_patterns(items.iter().flat_map(|item| item.requests.iter().copied()));
 		// a request without a list keeps every binary
-		if let Some(patterns) = &patterns {
+		if let Some(patterns) = &exposed_patterns[index] {
 			_exposed_binaries(patterns, &mut binaries)?;
 		}
-		let indexed = _indexed_binaries(search_paths, patterns, binaries);
-		state.binaries.insert(install_path.to_path_buf(), indexed);
+		let mut indexed = std::mem::take(&mut options[index]);
+		indexed.binaries = binaries;
+		state.binaries.insert(installs[index].0.clone(), indexed);
 	}
 	Ok(())
 }
 
-fn _search_paths<'a>(items: &[InstallationItem<'a>]) -> Vec<&'a Path> {
+fn _search_paths<'a>(requests: &[&'a ToolRequest]) -> Vec<&'a Path> {
 	let mut search_paths = Vec::new();
 	// an install shared by several requests is searched under every path any of them lists
-	for request in items.iter().flat_map(|item| item.requests.iter().copied()) {
+	for request in requests {
 		search_paths.extend(request.tool.search_paths().iter().map(PathBuf::as_path)); // duplicates are fine since the walk skips visited directories
 	}
 	// a locked install with no request falls back to the install root
@@ -135,13 +151,13 @@ fn _exposed_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathB
 	Ok(())
 }
 
-fn _indexed_binaries(search_paths: Vec<&Path>, patterns: Option<Vec<(&ToolRequest, &str)>>, binaries: Vec<PathBuf>) -> IndexedBinaries {
+fn _indexed_binaries(search_paths: &[&Path], patterns: Option<&[(&ToolRequest, &str)]>, binaries: Vec<PathBuf>) -> IndexedBinaries {
 	// sort search paths and exposed patterns so their order does not matter
-	let mut search_paths: Vec<PathBuf> = search_paths.into_iter().map(Path::to_path_buf).collect();
+	let mut search_paths: Vec<PathBuf> = search_paths.iter().map(|search_path| search_path.to_path_buf()).collect();
 	search_paths.sort();
 	search_paths.dedup();
 	let exposed = patterns.map(|patterns| {
-		let mut exposed: Vec<String> = patterns.into_iter().map(|(_, pattern)| pattern.to_owned()).collect();
+		let mut exposed: Vec<String> = patterns.iter().map(|(_, pattern)| (*pattern).to_owned()).collect();
 		exposed.sort();
 		exposed.dedup();
 		exposed
@@ -153,8 +169,8 @@ fn _indexed_binaries(search_paths: Vec<&Path>, patterns: Option<Vec<(&ToolReques
 	}
 }
 
-pub(crate) fn index_shims(state: &mut State, installations: &Installations<'_>) -> Result<(), ShimError> {
-	let index = _index_shims(state, installations)?;
+pub(crate) fn index_shims(state: &mut State, pinned_installs: &PinnedInstalls<'_>) -> Result<(), ShimError> {
+	let index = _index_shims(state, pinned_installs)?;
 	state.shims = index.shims;
 	if index.conflicts.is_empty() {
 		Ok(())
@@ -253,15 +269,23 @@ struct ShimIndex {
 }
 
 // a shim name comes from a binary name and must be unique across tools
-fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<ShimIndex, ShimError> {
+fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<ShimIndex, ShimError> {
 	let mut shims: BTreeMap<String, Vec<ShimEntry>> = BTreeMap::new();
 	let mut conflicts: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-	for (install_path, items) in installations {
+	for (install_path, pinned) in pinned_installs {
 		let install_path = install_path.as_path();
 		let Some(IndexedBinaries { binaries, .. }) = state.binaries.get(install_path) else {
 			continue;
 		};
-		let rules = _compile_rename_shims(items)?;
+		let rules = _compile_rename_shims(&pinned.requests)?;
+		// a tool pinned by several lock files gets its shims once, not once per lock
+		let mut identities = HashSet::new();
+		let mut locked_tools = Vec::new();
+		for &(_, locked) in &pinned.locks {
+			if identities.insert(locked.identity()) {
+				locked_tools.push(locked);
+			}
+		}
 		let mut names: BTreeMap<String, Vec<&PathBuf>> = BTreeMap::new();
 		for binary in binaries {
 			// windows strips the executable extension and folds case
@@ -285,8 +309,8 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 					.extend(binaries.into_iter().map(|binary| install_path.join(binary)));
 				continue;
 			};
-			for item in items {
-				match item.locked {
+			for &locked in &locked_tools {
+				match locked {
 					LockedTool::Github(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Github(GithubShim {
 							identity: lock.identity.clone(),
@@ -319,8 +343,8 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 			}
 		}
 	}
-	// this loop compares tools, not binaries, so exec must pick the real binary
-	// at run time for versions that share a name with different layouts
+	// a name conflicts only when different tools provide it
+	// versions of one tool may keep it at different paths and exec picks the right one at run time
 	for (name, entries) in &shims {
 		// a name provided by more than one family cannot be shimmed unambiguously
 		let mut families: HashSet<String> = HashSet::new();
@@ -342,21 +366,19 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 	Ok(ShimIndex { shims, conflicts })
 }
 
-fn _compile_rename_shims(items: &[InstallationItem<'_>]) -> Result<Option<(GlobSet, Vec<String>)>, ShimError> {
-	// requests sharing an installation contribute one set of rename rules
-	let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
-	for item in items {
-		for request in &item.requests {
-			let rename_shims = match &request.tool {
-				RequestedTool::Github(req) => req.rename_shims.as_ref(),
-				RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => None,
-			};
-			let Some(rename_shims) = rename_shims else {
-				continue;
-			};
-			for (source, target) in rename_shims {
-				pairs.insert((source.as_str(), target.as_str()));
-			}
+fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(GlobSet, Vec<String>)>, ShimError> {
+	// requests sharing an install path contribute one set of rename rules
+	let mut pairs: BTreeSet<(&'a str, &'a str)> = BTreeSet::new();
+	for request in requests {
+		let rename_shims = match &request.tool {
+			RequestedTool::Github(req) => req.rename_shims.as_ref(),
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => None,
+		};
+		let Some(rename_shims) = rename_shims else {
+			continue;
+		};
+		for (source, target) in rename_shims {
+			pairs.insert((source.as_str(), target.as_str()));
 		}
 	}
 	if pairs.is_empty() {

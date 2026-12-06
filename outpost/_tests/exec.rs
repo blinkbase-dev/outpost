@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 struct Fixture {
 	_dir: tempfile::TempDir,
@@ -124,11 +124,14 @@ tag_name = "v1.2.3"
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
 	fixture.script("github_owner_repo/1.2.3", name, 7);
-	let template = r#"version = 1
-[binaries]
-"github_owner_repo/1.2.3" = ["{name}"]
-"#;
-	std::fs::write(fixture.config_dir.join("state.toml"), template.replace("{name}", name)).unwrap();
+	let state = formatdoc! {r#"
+	version = 1
+
+	[binaries."github_owner_repo/1.2.3"]
+	search_paths = [""]
+	binaries = ["{name}"]
+	"#};
+	std::fs::write(fixture.config_dir.join("state.toml"), state).unwrap();
 	let output = fixture.run(&["exec", "github:owner/repo", "--", "tool", "cached"], None);
 	let stdout = String::from_utf8(output.stdout).unwrap();
 	let stderr = String::from_utf8(output.stderr).unwrap();
@@ -155,11 +158,14 @@ tag_name = "v1.2.3"
 	let fixture = Fixture::new(config, lock);
 	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
 	fixture.script("github_owner_repo/1.2.3", &format!("bin/{}", name), 7);
-	let template = r#"version = 1
-[binaries]
-"github_owner_repo/1.2.3" = ["{name}"]
-"#;
-	std::fs::write(fixture.config_dir.join("state.toml"), template.replace("{name}", name)).unwrap();
+	let state = formatdoc! {r#"
+	version = 1
+
+	[binaries."github_owner_repo/1.2.3"]
+	search_paths = [""]
+	binaries = ["{name}"]
+	"#};
+	std::fs::write(fixture.config_dir.join("state.toml"), state).unwrap();
 	let output = fixture.run(&["exec", "github:owner/repo", "--", "tool", "fallback"], None);
 	let stdout = String::from_utf8(output.stdout).unwrap();
 	let stderr = String::from_utf8(output.stderr).unwrap();

@@ -99,9 +99,13 @@ tag_name = "cli/v1.0.0"
 	let template = r#"version = 1
 registered_paths = []
 
-[binaries]
-"github_a_repo/1.0.0" = ["{name}"]
-"github_a_repo/cli_v1.0.0" = ["{other}"]
+[binaries."github_a_repo/1.0.0"]
+search_paths = [""]
+binaries = ["{name}"]
+
+[binaries."github_a_repo/cli_v1.0.0"]
+search_paths = [""]
+binaries = ["{other}"]
 
 [[shims.other]]
 backend = "github"
@@ -153,8 +157,10 @@ fn merges_into_existing_binaries() {
 	fixture.script("github_a_repo/1.0.0", name);
 	let initial = indoc! {r#"
 	version = 1
-	[binaries]
-	"stale/1" = ["old"]
+
+	[binaries."stale/1"]
+	search_paths = [""]
+	binaries = ["old"]
 	"#};
 	std::fs::write(fixture.config_dir.join("state.toml"), initial).unwrap();
 	let output = fixture.run(&fixture.config_dir, &[]);
@@ -165,9 +171,13 @@ fn merges_into_existing_binaries() {
 	version = 1
 	registered_paths = []
 
-	[binaries]
-	"github_a_repo/1.0.0" = ["{name}"]
-	"stale/1" = ["old"]
+	[binaries."github_a_repo/1.0.0"]
+	search_paths = [""]
+	binaries = ["{name}"]
+
+	[binaries."stale/1"]
+	search_paths = [""]
+	binaries = ["old"]
 
 	[[shims.tool]]
 	backend = "github"
@@ -220,8 +230,9 @@ tag_name = "v1.0.0"
 	let template = r#"version = 1
 registered_paths = []
 
-[binaries]
-"github_a_repo/1.0.0" = ["{name}"]
+[binaries."github_a_repo/1.0.0"]
+search_paths = [""]
+binaries = ["{name}"]
 
 [[shims.tool]]
 backend = "github"
@@ -422,6 +433,7 @@ mod search_paths {
 		assert!(shims.join(tool_shim).exists());
 		assert!(!shims.join(hidden_shim).exists());
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let search_path_toml = if cfg!(windows) { "'app\\bin'" } else { "\"app/bin\"" };
 		let binary_toml = if cfg!(windows) {
 			format!("'app\\bin\\{binary}'")
 		} else {
@@ -431,8 +443,9 @@ mod search_paths {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"github_a_repo/1.0.0" = [{binary_toml}]
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [{search_path_toml}]
+		binaries = [{binary_toml}]
 
 		[[shims.tool]]
 		backend = "github"
@@ -470,6 +483,7 @@ mod search_paths {
 		assert!(shims.join(tool_shim).exists());
 		assert!(shims.join(hidden_shim).exists());
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let search_path_toml = if cfg!(windows) { "'app\\bin'" } else { "\"app/bin\"" };
 		let binary_toml = if cfg!(windows) {
 			format!("'app\\bin\\{binary}'")
 		} else {
@@ -479,8 +493,12 @@ mod search_paths {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"github_a_repo/1.0.0" = [
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [
+		    "",
+		    {search_path_toml},
+		]
+		binaries = [
 		    "{hidden}",
 		    {binary_toml},
 		]
@@ -529,8 +547,10 @@ mod exposed {
 	version = 1
 	registered_paths = []
 
-	[binaries]
-	"github_a_repo/1.0.0" = ["tool.exe"]
+	[binaries."github_a_repo/1.0.0"]
+	search_paths = [""]
+	exposed = ["tool.exe"]
+	binaries = ["tool.exe"]
 
 	[[shims.tool]]
 	backend = "github"
@@ -546,8 +566,10 @@ mod exposed {
 	version = 1
 	registered_paths = []
 
-	[binaries]
-	"github_a_repo/1.0.0" = ["tool"]
+	[binaries."github_a_repo/1.0.0"]
+	search_paths = [""]
+	exposed = ["tool"]
+	binaries = ["tool"]
 
 	[[shims.tool]]
 	backend = "github"
@@ -679,8 +701,9 @@ mod rename_shims {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"github_a_repo/1.0.0" = ["{binary}"]
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [""]
+		binaries = ["{binary}"]
 
 		[[shims.renamed]]
 		backend = "github"
@@ -722,8 +745,9 @@ mod rename_shims {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"github_a_repo/1.0.0" = [
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [""]
+		binaries = [
 		    "{binary}",
 		    {nested_toml},
 		]

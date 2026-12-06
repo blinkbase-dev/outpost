@@ -69,7 +69,7 @@ impl Default for State {
 	}
 }
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
 pub(crate) struct IndexedBinaries {
 	pub(crate) search_paths: Vec<PathBuf>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

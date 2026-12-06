@@ -219,8 +219,9 @@ mod github {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"{install_path}" = [
+		[binaries."{install_path}"]
+		search_paths = [""]
+		binaries = [
 		    "{binary}",
 		    {helper_toml},
 		]
@@ -486,12 +487,14 @@ mod java {
 		assert_eq!(lock, expected_lock);
 		// both binaries are indexed under the default search path and get shims
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let search_path = if cfg!(target_os = "macos") { "Home" } else { "" };
 		let expected_state = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"core_java/temurin_21.0.13.1+2" = [
+		[binaries."core_java/temurin_21.0.13.1+2"]
+		search_paths = ["{search_path}"]
+		binaries = [
 		    {java_toml},
 		    {javac_toml},
 		]
@@ -604,8 +607,9 @@ mod node {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"core_node/26.13.1" = [{binary_toml}]
+		[binaries."core_node/26.13.1"]
+		search_paths = [""]
+		binaries = [{binary_toml}]
 
 		[[shims.node]]
 		backend = "node"
@@ -739,8 +743,9 @@ mod python {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"core_python/3.13.5+20261124" = [{binary_toml}]
+		[binaries."core_python/3.13.5+20261124"]
+		search_paths = [""]
+		binaries = [{binary_toml}]
 
 		[[shims.{shim_name}]]
 		backend = "python"
@@ -1150,8 +1155,10 @@ mod exposed {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"{install_path}" = ["{binary}"]
+		[binaries."{install_path}"]
+		search_paths = [""]
+		exposed = ["*"]
+		binaries = ["{binary}"]
 
 		[[shims.tool]]
 		backend = "github"
@@ -1194,8 +1201,10 @@ mod exposed {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"{install_path}" = [{nested_binary}]
+		[binaries."{install_path}"]
+		search_paths = [""]
+		exposed = ["**/{helper}"]
+		binaries = [{nested_binary}]
 
 		[[shims.helper]]
 		backend = "github"
@@ -1243,8 +1252,13 @@ mod exposed {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"{install_path}" = [
+		[binaries."{install_path}"]
+		search_paths = [""]
+		exposed = [
+		    "bin/{helper}",
+		    "{binary}",
+		]
+		binaries = [
 		    "{binary}",
 		    {nested_binary},
 		]
@@ -1354,12 +1368,16 @@ mod rename_shims {
 		version = 1
 		registered_paths = []
 
-		[binaries]
-		"{first_path}" = [
+		[binaries."{first_path}"]
+		search_paths = [""]
+		binaries = [
 		    "{binary}",
 		    {nested_binary},
 		]
-		"{second_path}" = [
+
+		[binaries."{second_path}"]
+		search_paths = [""]
+		binaries = [
 		    "{binary}",
 		    {nested_binary},
 		]

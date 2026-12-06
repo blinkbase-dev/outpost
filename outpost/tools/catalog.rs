@@ -12,7 +12,7 @@ pub(crate) struct Catalog<'a> {
 	locks: &'a Locks,
 	requests: &'a [ToolRequest],
 	requests_by_identity: OnceCell<HashMap<(&'a PathBuf, Identity), Vec<&'a ToolRequest>>>,
-	installations: OnceCell<Installations<'a>>,
+	pinned_installs: OnceCell<PinnedInstalls<'a>>,
 }
 
 impl<'a> Catalog<'a> {
@@ -22,7 +22,7 @@ impl<'a> Catalog<'a> {
 			locks,
 			requests,
 			requests_by_identity: OnceCell::new(),
-			installations: OnceCell::new(),
+			pinned_installs: OnceCell::new(),
 		}
 	}
 
@@ -55,28 +55,28 @@ impl<'a> Catalog<'a> {
 		self.locks.tool(lock_path, &identity)
 	}
 
-	pub(crate) fn installations_by_path(&self) -> &Installations<'a> {
-		self.installations.get_or_init(|| {
-			let mut items_by_path: BTreeMap<PathBuf, Vec<InstallationItem<'a>>> = BTreeMap::new();
+	pub(crate) fn pinned_installs(&self) -> &PinnedInstalls<'a> {
+		self.pinned_installs.get_or_init(|| {
+			let mut pinned_installs: PinnedInstalls<'a> = BTreeMap::new();
 			for (path, lock) in self.locks.iter() {
 				for tool in &lock.tools {
-					// only requests pinned by this lock own its entry
-					let requests = self.requests_for(path, tool.identity()).to_vec();
-					items_by_path
-						.entry(tool.install_path(self.target))
-						.or_default()
-						.push(InstallationItem { locked: tool, requests });
+					let pinned = pinned_installs.entry(tool.install_path(self.target)).or_default();
+					pinned.locks.push((path, tool));
+					pinned.requests.extend(self.requests_for(path, tool.identity()));
 				}
 			}
-			items_by_path
+			pinned_installs
 		})
 	}
 }
 
-pub(crate) type Installations<'a> = BTreeMap<PathBuf, Vec<InstallationItem<'a>>>;
+pub(crate) type PinnedInstalls<'a> = BTreeMap<PathBuf, PinnedInstall<'a>>;
 
-pub(crate) struct InstallationItem<'a> {
-	pub(crate) locked: &'a LockedTool,
+#[derive(Default)]
+pub(crate) struct PinnedInstall<'a> {
+	// each locked tool installed at this path and the lock file that holds it
+	pub(crate) locks: Vec<(&'a PathBuf, &'a LockedTool)>,
+	// config requests that these lock entries pin
 	pub(crate) requests: Vec<&'a ToolRequest>,
 }
 
@@ -140,15 +140,17 @@ mod tests {
 	}
 
 	#[test]
-	fn groups_installation_items_by_install_path() {
+	fn groups_lock_entries_by_install_path() {
 		let locks = _locks(vec![_locked("latest", "v1.0.0"), _locked("1.0.0", "v1.0.0"), _locked("2.0.0", "v2.0.0")]);
 		let requests = [_request("latest"), _request("1.0.0")];
 		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &requests);
-		let installations = catalog.installations_by_path();
-		assert_eq!(installations.len(), 2);
-		let shared = installations.get(Path::new("github_owner_repo/1.0.0")).unwrap();
-		assert_eq!(shared.len(), 2);
-		let separate = installations.get(Path::new("github_owner_repo/2.0.0")).unwrap();
-		assert_eq!(separate.len(), 1);
+		let pinned_installs = catalog.pinned_installs();
+		assert_eq!(pinned_installs.len(), 2);
+		let shared = pinned_installs.get(Path::new("github_owner_repo/1.0.0")).unwrap();
+		assert_eq!(shared.locks.len(), 2);
+		assert_eq!(shared.requests.len(), 2);
+		let separate = pinned_installs.get(Path::new("github_owner_repo/2.0.0")).unwrap();
+		assert_eq!(separate.locks.len(), 1);
+		assert!(separate.requests.is_empty());
 	}
 }
