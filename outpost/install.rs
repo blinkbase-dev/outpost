@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
 use crate::backend::python::{PythonBackend, PythonOptions};
 use crate::config::{loader, locate, state};
-use crate::tools::archive::{self, ToolResolution, ToolResolutionSet};
+use crate::tools::archive::{self, ToolResolution};
 use crate::tools::catalog::Catalog;
 use crate::tools::lock::{self, LockTarget, LockedTool, Locks};
 use crate::tools::resolution_cache::{ResolutionCache, ResolutionCacheError};
@@ -21,7 +21,6 @@ use crate::ui::{progress, progress_list};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type LockEntry = (ToolRequestSet, LockedTool);
-type ResolutionEntry = (ToolRequestSet, ToolResolution);
 type ResolutionFailure = (ToolRequestSet, Error);
 
 pub(crate) fn install() -> Result<(), Error> {
@@ -50,7 +49,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	let mut locks = Locks::read(&configs)?;
 	let unpinned = request_sets
 		.iter()
-		.filter(|request_set| locks.get(&request_set.lock_paths[0], &request_set.tool.identity()).is_none())
+		.filter(|request_set| locks.tool(&request_set.lock_paths[0], &request_set.tool.identity()).is_none())
 		.cloned()
 		.collect::<Vec<_>>();
 	// a tool requested by both project and system configs with no entry in either lock resolves once
@@ -77,27 +76,29 @@ pub(crate) fn install() -> Result<(), Error> {
 		state::register_config(&mut state, &paths.system, &paths.project);
 		state::write(data_dir, &state, text.as_deref())?;
 		for (request_set, error) in &resolve_err {
-			_print_failure(request_set, error);
+			eprintln!("{}: {error}", request_set.tool.identity());
+			for config_path in &request_set.config_paths {
+				eprintln!("  from {}", config_path.display());
+			}
 		}
 		return Err(format!("failed to resolve {} tool(s)", resolve_err.len()).into());
 	}
 	// install tools missing from disk
 	let catalog = Catalog::new(target, &locks, &requests);
-	let missing = _unsatisfied_by_lock(request_sets, &catalog, tools_dir);
+	let missing = _missing_installs(&locks, &writable_locks, target, tools_dir);
 	if missing.is_empty() {
 		state::register_config(&mut state, &paths.system, &paths.project);
 		return Ok(state::write(data_dir, &state, text.as_deref())?);
 	}
 	let (resolutions, asset_err) = _resolve_from_lock(missing, target);
-	// group by install path so each tool downloads once
-	let resolutions = ToolResolutionSet::from_entries(target, resolutions);
 	let (bar, sink) = _progress_bar(&resolutions);
-	let (installed, install_err) = runtime.block_on(archive::install_parallel(resolutions, http, downloads_dir, tools_dir, sink))?;
+	let (installed, install_err) = runtime.block_on(archive::install_parallel(resolutions, target, http, downloads_dir, tools_dir, sink))?;
 	drop(bar);
 	drop(runtime);
 	// refresh binaries and shims for the newly installed tools
 	let installations = catalog.installations_by_path();
-	shims::index_installed_binaries(&mut state, tools_dir, installations, &installed)?;
+	let installed_paths: Vec<PathBuf> = installed.iter().map(|resolution| resolution.tool.install_path(target)).collect();
+	shims::index_installed_binaries(&mut state, tools_dir, installations, &installed_paths)?;
 	let index_err = shims::index_shims(&mut state, installations).err();
 	state::register_config(&mut state, &paths.system, &paths.project);
 	state::write(data_dir, &state, text.as_deref())?;
@@ -107,21 +108,17 @@ pub(crate) fn install() -> Result<(), Error> {
 		.ok_or_else(|| Error::from("no shims directory"))
 		.and_then(|dir| shims::generate(&state, dir).map_err(Error::from))
 		.err();
-	for resolution_set in &installed {
-		let install_dir = tools_dir.join(&resolution_set.install_path);
-		println!("{} {}", resolution_set.resolution.tool, install_dir.display());
+	for resolution in &installed {
+		let install_dir = tools_dir.join(resolution.tool.install_path(target));
+		println!("{} {}", resolution.tool, install_dir.display());
 	}
-	let failures = asset_err
-		.into_iter()
-		.map(|(request_set, error)| (vec![request_set], error))
-		.chain(install_err.into_iter().map(|(resolution_set, error)| (resolution_set.request_sets, error)))
-		.collect::<Vec<_>>();
-	for (request_sets, error) in &failures {
-		for request_set in request_sets {
-			_print_failure(request_set, error);
-		}
+	for (tool, error) in &asset_err {
+		eprintln!("{tool}: {error}");
 	}
-	let failed = failures.iter().map(|(request_sets, _)| request_sets.len()).sum::<usize>();
+	for (resolution, error) in &install_err {
+		eprintln!("{}: {error}", resolution.tool);
+	}
+	let failed = asset_err.len() + install_err.len();
 	let mut message = (failed > 0).then(|| format!("failed to install {failed} tool(s)"));
 	// conflicts surface while indexing
 	if let Some(error) = index_err.map(Error::from).or(generate_err) {
@@ -246,11 +243,8 @@ fn _progress_list(request_sets: &[ToolRequestSet]) -> (Arc<progress_list::Progre
 	(list, sink)
 }
 
-fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBar>, archive::ProgressFn) {
-	let labels = resolutions
-		.iter()
-		.map(|resolution_set| resolution_set.resolution.tool.to_string())
-		.collect::<Vec<_>>();
+fn _progress_bar(resolutions: &[ToolResolution]) -> (Arc<progress::ProgressBar>, archive::ProgressFn) {
+	let labels = resolutions.iter().map(|resolution| resolution.tool.to_string()).collect::<Vec<_>>();
 	let bar = Arc::new(progress::ProgressBar::new(labels));
 	let sink: archive::ProgressFn = {
 		let bar = Arc::clone(&bar);
@@ -269,13 +263,6 @@ fn _progress_bar(resolutions: &[ToolResolutionSet]) -> (Arc<progress::ProgressBa
 	(bar, sink)
 }
 
-fn _print_failure(request_set: &ToolRequestSet, error: &Error) {
-	eprintln!("{}: {error}", request_set.tool.identity());
-	for config_path in &request_set.config_paths {
-		eprintln!("  from {}", config_path.display());
-	}
-}
-
 fn _update_lock_entries(locks: &mut Locks, lock_entries: &[LockEntry], requests: &[ToolRequest]) {
 	// a tool requested by several configs is written to each of their locks
 	for (request_set, entry) in lock_entries {
@@ -288,37 +275,37 @@ fn _update_lock_entries(locks: &mut Locks, lock_entries: &[LockEntry], requests:
 	locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
 }
 
-fn _unsatisfied_by_lock(request_sets: Vec<ToolRequestSet>, catalog: &Catalog<'_>, tools_dir: &Path) -> Vec<LockEntry> {
-	// entries sharing an install path check the disk once
-	let mut checked: HashMap<PathBuf, bool> = HashMap::with_capacity(request_sets.len());
+fn _missing_installs<'a>(locks: &'a Locks, writable_locks: &[&PathBuf], target: LockTarget, tools_dir: &Path) -> Vec<&'a LockedTool> {
+	let mut seen = HashSet::new();
 	let mut missing = Vec::new();
-	for request_set in request_sets {
-		let lock = catalog
-			.lock_for(&request_set.lock_paths[0], request_set.tool.identity())
-			.expect("every request is locked before installing");
-		let install_path = lock.install_path(catalog.target());
-		let installed = *checked.entry(install_path).or_insert_with_key(|path| tools_dir.join(path).exists());
-		if !installed {
-			missing.push((request_set, lock.clone()));
+	for lock_path in writable_locks {
+		let Some(lock) = locks.lock(lock_path) else {
+			continue;
+		};
+		for tool in &lock.tools {
+			let install_path = tool.install_path(target);
+			if seen.insert(install_path.clone()) && !tools_dir.join(&install_path).exists() {
+				missing.push(tool);
+			}
 		}
 	}
 	missing
 }
 
-fn _resolve_from_lock(lock_entries: Vec<LockEntry>, target: LockTarget) -> (Vec<ResolutionEntry>, Vec<ResolutionFailure>) {
+fn _resolve_from_lock(tools: Vec<&LockedTool>, target: LockTarget) -> (Vec<ToolResolution>, Vec<(&LockedTool, Error)>) {
 	let mut resolved = Vec::new();
 	let mut failed = Vec::new();
-	for (request_set, lock) in lock_entries {
-		match lock.asset_for(target) {
-			Ok(asset) => resolved.push((request_set, ToolResolution { tool: lock, asset })),
-			Err(error) => failed.push((request_set, error.into())),
+	for tool in tools {
+		match tool.asset_for(target) {
+			Ok(asset) => resolved.push(ToolResolution { tool: tool.clone(), asset }),
+			Err(error) => failed.push((tool, error.into())),
 		}
 	}
 	(resolved, failed)
 }
 
 #[cfg(test)]
-mod unsatisfied_tests {
+mod missing_installs_tests {
 	use std::collections::BTreeMap;
 	use std::path::PathBuf;
 
@@ -326,9 +313,7 @@ mod unsatisfied_tests {
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
-	use crate::config::loader::ConfigScope;
 	use crate::tools::lock::{GithubAsset, GithubLock, Lock};
-	use crate::tools::tool_request::GithubRequest;
 	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
@@ -357,31 +342,11 @@ mod unsatisfied_tests {
 		})
 	}
 
-	fn _request(full_name: &str, lane: &str, version: &str) -> ToolRequest {
-		ToolRequest {
-			config_path: PathBuf::new(),
-			scope: ConfigScope::Project,
-			lock_path: PathBuf::from("outpost.lock"),
-			tool: RequestedTool::Github(GithubRequest {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: full_name.to_owned(),
-					lane: lane.to_owned(),
-					requested: Version::parse(version),
-				},
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		}
-	}
-
 	#[test]
 	fn treats_shared_install_path_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.0.0"]);
 		let locks = _locks(vec![_locked("latest", "v1.0.0", Vec::new()), _locked("1.0.0", "v1.0.0", Vec::new())]);
-		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "latest"), _request("owner/repo", "", "1.0.0")]);
-		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
+		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
 		assert!(missing.is_empty());
 	}
 
@@ -389,8 +354,7 @@ mod unsatisfied_tests {
 	fn treats_tool_with_existing_directory_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
-		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "1.2.3")]);
-		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
+		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
 		assert!(missing.is_empty());
 	}
 
@@ -398,8 +362,7 @@ mod unsatisfied_tests {
 	fn treats_tool_with_missing_directory_as_not_installed() {
 		let tools = _tools_dir(&[]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
-		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "1.2.3")]);
-		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
+		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
 		assert_eq!(missing.len(), 1);
 	}
 
@@ -407,10 +370,9 @@ mod unsatisfied_tests {
 	fn treats_mixed_batch_as_partially_missing() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new()), _locked("2.0.0", "v2.0.0", Vec::new())]);
-		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "1.2.3"), _request("owner/repo", "", "2.0.0")]);
-		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]), tools.path());
+		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
 		assert_eq!(missing.len(), 1);
-		assert_eq!(missing[0].1.version(), "v2.0.0");
+		assert_eq!(missing[0].version(), "v2.0.0");
 	}
 
 	#[test]
@@ -425,12 +387,10 @@ mod unsatisfied_tests {
 		};
 		let locks = _locks(vec![_locked("latest", "v1.0.0", vec![asset])]);
 		let tools = _tools_dir(&[]);
-		let request_sets = ToolRequestSet::group_by_lock_and_identity(&[_request("owner/repo", "", "latest")]);
-		let missing = _unsatisfied_by_lock(request_sets, &Catalog::new(LockTarget::Aarch64Macos, &locks, &[]), tools.path());
+		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::Aarch64Macos, tools.path());
 		let (resolved, failed) = _resolve_from_lock(missing.clone(), LockTarget::Aarch64Macos);
-		let (_, resolution) = &resolved[0];
-		assert_eq!(resolution.tool.version(), "v1.0.0");
-		assert_eq!(resolution.asset.digest(), Some(("sha256", sha256.as_str())));
+		assert_eq!(resolved[0].tool.version(), "v1.0.0");
+		assert_eq!(resolved[0].asset.digest(), Some(("sha256", sha256.as_str())));
 		assert!(failed.is_empty());
 		// a target with no locked asset fails instead of resolving again
 		let (resolved, failed) = _resolve_from_lock(missing, LockTarget::X86_64LinuxGnu);
@@ -711,7 +671,7 @@ mod tests {
 		let mut request = _request("owner/repo", "", "1.0.0");
 		request.lock_path = project.clone();
 		_update_lock_entries(&mut locks, &[], &[request]);
-		assert_eq!(locks.get(&system, &entry.identity()), None);
-		assert_eq!(locks.get(&project, &entry.identity()), Some(&entry));
+		assert_eq!(locks.tool(&system, &entry.identity()), None);
+		assert_eq!(locks.tool(&project, &entry.identity()), Some(&entry));
 	}
 }

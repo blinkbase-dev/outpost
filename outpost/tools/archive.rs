@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,21 +11,19 @@ use tokio::sync::Semaphore;
 
 use crate::backend::_backend::ArchiveFormat;
 use crate::tools::lock::{LockTarget, LockedTool};
-use crate::tools::tool_request::ToolRequestSet;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
-type ResolutionEntry = (ToolRequestSet, ToolResolution);
-type InstallFailure = (ToolResolutionSet, Error);
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) async fn install_parallel(
-	resolutions: Vec<ToolResolutionSet>,
+	resolutions: Vec<ToolResolution>,
+	target: LockTarget,
 	http: Client,
 	downloads_dir: &Path,
 	tools_dir: &Path,
 	progress: ProgressFn,
-) -> Result<(Vec<ToolResolutionSet>, Vec<InstallFailure>), Error> {
+) -> Result<(Vec<ToolResolution>, Vec<(ToolResolution, Error)>), Error> {
 	let semaphore = Arc::new(Semaphore::new(8));
 	let pool = Arc::new(rayon::ThreadPoolBuilder::new().build()?);
 	let mut handles = Vec::with_capacity(resolutions.len());
@@ -37,8 +34,9 @@ pub(crate) async fn install_parallel(
 		let progress = Arc::clone(&progress);
 		let downloads_dir = downloads_dir.to_path_buf();
 		let tools_dir = tools_dir.to_path_buf();
+		let install_path = res.tool.install_path(target);
 		handles.push(tokio::spawn(async move {
-			let total = res.resolution.asset.size;
+			let total = res.asset.size;
 			let download_progress = Arc::clone(&progress);
 			let on_download = move |written: u64| {
 				download_progress(Progress {
@@ -49,11 +47,11 @@ pub(crate) async fn install_parallel(
 				});
 			};
 			// download on the async runtime
-			let name = res.install_path.to_string_lossy().replace(['/', '\\'], "_");
+			let name = install_path.to_string_lossy().replace(['/', '\\'], "_");
 			let path = match semaphore.acquire_owned().await {
 				Ok(_permit) => {
-					let (url, size) = (res.resolution.asset.url.as_str(), res.resolution.asset.size);
-					let checksum = res.resolution.asset.digest().map_or("", |(_, hex)| hex);
+					let (url, size) = (res.asset.url.as_str(), res.asset.size);
+					let checksum = res.asset.digest().map_or("", |(_, hex)| hex);
 					if checksum.is_empty() {
 						download(&http, url, &downloads_dir, &name, size, None, &on_download).await
 					} else {
@@ -80,7 +78,7 @@ pub(crate) async fn install_parallel(
 			};
 			// extract on the thread pool
 			let (sender, receiver) = tokio::sync::oneshot::channel();
-			let (format, install_path) = (res.resolution.asset.format.clone(), res.install_path.clone());
+			let format = res.asset.format.clone();
 			let on_extract = move |read: u64| {
 				progress(Progress {
 					index,
@@ -272,33 +270,6 @@ impl ResolvedAsset {
 	}
 }
 
-pub(crate) struct ToolResolutionSet {
-	pub(crate) install_path: PathBuf,
-	pub(crate) request_sets: Vec<ToolRequestSet>,
-	pub(crate) resolution: ToolResolution,
-}
-
-impl ToolResolutionSet {
-	pub(crate) fn from_entries(target: LockTarget, entries: Vec<ResolutionEntry>) -> Vec<Self> {
-		let mut groups: Vec<Self> = Vec::with_capacity(entries.len());
-		let mut index_by_install_path: HashMap<PathBuf, usize> = HashMap::with_capacity(entries.len());
-		for (request_set, resolution) in entries {
-			let install_path = resolution.tool.install_path(target);
-			if let Some(&index) = index_by_install_path.get(&install_path) {
-				groups[index].request_sets.push(request_set);
-			} else {
-				index_by_install_path.insert(install_path.clone(), groups.len());
-				groups.push(Self {
-					install_path,
-					request_sets: vec![request_set],
-					resolution,
-				});
-			}
-		}
-		groups
-	}
-}
-
 pub(crate) type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
 
 pub(crate) struct Progress {
@@ -325,7 +296,6 @@ mod install_parallel_tests {
 	use super::extract_tests::{tar_gz, tar_xz, tar_zst, zip_bytes};
 	use super::*;
 	use crate::tools::lock::{GithubAsset, GithubLock};
-	use crate::tools::tool_request::{GithubRequest, RequestedTool};
 	use crate::tools::tool_spec::GithubIdentity;
 	use crate::tools::version::Version;
 
@@ -333,22 +303,7 @@ mod install_parallel_tests {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
 	}
 
-	fn _entry(full_name: &str, url: String, size: u64, format: ArchiveFormat, integrity: &str) -> ResolutionEntry {
-		let request = ToolRequestSet {
-			config_paths: Vec::new(),
-			lock_paths: vec![PathBuf::from("outpost.lock")],
-			tool: RequestedTool::Github(GithubRequest {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: full_name.to_owned(),
-					lane: String::new(),
-					requested: Version::parse("1.0.0"),
-				},
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
+	fn _resolution(full_name: &str, url: String, size: u64, format: ArchiveFormat, integrity: &str) -> ToolResolution {
 		let tool = LockedTool::Github(GithubLock {
 			identity: GithubIdentity {
 				api_url: String::new(),
@@ -366,7 +321,7 @@ mod install_parallel_tests {
 			}],
 		});
 		let asset = tool.asset_for(LockTarget::X86_64LinuxGnu).unwrap();
-		(request, ToolResolution { tool, asset })
+		ToolResolution { tool, asset }
 	}
 
 	fn _progress_events() -> (ProgressFn, Arc<Mutex<Vec<Progress>>>) {
@@ -396,18 +351,19 @@ mod install_parallel_tests {
 			.mount(&server)
 			.await;
 		#[rustfmt::skip]
-		let entries = vec![
-			_entry("owner/fast", fast_url, fast.len() as u64, ArchiveFormat::TarGz, ""),
-			_entry("owner/slow", slow_url, slow.len() as u64, ArchiveFormat::TarGz, ""),
+		let resolutions = vec![
+			_resolution("owner/fast", fast_url, fast.len() as u64, ArchiveFormat::TarGz, ""),
+			_resolution("owner/slow", slow_url, slow.len() as u64, ArchiveFormat::TarGz, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let (progress, events) = _progress_events();
-		let (installed, failures) = install_parallel(groups, http(), &downloads, &tools, progress).await.unwrap();
+		let (installed, failures) = install_parallel(resolutions, LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
+			.await
+			.unwrap();
 		assert!(failures.is_empty());
 		assert_eq!(installed.len(), 2);
 		assert_eq!(std::fs::read(tools.join("github_owner_fast/1.0.0/tool")).unwrap(), b"fast");
@@ -456,20 +412,21 @@ mod install_parallel_tests {
 			.mount(&server)
 			.await;
 		#[rustfmt::skip]
-		let entries = vec![
-			_entry("owner/tar-gz", tar_gz_url, tar_gz_body.len() as u64, ArchiveFormat::TarGz, ""),
-			_entry("owner/tar-xz", tar_xz_url, tar_xz_body.len() as u64, ArchiveFormat::TarXz, ""),
-			_entry("owner/tar-zst", tar_zst_url, tar_zst_body.len() as u64, ArchiveFormat::TarZst, ""),
-			_entry("owner/zip", zip_url, zip_body.len() as u64, ArchiveFormat::Zip, ""),
+		let resolutions = vec![
+			_resolution("owner/tar-gz", tar_gz_url, tar_gz_body.len() as u64, ArchiveFormat::TarGz, ""),
+			_resolution("owner/tar-xz", tar_xz_url, tar_xz_body.len() as u64, ArchiveFormat::TarXz, ""),
+			_resolution("owner/tar-zst", tar_zst_url, tar_zst_body.len() as u64, ArchiveFormat::TarZst, ""),
+			_resolution("owner/zip", zip_url, zip_body.len() as u64, ArchiveFormat::Zip, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let progress: ProgressFn = Arc::new(|_| {});
-		let (installed, failures) = install_parallel(groups, http(), &downloads, &tools, progress).await.unwrap();
+		let (installed, failures) = install_parallel(resolutions, LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
+			.await
+			.unwrap();
 		assert!(failures.is_empty());
 		assert_eq!(installed.len(), 4);
 		assert_eq!(std::fs::read(tools.join("github_owner_tar_gz/1.0.0/tool")).unwrap(), b"one");
@@ -503,20 +460,21 @@ mod install_parallel_tests {
 			.mount(&server)
 			.await;
 		#[rustfmt::skip]
-		let entries = vec![
-			_entry("owner/good", good_url.clone(), good.len() as u64, ArchiveFormat::TarGz, &format!("sha256:{good_checksum}")),
-			_entry("owner/tampered", good_url, good.len() as u64, ArchiveFormat::TarGz, &format!("sha256:{}", "0".repeat(64))),
-			_entry("owner/missing", missing_url, 4, ArchiveFormat::TarGz, ""),
-			_entry("owner/corrupt", corrupt_url, corrupt.len() as u64, ArchiveFormat::TarGz, ""),
+		let resolutions = vec![
+			_resolution("owner/good", good_url.clone(), good.len() as u64, ArchiveFormat::TarGz, &format!("sha256:{good_checksum}")),
+			_resolution("owner/tampered", good_url, good.len() as u64, ArchiveFormat::TarGz, &format!("sha256:{}", "0".repeat(64))),
+			_resolution("owner/missing", missing_url, 4, ArchiveFormat::TarGz, ""),
+			_resolution("owner/corrupt", corrupt_url, corrupt.len() as u64, ArchiveFormat::TarGz, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let progress: ProgressFn = Arc::new(|_| {});
-		let (installed, failures) = install_parallel(groups, http(), &downloads, &tools, progress).await.unwrap();
+		let (installed, failures) = install_parallel(resolutions, LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
+			.await
+			.unwrap();
 		assert_eq!(installed.len(), 1);
 		assert_eq!(failures.len(), 3);
 		assert_eq!(std::fs::read(tools.join("github_owner_good/1.0.0/tool")).unwrap(), b"good");
@@ -527,14 +485,17 @@ mod install_parallel_tests {
 		assert!(!downloads.join("github_owner_good_1.0.0").exists());
 		assert!(downloads.join("github_owner_tampered_1.0.0").exists());
 		assert!(downloads.join("github_owner_corrupt_1.0.0").exists());
-		let failed: Vec<&Path> = failures.iter().map(|(group, _)| group.install_path.as_path()).collect();
-		assert!(failed.contains(&Path::new("github_owner_tampered/1.0.0")));
-		assert!(failed.contains(&Path::new("github_owner_missing/1.0.0")));
-		assert!(failed.contains(&Path::new("github_owner_corrupt/1.0.0")));
+		let failed: Vec<PathBuf> = failures
+			.iter()
+			.map(|(resolution, _)| resolution.tool.install_path(LockTarget::X86_64LinuxGnu))
+			.collect();
+		assert!(failed.contains(&PathBuf::from("github_owner_tampered/1.0.0")));
+		assert!(failed.contains(&PathBuf::from("github_owner_missing/1.0.0")));
+		assert!(failed.contains(&PathBuf::from("github_owner_corrupt/1.0.0")));
 		// a checksum mismatch fails before extraction
 		let tampered = failures
 			.iter()
-			.find(|(group, _)| group.install_path == Path::new("github_owner_tampered/1.0.0"));
+			.find(|(resolution, _)| resolution.tool.install_path(LockTarget::X86_64LinuxGnu) == Path::new("github_owner_tampered/1.0.0"));
 		assert!(tampered.unwrap().1.to_string().contains("sha256 mismatch"));
 	}
 
@@ -555,18 +516,19 @@ mod install_parallel_tests {
 			.mount(&server)
 			.await;
 		#[rustfmt::skip]
-		let entries = vec![
-			_entry("owner/first", first_url, body.len() as u64, ArchiveFormat::TarGz, ""),
-			_entry("owner/second", second_url, body.len() as u64, ArchiveFormat::TarGz, ""),
+		let resolutions = vec![
+			_resolution("owner/first", first_url, body.len() as u64, ArchiveFormat::TarGz, ""),
+			_resolution("owner/second", second_url, body.len() as u64, ArchiveFormat::TarGz, ""),
 		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
 		let dir = tempfile::tempdir().unwrap();
 		let downloads = dir.path().join("downloads");
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let (progress, events) = _progress_events();
-		let (installed, failures) = install_parallel(groups, http(), &downloads, &tools, progress).await.unwrap();
+		let (installed, failures) = install_parallel(resolutions, LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
+			.await
+			.unwrap();
 		assert!(failures.is_empty());
 		assert_eq!(installed.len(), 2);
 		assert_eq!(std::fs::read(tools.join("github_owner_first/1.0.0/tool")).unwrap(), b"binary");
@@ -832,66 +794,5 @@ mod extract_tests {
 		std::fs::write(&archive, b"not an archive").unwrap();
 		assert!(extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).is_err());
 		assert_eq!(std::fs::read(dest.join("keep")).unwrap(), b"old");
-	}
-}
-
-#[cfg(test)]
-mod resolution_group_tests {
-	use super::*;
-	use crate::tools::lock::{GithubAsset, GithubLock};
-	use crate::tools::tool_request::{GithubRequest, RequestedTool};
-	use crate::tools::tool_spec::GithubIdentity;
-	use crate::tools::version::Version;
-
-	fn _entry(config_path: &str, full_name: &str, version: &str, tag_name: &str) -> ResolutionEntry {
-		let request = ToolRequestSet {
-			config_paths: vec![PathBuf::from(config_path)],
-			lock_paths: vec![PathBuf::from("outpost.lock")],
-			tool: RequestedTool::Github(GithubRequest {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: full_name.to_owned(),
-					lane: String::new(),
-					requested: Version::parse(version),
-				},
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		};
-		let tool = _lock(full_name, version, tag_name, vec![GithubAsset {
-			targets: vec![LockTarget::X86_64LinuxGnu],
-			url: String::new(),
-			size: 0,
-			format: ArchiveFormat::TarGz,
-			integrity: String::new(),
-		}]);
-		let asset = tool.asset_for(LockTarget::X86_64LinuxGnu).unwrap();
-		(request, ToolResolution { tool, asset })
-	}
-
-	fn _lock(full_name: &str, requested: &str, tag_name: &str, assets: Vec<GithubAsset>) -> LockedTool {
-		LockedTool::Github(GithubLock {
-			identity: GithubIdentity {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: String::new(),
-				requested: Version::parse(requested),
-			},
-			tag_name: tag_name.to_owned(),
-			assets,
-		})
-	}
-
-	#[test]
-	fn groups_requests_by_install_path() {
-		let entries = vec![
-			_entry("/a/outpost.toml", "owner/repo", "latest", "v1.0.0"),
-			_entry("/b/outpost.toml", "owner/repo", "1.0.0", "v1.0.0"),
-		];
-		let groups = ToolResolutionSet::from_entries(LockTarget::X86_64LinuxGnu, entries);
-		assert_eq!(groups.len(), 1);
-		assert_eq!(groups[0].install_path, PathBuf::from("github_owner_repo/1.0.0"));
-		assert_eq!(groups[0].request_sets.len(), 2);
 	}
 }

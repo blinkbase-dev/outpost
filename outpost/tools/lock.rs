@@ -65,7 +65,7 @@ pub(crate) fn acquire(data_dir: &Path) -> Result<File, LockError> {
 #[derive(Default)]
 pub(crate) struct Locks {
 	lock_by_path: BTreeMap<PathBuf, Lock>, // keyed by the lock file path
-	lock_by_identity: HashMap<PathBuf, HashMap<Identity, usize>>,
+	tool_index_by_identity: HashMap<PathBuf, HashMap<Identity, usize>>,
 	changed: BTreeSet<PathBuf>,
 }
 
@@ -83,36 +83,40 @@ impl Locks {
 	}
 
 	pub(crate) fn new(lock_by_path: BTreeMap<PathBuf, Lock>) -> Self {
-		let mut lock_by_identity: HashMap<PathBuf, HashMap<Identity, usize>> = HashMap::new();
+		let mut tool_index_by_identity: HashMap<PathBuf, HashMap<Identity, usize>> = HashMap::new();
 		for (path, lock) in &lock_by_path {
-			let index = lock_by_identity.entry(path.clone()).or_default();
-			for (position, tool) in lock.tools.iter().enumerate() {
-				index.insert(tool.identity(), position);
+			let indexes = tool_index_by_identity.entry(path.clone()).or_default();
+			for (index, tool) in lock.tools.iter().enumerate() {
+				indexes.insert(tool.identity(), index);
 			}
 		}
 		Self {
 			lock_by_path,
-			lock_by_identity,
+			tool_index_by_identity,
 			changed: BTreeSet::new(),
 		}
 	}
 
-	pub(crate) fn get(&self, path: &PathBuf, identity: &Identity) -> Option<&LockedTool> {
-		let position = self.lock_by_identity.get(path)?.get(identity)?;
-		Some(&self.lock_by_path[path].tools[*position])
+	pub(crate) fn lock(&self, path: &PathBuf) -> Option<&Lock> {
+		self.lock_by_path.get(path)
+	}
+
+	pub(crate) fn tool(&self, path: &PathBuf, identity: &Identity) -> Option<&LockedTool> {
+		let index = self.tool_index_by_identity.get(path)?.get(identity)?;
+		Some(&self.lock_by_path[path].tools[*index])
 	}
 
 	// an entry replaces the entry of the same tool and marks the lock only when it differs
 	pub(crate) fn upsert(&mut self, path: &PathBuf, entry: LockedTool) {
-		let (Some(lock), Some(index)) = (self.lock_by_path.get_mut(path), self.lock_by_identity.get_mut(path)) else {
+		let (Some(lock), Some(indexes)) = (self.lock_by_path.get_mut(path), self.tool_index_by_identity.get_mut(path)) else {
 			unreachable!("every request's lock is read before install");
 		};
 		let identity = entry.identity();
-		match index.get(&identity).copied() {
-			Some(position) if lock.tools[position] == entry => return,
-			Some(position) => lock.tools[position] = entry,
+		match indexes.get(&identity).copied() {
+			Some(index) if lock.tools[index] == entry => return,
+			Some(index) => lock.tools[index] = entry,
 			None => {
-				index.insert(identity, lock.tools.len());
+				indexes.insert(identity, lock.tools.len());
 				lock.tools.push(entry);
 			}
 		}
@@ -125,10 +129,10 @@ impl Locks {
 			lock.tools.retain(|tool| keep(path, tool));
 			if lock.tools.len() != len {
 				// reindex because dropped entries shift the positions after them
-				let index = self.lock_by_identity.entry(path.clone()).or_default();
-				index.clear();
-				for (position, tool) in lock.tools.iter().enumerate() {
-					index.insert(tool.identity(), position);
+				let indexes = self.tool_index_by_identity.entry(path.clone()).or_default();
+				indexes.clear();
+				for (index, tool) in lock.tools.iter().enumerate() {
+					indexes.insert(tool.identity(), index);
 				}
 				self.changed.insert(path.clone());
 			}
@@ -734,7 +738,7 @@ mod locks_tests {
 	}
 
 	fn _tag_name<'a>(locks: &'a Locks, request: &ToolRequest) -> &'a str {
-		match locks.get(&request.lock_path, &request.tool.identity()) {
+		match locks.tool(&request.lock_path, &request.tool.identity()) {
 			Some(LockedTool::Github(tool)) => &tool.tag_name,
 			_ => unreachable!(),
 		}
@@ -777,9 +781,9 @@ mod locks_tests {
 		let mut locks = Locks::new(BTreeMap::from([(path.clone(), Lock { version: 1, tools })]));
 		locks.retain(|_, tool| *tool != first);
 		// the entries after the dropped one moved up so they are found at their new positions
-		assert_eq!(locks.get(&path, &first.identity()), None);
-		assert_eq!(locks.get(&path, &second.identity()), Some(&second));
-		assert_eq!(locks.get(&path, &third.identity()), Some(&third));
+		assert_eq!(locks.tool(&path, &first.identity()), None);
+		assert_eq!(locks.tool(&path, &second.identity()), Some(&second));
+		assert_eq!(locks.tool(&path, &third.identity()), Some(&third));
 	}
 
 	#[test]
