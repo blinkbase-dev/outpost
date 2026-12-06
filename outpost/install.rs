@@ -80,13 +80,14 @@ pub(crate) fn install() -> Result<(), Error> {
 	}
 	// install tools missing from disk
 	let missing = _missing_installs(&locks, &writable_locks, target, tools_dir);
-	if missing.is_empty() {
-		state::register_config(&mut state, &paths.system, &paths.project);
-		return Ok(state::write(data_dir, &state, text.as_deref())?);
-	}
-	let (bar, sink) = _progress_bar(&missing);
-	let installs = runtime.block_on(archive::install_parallel(&missing, target, http, downloads_dir, tools_dir, sink))?;
-	drop(bar);
+	let installs = if missing.is_empty() {
+		Vec::new()
+	} else {
+		let (bar, sink) = _progress_bar(&missing);
+		let installs = runtime.block_on(archive::install_parallel(&missing, target, http, downloads_dir, tools_dir, sink))?;
+		drop(bar);
+		installs
+	};
 	drop(runtime);
 	let mut installed_paths = Vec::new();
 	let mut install_err = Vec::new();
@@ -100,7 +101,7 @@ pub(crate) fn install() -> Result<(), Error> {
 			Err(error) => install_err.push((tool, error)),
 		}
 	}
-	// refresh binaries and shims for the newly installed tools
+	// index binaries of new installs and rebuild every shim so config changes apply
 	let catalog = Catalog::new(target, &locks, &requests);
 	let installations = catalog.installations_by_path();
 	shims::index_installed_binaries(&mut state, tools_dir, installations, &installed_paths)?;
