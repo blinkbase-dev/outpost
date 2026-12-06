@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -198,56 +198,6 @@ pub(crate) struct PythonRequest {
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 
-#[derive(Clone)]
-pub(crate) struct ToolRequestSet {
-	pub(crate) config_paths: Vec<PathBuf>,
-	pub(crate) lock_paths: Vec<PathBuf>,
-	pub(crate) tool: RequestedTool,
-}
-
-impl ToolRequestSet {
-	// group requests by lock and identity so each tool is checked against its own lock
-	pub(crate) fn group_by_lock_and_identity<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> Vec<Self> {
-		let mut index: HashMap<(&'a PathBuf, Identity), usize> = HashMap::new();
-		let mut request_sets: Vec<Self> = Vec::new();
-		for request in requests {
-			let key = (&request.lock_path, request.tool.identity());
-			match index.get(&key) {
-				Some(&index) => request_sets[index].config_paths.push(request.config_path.clone()),
-				None => {
-					index.insert(key, request_sets.len());
-					request_sets.push(Self {
-						config_paths: vec![request.config_path.clone()],
-						lock_paths: vec![request.lock_path.clone()],
-						tool: request.tool.clone(),
-					});
-				}
-			}
-		}
-		request_sets
-	}
-
-	// group request sets by identity across locks so each tool resolves once
-	pub(crate) fn group_by_identity(request_sets: Vec<Self>) -> Vec<Self> {
-		let mut index: HashMap<Identity, usize> = HashMap::with_capacity(request_sets.len());
-		let mut grouped: Vec<Self> = Vec::with_capacity(request_sets.len());
-		for request_set in request_sets {
-			let identity = request_set.tool.identity();
-			match index.get(&identity) {
-				Some(&index) => {
-					grouped[index].config_paths.extend(request_set.config_paths);
-					grouped[index].lock_paths.extend(request_set.lock_paths);
-				}
-				None => {
-					index.insert(identity, grouped.len());
-					grouped.push(request_set);
-				}
-			}
-		}
-		grouped
-	}
-}
-
 #[derive(Debug)]
 pub(crate) enum ToolRequestError {
 	Version { path: PathBuf, key: String, error: ParseVersionError },
@@ -285,7 +235,7 @@ mod tests {
 	use crate::config::loader::Config;
 	use crate::tools::version::Version;
 
-	pub(super) fn _request(full_name: &str, lane: &str, version: Version) -> ToolRequest {
+	fn _request(full_name: &str, lane: &str, version: Version) -> ToolRequest {
 		ToolRequest {
 			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
@@ -610,46 +560,5 @@ mod python_tests {
 		// debug builds default to the install folder of the full archive
 		assert_eq!(requests[0].tool.search_paths(), [PathBuf::from("install")]);
 		assert_eq!(requests[1].tool.search_paths(), [PathBuf::from("install/bin")]);
-	}
-}
-
-#[cfg(test)]
-mod requests_set_tests {
-	use super::tests::_request;
-	use super::*;
-	use crate::tools::version::Version;
-
-	#[test]
-	fn groups_requests_by_tool_and_lock() {
-		let requests = vec![
-			ToolRequest {
-				config_path: PathBuf::from("a.toml"),
-				.._request("owner/repo", "", Version::parse("1.2.3"))
-			},
-			ToolRequest {
-				config_path: PathBuf::from("b.toml"),
-				.._request("owner/repo", "", Version::parse("1.2.3"))
-			},
-			ToolRequest {
-				config_path: PathBuf::from("c.toml"),
-				.._request("owner/repo", "", Version::parse("2.0.0"))
-			},
-			ToolRequest {
-				config_path: PathBuf::from("d.toml"),
-				lock_path: PathBuf::from("other.lock"),
-				.._request("owner/repo", "", Version::parse("1.2.3"))
-			},
-		];
-		let request_sets = ToolRequestSet::group_by_lock_and_identity(&requests);
-		assert_eq!(request_sets.len(), 3);
-		assert_eq!(request_sets[0].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
-		assert_eq!(request_sets[0].config_paths, vec![PathBuf::from("a.toml"), PathBuf::from("b.toml")]);
-		assert_eq!(request_sets[0].lock_paths, vec![PathBuf::from("outpost.lock")]);
-		assert_eq!(request_sets[1].tool, _request("owner/repo", "", Version::parse("2.0.0")).tool);
-		assert_eq!(request_sets[1].config_paths, vec![PathBuf::from("c.toml")]);
-		// the same tool in another lock is checked on its own
-		assert_eq!(request_sets[2].tool, _request("owner/repo", "", Version::parse("1.2.3")).tool);
-		assert_eq!(request_sets[2].config_paths, vec![PathBuf::from("d.toml")]);
-		assert_eq!(request_sets[2].lock_paths, vec![PathBuf::from("other.lock")]);
 	}
 }
