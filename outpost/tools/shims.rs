@@ -8,7 +8,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use super::catalog::{InstallationItem, Installations};
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
-use crate::config::state::{GithubShim, JavaShim, NodeShim, PythonShim, ShimEntry, State, StateError};
+use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, PythonShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -37,14 +37,14 @@ pub(crate) fn index_installed_binaries(
 		let (install_path, items) = installations.get_key_value(install_path)?;
 		Some((install_path.as_path(), _search_paths(items)))
 	});
-	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
-	for (install_path, binaries) in &mut indexed {
+	let indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
+	for (install_path, mut binaries) in indexed {
 		let Some(items) = installations.get(install_path.as_path()) else {
 			continue;
 		};
-		_exposed_binaries(items, binaries)?;
+		_exposed_binaries(items, &mut binaries)?;
+		state.binaries.insert(install_path, _indexed_binaries(items, binaries));
 	}
-	state.binaries.extend(indexed);
 	Ok(())
 }
 
@@ -52,12 +52,12 @@ pub(crate) fn index_binaries(state: &mut State, tools_dir: &Path, installations:
 	let installs = installations.iter().map(|(install_path, items)| (install_path.as_path(), _search_paths(items)));
 	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
 	for (install_path, items) in installations {
-		let Some(binaries) = indexed.get_mut(install_path) else {
+		let Some(mut binaries) = indexed.remove(install_path) else {
 			continue;
 		};
-		_exposed_binaries(items, binaries)?;
+		_exposed_binaries(items, &mut binaries)?;
+		state.binaries.insert(install_path.clone(), _indexed_binaries(items, binaries));
 	}
-	state.binaries.extend(indexed);
 	Ok(())
 }
 
@@ -134,6 +134,21 @@ fn _exposed_binaries(items: &[InstallationItem<'_>], binaries: &mut Vec<PathBuf>
 		}
 	}
 	Ok(())
+}
+
+fn _indexed_binaries(items: &[InstallationItem<'_>], binaries: Vec<PathBuf>) -> IndexedBinaries {
+	// sort search paths and exposed patterns so their order does not matter
+	let mut search_paths: Vec<PathBuf> = _search_paths(items).into_iter().map(Path::to_path_buf).collect();
+	search_paths.sort();
+	search_paths.dedup();
+	let requests = items.iter().flat_map(|item| item.requests.iter().copied());
+	let exposed = _exposed_patterns(requests).map(|patterns| {
+		let mut exposed: Vec<String> = patterns.into_iter().map(|(_, pattern)| pattern.to_owned()).collect();
+		exposed.sort();
+		exposed.dedup();
+		exposed
+	});
+	IndexedBinaries { search_paths, exposed, binaries }
 }
 
 pub(crate) fn index_shims(state: &mut State, installations: &Installations<'_>) -> Result<(), ShimError> {
@@ -241,7 +256,7 @@ fn _index_shims(state: &State, installations: &Installations<'_>) -> Result<Shim
 	let mut conflicts: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
 	for (install_path, items) in installations {
 		let install_path = install_path.as_path();
-		let Some(binaries) = state.binaries.get(install_path) else {
+		let Some(IndexedBinaries { binaries, .. }) = state.binaries.get(install_path) else {
 			continue;
 		};
 		let rules = _compile_rename_shims(items)?;
