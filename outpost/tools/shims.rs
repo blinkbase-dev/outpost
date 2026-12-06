@@ -43,11 +43,11 @@ pub(crate) fn index_binaries_at(
 		let paths = _search_paths(&pinned.requests);
 		let exposed = _exposed_patterns(pinned.requests.iter().copied());
 		let indexed = _indexed_binaries(&paths, exposed.as_deref(), Vec::new());
-		// installs whose options changed are indexed again
+		// installs with no index or changed options are indexed again
 		let changed = state
 			.binaries
 			.get(*install_path)
-			.is_some_and(|stored| stored.search_paths != indexed.search_paths || stored.exposed != indexed.exposed);
+			.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.exposed != indexed.exposed);
 		if changed {
 			selected_indices.insert(index);
 		}
