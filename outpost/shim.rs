@@ -20,7 +20,7 @@ pub(crate) fn shim(args: ShimArgs) -> Result<(), Error> {
 	let locks = Locks::read(&configs)?;
 	let catalog = Catalog::new(LockTarget::current()?, &locks, &requests);
 	let installations = catalog.installations_by_path();
-	shims::index_binaries(&mut state, tools_dir, installations)?;
+	shims::index_binaries_at(&mut state, tools_dir, installations, None)?;
 	let index_err = shims::index_shims(&mut state, installations).err();
 	state::write(data_dir, &state, text.as_deref())?;
 	let shims_dir = paths.shims_dir.as_deref().ok_or("no shims directory")?;

@@ -26,37 +26,41 @@ use unix_import::*;
 #[cfg(windows)]
 use windows_import::*;
 
-pub(crate) fn index_installed_binaries(
+pub(crate) fn index_binaries_at(
 	state: &mut State,
 	tools_dir: &Path,
 	installations: &Installations<'_>,
-	install_paths: &[PathBuf],
+	install_paths: Option<&[PathBuf]>,
 ) -> Result<(), ShimError> {
-	// bundle each new install with its search paths
-	let installs = install_paths.iter().filter_map(|install_path| {
-		let (install_path, items) = installations.get_key_value(install_path)?;
-		Some((install_path.as_path(), _search_paths(items)))
-	});
-	let indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
-	for (install_path, mut binaries) in indexed {
-		let Some(items) = installations.get(install_path.as_path()) else {
-			continue;
-		};
-		_exposed_binaries(items, &mut binaries)?;
-		state.binaries.insert(install_path, _indexed_binaries(items, binaries));
+	let mut walks = Vec::new();
+	match install_paths {
+		Some(install_paths) => {
+			for install_path in install_paths {
+				if let Some(items) = installations.get(install_path) {
+					walks.push((install_path.as_path(), _search_paths(items)));
+				}
+			}
+		}
+		None => {
+			for (install_path, items) in installations {
+				walks.push((install_path.as_path(), _search_paths(items)));
+			}
+		}
 	}
-	Ok(())
-}
-
-pub(crate) fn index_binaries(state: &mut State, tools_dir: &Path, installations: &Installations<'_>) -> Result<(), ShimError> {
-	let installs = installations.iter().map(|(install_path, items)| (install_path.as_path(), _search_paths(items)));
-	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;
-	for (install_path, items) in installations {
-		let Some(mut binaries) = indexed.remove(install_path) else {
+	let found = candidates::find_binaries_by_tool(tools_dir, &walks)?;
+	for ((install_path, search_paths), binaries) in walks.into_iter().zip(found) {
+		// a missing install directory has nothing to index
+		let Some(mut binaries) = binaries else {
 			continue;
 		};
-		_exposed_binaries(items, &mut binaries)?;
-		state.binaries.insert(install_path.clone(), _indexed_binaries(items, binaries));
+		let items = &installations[install_path];
+		let patterns = _exposed_patterns(items.iter().flat_map(|item| item.requests.iter().copied()));
+		// a request without a list keeps every binary
+		if let Some(patterns) = &patterns {
+			_exposed_binaries(patterns, &mut binaries)?;
+		}
+		let indexed = _indexed_binaries(search_paths, patterns, binaries);
+		state.binaries.insert(install_path.to_path_buf(), indexed);
 	}
 	Ok(())
 }
@@ -93,28 +97,23 @@ fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) ->
 	specified.then_some(patterns)
 }
 
-fn _exposed_binaries(items: &[InstallationItem<'_>], binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
-	let requests = items.iter().flat_map(|item| item.requests.iter().copied());
-	// a request without a list keeps every binary
-	let Some(patterns) = _exposed_patterns(requests) else {
-		return Ok(());
-	};
+fn _exposed_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
 	let mut builder = GlobSetBuilder::new();
-	for (_, pattern) in &patterns {
+	for (_, pattern) in patterns {
 		// '*' stays within one path segment, '**' crosses them
 		builder.add(GlobBuilder::new(pattern).literal_separator(true).build().map_err(ShimError::Exposed)?);
 	}
-	let set = builder.build().map_err(ShimError::Exposed)?;
+	let globset = builder.build().map_err(ShimError::Exposed)?;
 	let mut matched = vec![false; patterns.len()];
 	let mut unmatched = matched.len();
 	let mut hits = Vec::new();
 	binaries.retain(|binary| {
 		// stop collecting indices once every pattern has matched
 		if unmatched == 0 {
-			return set.is_match(binary);
+			return globset.is_match(binary);
 		}
 		// use matches_into only while a pattern is unseen because it checks every pattern
-		set.matches_into(binary, &mut hits);
+		globset.matches_into(binary, &mut hits);
 		for &index in &hits {
 			if !matched[index] {
 				matched[index] = true;
@@ -136,19 +135,22 @@ fn _exposed_binaries(items: &[InstallationItem<'_>], binaries: &mut Vec<PathBuf>
 	Ok(())
 }
 
-fn _indexed_binaries(items: &[InstallationItem<'_>], binaries: Vec<PathBuf>) -> IndexedBinaries {
+fn _indexed_binaries(search_paths: Vec<&Path>, patterns: Option<Vec<(&ToolRequest, &str)>>, binaries: Vec<PathBuf>) -> IndexedBinaries {
 	// sort search paths and exposed patterns so their order does not matter
-	let mut search_paths: Vec<PathBuf> = _search_paths(items).into_iter().map(Path::to_path_buf).collect();
+	let mut search_paths: Vec<PathBuf> = search_paths.into_iter().map(Path::to_path_buf).collect();
 	search_paths.sort();
 	search_paths.dedup();
-	let requests = items.iter().flat_map(|item| item.requests.iter().copied());
-	let exposed = _exposed_patterns(requests).map(|patterns| {
+	let exposed = patterns.map(|patterns| {
 		let mut exposed: Vec<String> = patterns.into_iter().map(|(_, pattern)| pattern.to_owned()).collect();
 		exposed.sort();
 		exposed.dedup();
 		exposed
 	});
-	IndexedBinaries { search_paths, exposed, binaries }
+	IndexedBinaries {
+		search_paths,
+		exposed,
+		binaries,
+	}
 }
 
 pub(crate) fn index_shims(state: &mut State, installations: &Installations<'_>) -> Result<(), ShimError> {

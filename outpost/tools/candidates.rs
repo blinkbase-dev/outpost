@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -102,14 +102,12 @@ pub(crate) fn find_binaries_cached(install_dir: &Path, search_paths: &[impl AsRe
 	find_binaries(install_dir, search_paths, name)
 }
 
-pub(crate) fn find_binaries_by_tool<'a, S: AsRef<Path>>(
-	tools_dir: &Path,
-	installs: impl IntoIterator<Item = (&'a Path, Vec<S>)>,
-) -> io::Result<BTreeMap<PathBuf, Vec<PathBuf>>> {
-	let mut index = BTreeMap::new();
+pub(crate) fn find_binaries_by_tool<S: AsRef<Path>>(tools_dir: &Path, installs: &[(&Path, Vec<S>)]) -> io::Result<Vec<Option<Vec<PathBuf>>>> {
+	let mut found = Vec::with_capacity(installs.len());
 	for (install_path, search_paths) in installs {
 		let install_dir = tools_dir.join(install_path);
 		if !install_dir.is_dir() {
+			found.push(None);
 			continue;
 		}
 		let mut matches = Vec::new();
@@ -150,9 +148,9 @@ pub(crate) fn find_binaries_by_tool<'a, S: AsRef<Path>>(
 				}
 			}
 		}
-		index.insert(install_path.to_owned(), matches);
+		found.push(Some(matches));
 	}
-	Ok(index)
+	Ok(found)
 }
 
 // windows runs a file as a binary only with one of these extensions
@@ -501,15 +499,17 @@ mod tests {
 		_binary(&tools, &format!("github_a/1/bin/{nested}"));
 		_binary(&tools, &format!("github_a/1/a/b/{nested}"));
 		_binary(&tools, &format!("github_b/1/{tool}"));
-		let index = find_binaries_by_tool(&tools, [
+		let index = find_binaries_by_tool(&tools, &[
 			(Path::new("github_a/1"), vec![""]),
 			(Path::new("github_b/1"), vec![""]),
 			(Path::new("missing/1"), vec![""]),
 		])
 		.unwrap();
-		assert_eq!(index.len(), 2);
-		assert_eq!(index[Path::new("github_a/1")], vec![PathBuf::from(root), PathBuf::from("bin").join(nested)]);
-		assert_eq!(index[Path::new("github_b/1")], vec![PathBuf::from(tool)]);
+		assert_eq!(index, vec![
+			Some(vec![PathBuf::from(root), PathBuf::from("bin").join(nested)]),
+			Some(vec![PathBuf::from(tool)]),
+			None,
+		]);
 	}
 
 	#[test]
@@ -521,8 +521,8 @@ mod tests {
 		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
 		_binary(&tools, &format!("github_a/1/{tool}"));
 		std::fs::write(install.join(if cfg!(windows) { "readme.md" } else { "readme" }), b"text").unwrap();
-		let index = find_binaries_by_tool(&tools, [(Path::new("github_a/1"), vec![""])]).unwrap();
-		assert_eq!(index[Path::new("github_a/1")], vec![PathBuf::from(tool)]);
+		let index = find_binaries_by_tool(&tools, &[(Path::new("github_a/1"), vec![""])]).unwrap();
+		assert_eq!(index, vec![Some(vec![PathBuf::from(tool)])]);
 	}
 
 	#[test]
@@ -544,7 +544,7 @@ mod tests {
 			eprintln!("skipping: cannot create a file symlink");
 			return;
 		}
-		let index = find_binaries_by_tool(&tools, [(Path::new("github_a/1"), vec![""])]).unwrap();
-		assert!(index[Path::new("github_a/1")].is_empty());
+		let index = find_binaries_by_tool(&tools, &[(Path::new("github_a/1"), vec![""])]).unwrap();
+		assert_eq!(index, vec![Some(Vec::new())]);
 	}
 }
