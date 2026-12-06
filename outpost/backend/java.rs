@@ -11,7 +11,7 @@ use super::_asset_selection::Target;
 use super::_backend::ArchiveFormat;
 use super::github::tag_component;
 use crate::tools::lock::{self, JavaAsset, JavaLock, LockTarget};
-use crate::tools::tool_request::JavaRequest;
+use crate::tools::tool_spec::JavaIdentity;
 use crate::tools::version::Version;
 
 pub(crate) struct JavaBackend {
@@ -29,9 +29,9 @@ impl JavaBackend {
 		}
 	}
 
-	pub(crate) async fn resolve(&self, req: &JavaRequest) -> Result<JavaLock, JavaError> {
-		match req.identity.distribution {
-			JavaDistribution::Temurin => self._temurin().resolve(req).await,
+	pub(crate) async fn resolve(&self, identity: &JavaIdentity) -> Result<JavaLock, JavaError> {
+		match identity.distribution {
+			JavaDistribution::Temurin => self._temurin().resolve(identity).await,
 		}
 	}
 
@@ -55,8 +55,7 @@ impl TemurinBackend {
 		}
 	}
 
-	async fn resolve(&self, req: &JavaRequest) -> Result<JavaLock, JavaError> {
-		let identity = &req.identity;
+	async fn resolve(&self, identity: &JavaIdentity) -> Result<JavaLock, JavaError> {
 		let release = match &identity.requested {
 			Version::Latest => {
 				let available: TemurinAvailableReleases = serde_json::from_str(self._available_releases().await?)?;
@@ -379,7 +378,6 @@ mod temurin_tests {
 
 	use super::*;
 	use crate::backend::_fixtures::read_or_record;
-	use crate::tools::tool_spec::JavaIdentity;
 
 	fn http() -> Client {
 		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
@@ -389,13 +387,10 @@ mod temurin_tests {
 		JavaBackend::new(http(), TemurinOptions { api_url: server.uri() })
 	}
 
-	fn _request(version: &str) -> JavaRequest {
-		JavaRequest {
-			identity: JavaIdentity {
-				distribution: JavaDistribution::Temurin,
-				requested: Version::parse(version),
-			},
-			search_paths: search_paths(),
+	fn _identity(version: &str) -> JavaIdentity {
+		JavaIdentity {
+			distribution: JavaDistribution::Temurin,
+			requested: Version::parse(version),
 		}
 	}
 
@@ -455,7 +450,7 @@ mod temurin_tests {
 			.respond_with(ResponseTemplate::new(200).set_body_string(latest.clone()))
 			.mount(&server)
 			.await;
-		let res = _backend(&server).resolve(&_request("latest")).await.unwrap();
+		let res = _backend(&server).resolve(&_identity("latest")).await.unwrap();
 		let releases: Vec<TemurinRelease> = serde_json::from_str(&latest).unwrap();
 		assert_eq!(res.version, "27.0.1.1+4");
 		// jdk 27 has no x86_64 macos or aarch64 windows build
@@ -503,12 +498,12 @@ mod temurin_tests {
 			("21.0.0", "21+35"),
 		];
 		for (version, release) in expected {
-			let res = backend.resolve(&_request(version)).await.unwrap();
+			let res = backend.resolve(&_identity(version)).await.unwrap();
 			assert_eq!(res.version, release, "{version}");
 		}
 		// a prefix missing from the releases or an unknown feature release finds nothing
 		for version in ["21.0.99", "99"] {
-			let error = backend.resolve(&_request(version)).await.err().unwrap();
+			let error = backend.resolve(&_identity(version)).await.err().unwrap();
 			assert!(matches!(error, JavaError::NoMatchingVersion(_)), "{version}: {error}");
 		}
 	}
@@ -523,7 +518,7 @@ mod temurin_tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_request("=21.0.13.1+2")).await.unwrap();
+		let res = backend.resolve(&_identity("=21.0.13.1+2")).await.unwrap();
 		let url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz";
 		let asset = res.assets.iter().find(|asset| asset.targets.contains(&LockTarget::X86_64LinuxGnu)).unwrap();
 		assert_eq!(res.version, "21.0.13.1+2");
@@ -532,7 +527,7 @@ mod temurin_tests {
 		assert_eq!(asset.format, ArchiveFormat::TarGz);
 		assert_eq!(asset.integrity, "sha256:bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e");
 		// the api answers 404 for an unknown release name
-		let error = backend.resolve(&_request("=21.0.99+1")).await.err().unwrap();
+		let error = backend.resolve(&_identity("=21.0.99+1")).await.err().unwrap();
 		assert!(matches!(error, JavaError::NoMatchingVersion(_)), "{error}");
 	}
 
@@ -554,9 +549,9 @@ mod temurin_tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let request = _request("latest");
+		let identity = _identity("latest");
 		// install resolves requests concurrently so both wait on one download
-		let (first, second) = tokio::join!(backend.resolve(&request), backend.resolve(&request));
+		let (first, second) = tokio::join!(backend.resolve(&identity), backend.resolve(&identity));
 		first.unwrap();
 		second.unwrap();
 	}

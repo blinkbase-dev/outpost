@@ -12,7 +12,7 @@ use tokio::sync::OnceCell;
 use super::_backend::ArchiveFormat;
 use super::github::tag_component;
 use crate::tools::lock::{self, LockTarget, PythonAsset, PythonLock};
-use crate::tools::tool_request::PythonRequest;
+use crate::tools::tool_spec::PythonIdentity;
 use crate::tools::version::Version;
 
 pub(crate) struct PythonBackend {
@@ -29,8 +29,7 @@ impl PythonBackend {
 		}
 	}
 
-	pub(crate) async fn resolve(&self, req: &PythonRequest) -> Result<PythonLock, PythonError> {
-		let identity = &req.identity;
+	pub(crate) async fn resolve(&self, identity: &PythonIdentity) -> Result<PythonLock, PythonError> {
 		let metadata: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(self._metadata().await?)?;
 		let variant = identity.variant.to_string();
 		let releases: Vec<PythonDownloadMetadata> = metadata
@@ -466,7 +465,6 @@ mod tests {
 
 	use super::*;
 	use crate::backend::_fixtures::read_or_record;
-	use crate::tools::tool_spec::PythonIdentity;
 
 	const RELEASES_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download";
 
@@ -497,18 +495,15 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
 			.mount(&server)
 			.await;
-		let request = PythonRequest {
-			identity: PythonIdentity {
-				variant: PythonVariant::Default,
-				x86_64_level: PythonX86_64Level::V1,
-				requested: Version::parse("3.14.10"),
-			},
-			search_paths: search_paths(PythonVariant::Default),
+		let identity = PythonIdentity {
+			variant: PythonVariant::Default,
+			x86_64_level: PythonX86_64Level::V1,
+			requested: Version::parse("3.14.10"),
 		};
 		let backend = PythonBackend::new(http(), PythonOptions {
 			metadata_url: format!("{}/download-metadata.json", server.uri()),
 		});
-		let res = backend.resolve(&request).await.unwrap();
+		let res = backend.resolve(&identity).await.unwrap();
 		let platforms = [
 			(LockTarget::X86_64LinuxGnu, "linux-x86_64-gnu"),
 			(LockTarget::Aarch64LinuxGnu, "linux-aarch64-gnu"),
@@ -566,16 +561,13 @@ mod tests {
 		let backend = PythonBackend::new(http(), PythonOptions {
 			metadata_url: format!("{}/download-metadata.json", server.uri()),
 		});
-		let request = |variant| PythonRequest {
-			identity: PythonIdentity {
-				variant,
-				x86_64_level: PythonX86_64Level::V1,
-				requested: Version::parse("3.14.10"),
-			},
-			search_paths: search_paths(variant),
+		let identity = |variant| PythonIdentity {
+			variant,
+			x86_64_level: PythonX86_64Level::V1,
+			requested: Version::parse("3.14.10"),
 		};
 		// freethreaded ships an install only archive like the default build
-		let res = backend.resolve(&request(PythonVariant::Freethreaded)).await.unwrap();
+		let res = backend.resolve(&identity(PythonVariant::Freethreaded)).await.unwrap();
 		let asset = res
 			.assets
 			.iter()
@@ -592,7 +584,7 @@ mod tests {
 		];
 		for (variant, key) in expected {
 			let debug_path = archive_path(key);
-			let res = backend.resolve(&request(variant)).await.unwrap();
+			let res = backend.resolve(&identity(variant)).await.unwrap();
 			let asset = res
 				.assets
 				.iter()
@@ -622,15 +614,12 @@ mod tests {
 		let backend = PythonBackend::new(http(), PythonOptions {
 			metadata_url: format!("{}/download-metadata.json", server.uri()),
 		});
-		let request = |version| PythonRequest {
-			identity: PythonIdentity {
-				variant: PythonVariant::Default,
-				x86_64_level: PythonX86_64Level::V1,
-				requested: Version::parse(version),
-			},
-			search_paths: search_paths(PythonVariant::Default),
+		let identity = |version| PythonIdentity {
+			variant: PythonVariant::Default,
+			x86_64_level: PythonX86_64Level::V1,
+			requested: Version::parse(version),
 		};
-		let (exact, prefix) = (request("3.14.10"), request("3.13"));
+		let (exact, prefix) = (identity("3.14.10"), identity("3.13"));
 		// install resolves requests concurrently so both wait on one download
 		let (first, second) = tokio::join!(backend.resolve(&exact), backend.resolve(&prefix));
 		first.unwrap();
