@@ -1303,6 +1303,52 @@ mod exposed {
 		assert!(fixture.config_dir.join("shims").join(binary).exists());
 		assert!(fixture.config_dir.join("shims").join(helper).exists());
 	}
+
+	#[test]
+	fn exposes_listed_binaries_after_narrowing() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
+		let initial = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&initial, None);
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		// narrowing the list reindexes the installed tool without installing it again
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["{binary}"] }}
+		"#};
+		std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries."{install_path}"]
+		search_paths = [""]
+		exposed = ["{binary}"]
+		binaries = ["{binary}"]
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		install_path = "{install_path}"
+		binary = "{binary}"
+		"#};
+		assert_eq!(state, expected);
+	}
 }
 
 mod rename_shims {
@@ -1473,5 +1519,70 @@ mod rename_shims {
 		let tools = fixture.config_dir.join("tools");
 		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+	}
+
+	#[test]
+	fn renames_shims_after_install() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
+		let initial = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&initial, None);
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		// renaming applies to the installed tool without installing it again
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", rename_shims = {{ "tool*" = "renamed" }} }}
+		"#};
+		std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
+		let output = fixture.run(None);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
+		let nested_binary = if cfg!(windows) {
+			format!("'bin\\{helper}'")
+		} else {
+			format!("\"bin/{helper}\"")
+		};
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries."{install_path}"]
+		search_paths = [""]
+		binaries = [
+		    "{binary}",
+		    {nested_binary},
+		]
+
+		[[shims.helper]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		install_path = "{install_path}"
+		binary = {nested_binary}
+
+		[[shims.renamed]]
+		backend = "github"
+		api_url = "{api_url}"
+		full_name = "owner/repo"
+		lane = ""
+		requested = "=1.0.0"
+		install_path = "{install_path}"
+		binary = "{binary}"
+		"#};
+		assert_eq!(state, expected);
+		let renamed = if cfg!(windows) { "renamed.exe" } else { "renamed" };
+		assert!(fixture.config_dir.join("shims").join(renamed).exists());
 	}
 }

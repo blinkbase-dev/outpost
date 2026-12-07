@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use indoc::{formatdoc, indoc};
-
 #[cfg(not(windows))]
 const SHIM_SCRIPT: &str = "#!/bin/sh\nexec op exec --shim -- \"${0##*/}\" \"$@\"\n";
 
@@ -63,193 +61,6 @@ impl Fixture {
 		command.env("OUTPOST_CONFIG_DIR", &self.config_dir).env("OUTPOST_DATA_DIR", &self.config_dir);
 		command.env("PATH", Path::new(env!("CARGO_BIN_EXE_op")).parent().unwrap());
 		command.output().unwrap()
-	}
-}
-
-#[test]
-fn indexes_locked_tools() {
-	let lock = r#"
-version = 1
-
-[[tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = ""
-requested = "1"
-tag_name = "v1.0.0"
-
-[[tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = "cli/"
-requested = "1"
-tag_name = "cli/v1.0.0"
-"#;
-	let fixture = Fixture::new("", lock);
-	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-	let other = if cfg!(windows) { "other.exe" } else { "other" };
-	fixture.script("github_a_repo/1.0.0", name);
-	fixture.script("github_a_repo/cli_v1.0.0", other);
-	let output = fixture.run(&fixture.config_dir, &[]);
-	let stderr = String::from_utf8(output.stderr).unwrap();
-	assert!(output.status.success(), "{stderr}");
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-	let template = r#"version = 1
-registered_paths = []
-
-[binaries."github_a_repo/1.0.0"]
-search_paths = [""]
-binaries = ["{name}"]
-
-[binaries."github_a_repo/cli_v1.0.0"]
-search_paths = [""]
-binaries = ["{other}"]
-
-[[shims.other]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = "cli/"
-requested = "1"
-install_path = "github_a_repo/cli_v1.0.0"
-binary = "{other}"
-
-[[shims.tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = ""
-requested = "1"
-install_path = "github_a_repo/1.0.0"
-binary = "{name}"
-"#;
-	assert_eq!(state, template.replace("{name}", name).replace("{other}", other));
-	let shim = fixture.config_dir.join("shims").join(name);
-	assert!(shim.exists());
-	let other_shim = fixture.config_dir.join("shims").join(other);
-	assert!(other_shim.exists());
-	#[cfg(not(windows))]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
-		assert_eq!(std::fs::read_to_string(&shim).unwrap(), SHIM_SCRIPT);
-		assert_eq!(std::fs::read_to_string(&other_shim).unwrap(), SHIM_SCRIPT);
-	}
-}
-
-#[test]
-fn merges_into_existing_binaries() {
-	let lock = indoc! {r#"
-	version = 1
-
-	[[tool]]
-	backend = "github"
-	api_url = ""
-	full_name = "a/repo"
-	lane = ""
-	requested = "1"
-	tag_name = "v1.0.0"
-	"#};
-	let fixture = Fixture::new("", lock);
-	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-	fixture.script("github_a_repo/1.0.0", name);
-	let initial = indoc! {r#"
-	version = 1
-
-	[binaries."stale/1"]
-	search_paths = [""]
-	binaries = ["old"]
-	"#};
-	std::fs::write(fixture.config_dir.join("state.toml"), initial).unwrap();
-	let output = fixture.run(&fixture.config_dir, &[]);
-	let stderr = String::from_utf8(output.stderr).unwrap();
-	assert!(output.status.success(), "{stderr}");
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-	let expected = formatdoc! {r#"
-	version = 1
-	registered_paths = []
-
-	[binaries."github_a_repo/1.0.0"]
-	search_paths = [""]
-	binaries = ["{name}"]
-
-	[binaries."stale/1"]
-	search_paths = [""]
-	binaries = ["old"]
-
-	[[shims.tool]]
-	backend = "github"
-	api_url = ""
-	full_name = "a/repo"
-	lane = ""
-	requested = "1"
-	install_path = "github_a_repo/1.0.0"
-	binary = "{name}"
-	"#};
-	// reindexing only adds or overwrites binaries entries so the stale entry stays
-	assert_eq!(state, expected);
-	let shim = fixture.config_dir.join("shims").join(name);
-	assert!(shim.exists());
-	#[cfg(not(windows))]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
-	}
-}
-
-#[test]
-fn skips_missing_install_dirs() {
-	let lock = r#"
-version = 1
-
-[[tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = ""
-requested = "1"
-tag_name = "v1.0.0"
-
-[[tool]]
-backend = "github"
-api_url = ""
-full_name = "b/repo"
-lane = ""
-requested = "1"
-tag_name = "v1.0.0"
-"#;
-	let fixture = Fixture::new("", lock);
-	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-	fixture.script("github_a_repo/1.0.0", name);
-	let output = fixture.run(&fixture.config_dir, &[]);
-	let stderr = String::from_utf8(output.stderr).unwrap();
-	assert!(output.status.success(), "{stderr}");
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-	let template = r#"version = 1
-registered_paths = []
-
-[binaries."github_a_repo/1.0.0"]
-search_paths = [""]
-binaries = ["{name}"]
-
-[[shims.tool]]
-backend = "github"
-api_url = ""
-full_name = "a/repo"
-lane = ""
-requested = "1"
-install_path = "github_a_repo/1.0.0"
-binary = "{name}"
-"#;
-	assert_eq!(state, template.replace("{name}", name));
-	let shim = fixture.config_dir.join("shims").join(name);
-	assert!(shim.exists());
-	#[cfg(not(windows))]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
 	}
 }
 
@@ -330,6 +141,234 @@ tag_name = "v1.0.0"
 	assert!(!fixture.config_dir.join("shims").join(name).exists());
 	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
 	assert!(!state.contains("shims"), "{state}");
+}
+
+mod index_binaries {
+	use indoc::{formatdoc, indoc};
+
+	use super::*;
+
+	const LOCK: &str = indoc! {r#"
+	version = 1
+
+	[[tool]]
+	backend = "github"
+	api_url = ""
+	full_name = "a/repo"
+	lane = ""
+	requested = "1"
+	tag_name = "v1.0.0"
+	"#};
+
+	#[test]
+	fn indexes_tools_pinned_by_a_lock() {
+		let lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		tag_name = "v1.0.0"
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = "cli/"
+		requested = "1"
+		tag_name = "cli/v1.0.0"
+		"#};
+		let fixture = Fixture::new("", lock);
+		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+		let other = if cfg!(windows) { "other.exe" } else { "other" };
+		fixture.script("github_a_repo/1.0.0", name);
+		fixture.script("github_a_repo/cli_v1.0.0", other);
+		let output = fixture.run(&fixture.config_dir, &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [""]
+		binaries = ["{name}"]
+
+		[binaries."github_a_repo/cli_v1.0.0"]
+		search_paths = [""]
+		binaries = ["{other}"]
+
+		[[shims.other]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = "cli/"
+		requested = "1"
+		install_path = "github_a_repo/cli_v1.0.0"
+		binary = "{other}"
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = "{name}"
+		"#};
+		assert_eq!(state, expected);
+		let shim = fixture.config_dir.join("shims").join(name);
+		assert!(shim.exists());
+		let other_shim = fixture.config_dir.join("shims").join(other);
+		assert!(other_shim.exists());
+		#[cfg(not(windows))]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
+			assert_eq!(std::fs::read_to_string(&shim).unwrap(), SHIM_SCRIPT);
+			assert_eq!(std::fs::read_to_string(&other_shim).unwrap(), SHIM_SCRIPT);
+		}
+	}
+
+	#[test]
+	fn skips_tools_without_install_dirs() {
+		let lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		tag_name = "v1.0.0"
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "b/repo"
+		lane = ""
+		requested = "1"
+		tag_name = "v1.0.0"
+		"#};
+		let fixture = Fixture::new("", lock);
+		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+		fixture.script("github_a_repo/1.0.0", name);
+		let output = fixture.run(&fixture.config_dir, &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [""]
+		binaries = ["{name}"]
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = "{name}"
+		"#};
+		assert_eq!(state, expected);
+		let shim = fixture.config_dir.join("shims").join(name);
+		assert!(shim.exists());
+		#[cfg(not(windows))]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
+		}
+	}
+
+	#[test]
+	fn keeps_stale_binary_indexes() {
+		let fixture = Fixture::new("", LOCK);
+		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+		fixture.script("github_a_repo/1.0.0", name);
+		let initial = indoc! {r#"
+		version = 1
+
+		[binaries."stale/1"]
+		search_paths = [""]
+		binaries = ["old"]
+		"#};
+		std::fs::write(fixture.config_dir.join("state.toml"), initial).unwrap();
+		let output = fixture.run(&fixture.config_dir, &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [""]
+		binaries = ["{name}"]
+
+		[binaries."stale/1"]
+		search_paths = [""]
+		binaries = ["old"]
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = "{name}"
+		"#};
+		// reindexing only adds or overwrites binaries entries so the stale entry stays
+		assert_eq!(state, expected);
+		let shim = fixture.config_dir.join("shims").join(name);
+		assert!(shim.exists());
+		#[cfg(not(windows))]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
+		}
+	}
+
+	#[test]
+	fn indexes_tools_pinned_by_several_locks_once() {
+		let fixture = Fixture::new("", LOCK);
+		// the dev lock pins the same tool as the base lock
+		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), "").unwrap();
+		std::fs::write(fixture.config_dir.join("outpost.dev.lock"), LOCK).unwrap();
+		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+		fixture.script("github_a_repo/1.0.0", name);
+		let output = fixture.run(&fixture.config_dir, &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries."github_a_repo/1.0.0"]
+		search_paths = [""]
+		binaries = ["{name}"]
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = "github_a_repo/1.0.0"
+		binary = "{name}"
+		"#};
+		assert_eq!(state, expected);
+	}
 }
 
 mod force {
