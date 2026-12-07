@@ -5,7 +5,6 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
-use super::archive::ToolResolutionSet;
 use super::catalog::{InstallationItem, Installations};
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
@@ -31,11 +30,11 @@ pub(crate) fn index_installed_binaries(
 	state: &mut State,
 	tools_dir: &Path,
 	installations: &Installations<'_>,
-	groups: &[ToolResolutionSet],
+	install_paths: &[PathBuf],
 ) -> Result<(), ShimError> {
 	// bundle each new install with its search paths
-	let installs = groups.iter().filter_map(|group| {
-		let (install_path, items) = installations.get_key_value(group.install_path.as_path())?;
+	let installs = install_paths.iter().filter_map(|install_path| {
+		let (install_path, items) = installations.get_key_value(install_path)?;
 		Some((install_path.as_path(), _search_paths(items)))
 	});
 	let mut indexed = candidates::find_binaries_by_tool(tools_dir, installs)?;

@@ -52,7 +52,7 @@ impl<'a> Catalog<'a> {
 
 	// a request is pinned only by the entry in its own lock
 	pub(crate) fn lock_for(&self, lock_path: &PathBuf, identity: Identity) -> Option<&'a LockedTool> {
-		self.locks.get(lock_path, &identity)
+		self.locks.tool(lock_path, &identity)
 	}
 
 	pub(crate) fn installations_by_path(&self) -> &Installations<'a> {
