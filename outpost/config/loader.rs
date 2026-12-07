@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 use super::locate::{self, ConfigPaths};
@@ -63,6 +64,7 @@ pub(crate) enum ConfigScope {
 
 pub(crate) struct Config {
 	pub(crate) tools: BTreeMap<String, ToolTable>,
+	pub(crate) env: IndexMap<String, String>,
 }
 
 impl Config {
@@ -95,11 +97,11 @@ impl Config {
 					ToolOptions::Github(options)
 				}
 				ToolKey::Java => ToolOptions::Java(match value {
-					toml::Value::String(version) => JavaOptionsTable { version, search_paths: None },
+					toml::Value::String(version) => JavaOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
 				ToolKey::Node => ToolOptions::Node(match value {
-					toml::Value::String(version) => NodeOptionsTable { version, search_paths: None },
+					toml::Value::String(version) => NodeOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
 				ToolKey::Python { .. } => ToolOptions::Python(match value {
@@ -109,7 +111,7 @@ impl Config {
 			};
 			tools.insert(key, ToolTable { key: tool_key, options });
 		}
-		Ok(Self { tools })
+		Ok(Self { tools, env: raw.env })
 	}
 }
 
@@ -118,6 +120,8 @@ impl Config {
 struct RawConfig {
 	#[serde(default)]
 	tools: BTreeMap<String, toml::Value>,
+	#[serde(default)]
+	env: IndexMap<String, String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -134,6 +138,17 @@ pub(crate) enum ToolOptions {
 	Python(PythonOptionsTable),
 }
 
+impl ToolOptions {
+	pub(crate) fn env(&self) -> Option<&IndexMap<String, String>> {
+		match self {
+			Self::Github(table) => table.env.as_ref(),
+			Self::Java(table) => table.env.as_ref(),
+			Self::Node(table) => table.env.as_ref(),
+			Self::Python(table) => table.env.as_ref(),
+		}
+	}
+}
+
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GithubOptionsTable {
@@ -146,22 +161,28 @@ pub(crate) struct GithubOptionsTable {
 	pub(crate) exposed: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JavaOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NodeOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -172,6 +193,8 @@ pub(crate) struct PythonOptionsTable {
 	pub(crate) x86_64_level: Option<PythonX86_64Level>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
 }
 
 #[derive(Debug)]
@@ -310,6 +333,7 @@ mod tests {
 					search_paths: Some(vec!["bin".to_owned()]),
 					exposed: Some(vec!["tool".to_owned()]),
 					rename_shims: Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())])),
+					env: None,
 				}),
 			}),
 			("core:java".to_owned(), ToolTable {
@@ -317,6 +341,7 @@ mod tests {
 				options: ToolOptions::Java(JavaOptionsTable {
 					version: "temurin-21".to_owned(),
 					search_paths: Some(vec!["home".to_owned()]),
+					env: None,
 				}),
 			}),
 			("core:node".to_owned(), ToolTable {
@@ -324,6 +349,7 @@ mod tests {
 				options: ToolOptions::Node(NodeOptionsTable {
 					version: "26".to_owned(),
 					search_paths: Some(vec!["bin".to_owned()]),
+					env: None,
 				}),
 			}),
 			("core:python+freethreaded+debug".to_owned(), ToolTable {
@@ -334,6 +360,7 @@ mod tests {
 					version: "3.14".to_owned(),
 					x86_64_level: Some(PythonX86_64Level::V3),
 					search_paths: Some(vec!["install".to_owned()]),
+					env: None,
 				}),
 			}),
 		]);

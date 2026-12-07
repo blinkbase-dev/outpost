@@ -106,6 +106,7 @@ mod tests {
 				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
+				env: Default::default(),
 				tool: RequestedTool::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: String::new(),
@@ -122,6 +123,7 @@ mod tests {
 				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
+				env: Default::default(),
 				tool: RequestedTool::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: String::new(),
@@ -195,6 +197,7 @@ mod tests {
 			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
+			env: Default::default(),
 			tool: RequestedTool::Github(GithubRequest {
 				identity: GithubIdentity {
 					api_url: String::new(),
@@ -273,6 +276,7 @@ mod tests {
 				config_path: PathBuf::from("system/outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
+				env: Default::default(),
 				tool: RequestedTool::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: String::new(),
@@ -289,6 +293,7 @@ mod tests {
 				config_path: PathBuf::from("project/outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
+				env: Default::default(),
 				tool: RequestedTool::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: String::new(),
@@ -374,6 +379,7 @@ mod tests {
 				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
+				env: Default::default(),
 				tool: RequestedTool::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: String::new(),
@@ -390,6 +396,7 @@ mod tests {
 				config_path: PathBuf::from("outpost.toml"),
 				scope: ConfigScope::Project,
 				lock_path: PathBuf::from("outpost.lock"),
+				env: Default::default(),
 				tool: RequestedTool::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: String::new(),

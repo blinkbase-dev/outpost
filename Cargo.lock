@@ -902,6 +902,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -1145,6 +1147,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "globset",
+ "indexmap",
  "indoc",
  "liblzma",
  "percent-encoding",
@@ -1155,6 +1158,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shellexpand",
  "tar",
  "tempfile",
  "terminal_size",
@@ -1626,6 +1630,12 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "shellexpand"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 
 [[package]]
 name = "shlex"
