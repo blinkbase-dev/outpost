@@ -26,6 +26,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	let data_dir = paths.data_dir.as_deref().ok_or("no data directory")?;
 	let downloads_dir = paths.downloads_dir.as_deref().ok_or("no downloads directory")?;
 	let tools_dir = paths.tools_dir.as_deref().ok_or("no tools directory")?;
+	let shims_dir = paths.shims_dir.as_deref().ok_or("no shims directory")?;
 	let target = LockTarget::current()?;
 	std::fs::create_dir_all(data_dir)?;
 	std::fs::create_dir_all(downloads_dir)?;
@@ -67,15 +68,15 @@ pub(crate) fn install() -> Result<(), Error> {
 	if resolve_failed > 0 {
 		state::register_config(&mut state, &paths.system, &paths.project);
 		state::write(data_dir, &state, text.as_deref())?;
+		let mut messages = Vec::new();
 		for ((identity, tool_requests), result) in unpinned.iter().zip(&resolved) {
 			if let Err(error) = result {
-				eprintln!("{identity}: {error}");
-				for request in tool_requests {
-					eprintln!("  from {}", request.config_path.display());
-				}
+				messages.push(format!("{identity}: {error}"));
+				messages.extend(tool_requests.iter().map(|request| format!("  from {}", request.config_path.display())));
 			}
 		}
-		return Err(format!("failed to resolve {resolve_failed} tool(s)").into());
+		messages.push(format!("failed to resolve {resolve_failed} tool(s)"));
+		return Err(messages.join("\n").into());
 	}
 	// install tools missing from disk
 	let missing = _missing_installs(&locks, &writable_locks, target, tools_dir);
@@ -106,25 +107,14 @@ pub(crate) fn install() -> Result<(), Error> {
 	let index_err = shims::index_shims(&mut state, installations).err();
 	state::register_config(&mut state, &paths.system, &paths.project);
 	state::write(data_dir, &state, text.as_deref())?;
-	let generate_err: Option<Error> = paths
-		.shims_dir
-		.as_deref()
-		.ok_or_else(|| Error::from("no shims directory"))
-		.and_then(|dir| shims::generate(&state, dir).map_err(Error::from))
-		.err();
-	for (tool, error) in &install_err {
-		eprintln!("{tool}: {error}");
+	let generate_err = shims::generate(&state, shims_dir).err();
+	let mut messages: Vec<String> = install_err.iter().map(|(tool, error)| format!("{tool}: {error}")).collect();
+	if !install_err.is_empty() {
+		messages.push(format!("failed to install {} tool(s)", install_err.len()));
 	}
-	let mut message = (!install_err.is_empty()).then(|| format!("failed to install {} tool(s)", install_err.len()));
-	// conflicts surface while indexing
-	if let Some(error) = index_err.map(Error::from).or(generate_err) {
-		let error = error.to_string();
-		match &mut message {
-			Some(message) => message.push_str(&format!("\n{error}")),
-			None => message = Some(error),
-		}
-	}
-	message.map_or(Ok(()), |message| Err(message.into()))
+	messages.extend(index_err.map(|error| error.to_string()));
+	messages.extend(generate_err.map(|error| error.to_string()));
+	if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
 }
 
 fn _unpinned_requests<'a>(locks: &Locks, requests: impl IntoIterator<Item = &'a ToolRequest>) -> Vec<(Identity, Vec<&'a ToolRequest>)> {
