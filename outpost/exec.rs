@@ -61,7 +61,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			&install_dir,
 			request.tool.search_paths(),
 			binary,
-			state.binaries.get(&install_path).map(Vec::as_slice),
+			state.binaries.get(&install_path).map(|indexed| indexed.binaries.as_slice()),
 		)?
 	};
 	let path = match matches.as_slice() {

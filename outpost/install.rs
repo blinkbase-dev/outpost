@@ -103,9 +103,9 @@ pub(crate) fn install() -> Result<(), Error> {
 	}
 	// index binaries of new installs and rebuild every shim so config changes apply
 	let catalog = Catalog::new(target, &locks, &requests);
-	let installations = catalog.installations_by_path();
-	shims::index_installed_binaries(&mut state, tools_dir, installations, &installed_paths)?;
-	let index_err = shims::index_shims(&mut state, installations).err();
+	let pinned_installs = catalog.pinned_installs();
+	shims::index_binaries_at(&mut state, tools_dir, pinned_installs, Some(installed_paths.as_slice()))?;
+	let index_err = shims::index_shims(&mut state, pinned_installs).err();
 	state::register_config(&mut state, &paths.system, &paths.project);
 	state::write(data_dir, &state, text.as_deref())?;
 	let generate_err = shims::generate(&state, shims_dir).err();

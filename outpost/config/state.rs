@@ -50,9 +50,9 @@ pub(crate) struct State {
 	pub(crate) version: u32,
 	#[serde(default)]
 	pub(crate) registered_paths: Vec<PathBuf>,
-	// executable paths relative to the install directory, keyed by install path
+	// indexed binaries and the config inputs that found them, keyed by install path
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-	pub(crate) binaries: BTreeMap<PathBuf, Vec<PathBuf>>,
+	pub(crate) binaries: BTreeMap<PathBuf, IndexedBinaries>,
 	// shim name -> one entry per installed version with its identity, install path, and binary
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub(crate) shims: BTreeMap<String, Vec<ShimEntry>>,
@@ -67,6 +67,14 @@ impl Default for State {
 			shims: BTreeMap::new(),
 		}
 	}
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct IndexedBinaries {
+	pub(crate) search_paths: Vec<PathBuf>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) exposed: Option<Vec<String>>,
+	pub(crate) binaries: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -198,7 +206,11 @@ mod tests {
 		let state = State {
 			version: VERSION,
 			registered_paths: vec![PathBuf::from("project/outpost.toml")],
-			binaries: BTreeMap::from([(PathBuf::from("github_owner_repo/1.2.3"), vec![PathBuf::from("rg"), PathBuf::from("doc/rg")])]),
+			binaries: BTreeMap::from([(PathBuf::from("github_owner_repo/1.2.3"), IndexedBinaries {
+				search_paths: vec![PathBuf::from("")],
+				exposed: Some(vec!["rg".to_owned()]),
+				binaries: vec![PathBuf::from("rg"), PathBuf::from("doc/rg")],
+			})]),
 			shims: BTreeMap::from([("rg".to_owned(), vec![ShimEntry::Github(GithubShim {
 				identity: GithubIdentity {
 					api_url: String::new(),
