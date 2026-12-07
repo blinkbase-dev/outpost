@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use indexmap::IndexMap;
+
 use super::tool_spec::{
 	GithubIdentity,
 	Identity,
@@ -18,13 +20,25 @@ use crate::backend::{java, python};
 use crate::config::loader::{ConfigFile, ConfigScope, ToolOptions, ToolTable};
 
 pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolRequestError> {
+	// files are ordered closest first so the reverse walk lets closer files override farther ones
+	let mut config_env = BTreeMap::new();
+	// registered configs belong to other projects so their shared variables are left out
+	for file in files.iter().rev().filter(|file| file.scope != ConfigScope::Registered) {
+		_merge_env(&file.path, &file.config.env, &mut config_env)?;
+	}
 	let mut requests = Vec::new();
 	for file in files {
 		for (key, tool) in &file.config.tools {
+			// variables set on a tool override the shared ones
+			let mut env = config_env.clone();
+			if let Some(tool_env) = tool.options.env() {
+				_merge_env(&file.path, tool_env, &mut env)?;
+			}
 			requests.push(ToolRequest {
 				config_path: file.path.clone(),
 				scope: file.scope,
 				lock_path: file.lock_path.clone(),
+				env,
 				tool: RequestedTool::parse(&file.path, key, tool)?,
 			});
 		}
@@ -32,11 +46,39 @@ pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolReq
 	Ok(requests)
 }
 
+fn _merge_env(path: &Path, overrides: &IndexMap<String, String>, env: &mut BTreeMap<String, String>) -> Result<(), ToolRequestError> {
+	// overrides keep file order and each one is merged right away so later ones can read it
+	for (name, value) in overrides {
+		// the os rejects empty names, '=' in names, and null characters anywhere
+		if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+			return Err(ToolRequestError::InvalidEnv {
+				path: path.to_path_buf(),
+				name: name.clone(),
+			});
+		}
+		// a variable reads the value merged so far and falls back to the process environment
+		let lookup = |variable: &str| match env.get(variable).cloned().or_else(|| std::env::var(variable).ok()) {
+			Some(value) => Ok(Some(value)),
+			None => Err(()),
+		};
+		// a leading ~ is the home directory and stays as is when it cannot be found
+		let home_dir = || std::env::home_dir()?.into_os_string().into_string().ok();
+		let value = shellexpand::full_with_context(value, home_dir, lookup).map_err(|error| ToolRequestError::UndefinedEnv {
+			path: path.to_path_buf(),
+			name: name.clone(),
+			variable: error.var_name.to_string(),
+		})?;
+		env.insert(name.clone(), value.into_owned());
+	}
+	Ok(())
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct ToolRequest {
 	pub(crate) config_path: PathBuf,
 	pub(crate) scope: ConfigScope,
 	pub(crate) lock_path: PathBuf,
+	pub(crate) env: BTreeMap<String, String>,
 	pub(crate) tool: RequestedTool,
 }
 
@@ -204,6 +246,8 @@ pub(crate) enum ToolRequestError {
 	InvalidSearchPaths { path: PathBuf, key: String },
 	InvalidExposed { path: PathBuf, key: String },
 	InvalidRenameShims { path: PathBuf, key: String },
+	InvalidEnv { path: PathBuf, name: String },
+	UndefinedEnv { path: PathBuf, name: String, variable: String },
 }
 
 impl fmt::Display for ToolRequestError {
@@ -221,6 +265,12 @@ impl fmt::Display for ToolRequestError {
 				"invalid 'rename_shims' for '{key}' from '{}': expected non-empty path patterns and plain shim names",
 				path.display()
 			),
+			Self::InvalidEnv { path, name } => write!(
+				f,
+				"invalid env '{name}' from '{}': expected a non-empty name without '=' and no null characters",
+				path.display()
+			),
+			Self::UndefinedEnv { path, name, variable } => write!(f, "invalid env '{name}' from '{}': '{variable}' is not defined", path.display()),
 		}
 	}
 }
@@ -240,6 +290,7 @@ mod tests {
 			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
+			env: Default::default(),
 			tool: RequestedTool::Github(GithubRequest {
 				identity: GithubIdentity {
 					api_url: String::new(),
@@ -423,6 +474,90 @@ mod tests {
 }
 
 #[cfg(test)]
+mod env_tests {
+	use indoc::indoc;
+
+	use super::tests::_config;
+	use super::*;
+
+	#[test]
+	fn merges_and_expands_env() {
+		let project_body = indoc! {r#"
+		[tools]
+		"github:owner/one" = { version = "1", env = { SHARED = "tool", C = "${A}" } }
+		"github:owner/two" = "1"
+
+		[env]
+		B = "x"
+		A = "${B}/y"
+		DEFAULTED = "${TEST_UNDEFINED:-d}"
+		HOME_DIR = "~/a"
+		SHARED = "project"
+		X = "${X}:near"
+		"#};
+		let project = _config("project/outpost.toml", project_body);
+		let system_body = indoc! {r#"
+		[env]
+		SHARED = "system"
+		X = "far"
+		"#};
+		let system = _config("system/outpost.toml", system_body);
+		let registered_body = indoc! {r#"
+		[tools]
+		"github:owner/three" = { version = "1", env = { OWN = "kept" } }
+
+		[env]
+		LEAK = "yes"
+		"#};
+		let registered = ConfigFile {
+			scope: ConfigScope::Registered,
+			.._config("registered/outpost.toml", registered_body)
+		};
+		let requests = requests(&[project, system, registered]).unwrap();
+		let home_dir = format!("{}/a", std::env::home_dir().unwrap().display());
+		// entries read the ones above them and a variable reading itself gets the farther value
+		let shared = BTreeMap::from([
+			("A", "x/y"),
+			("B", "x"),
+			("DEFAULTED", "d"),
+			("HOME_DIR", home_dir.as_str()),
+			("SHARED", "project"),
+			("X", "far:near"),
+		]);
+		let mut one = shared.clone();
+		one.extend([("C", "x/y"), ("SHARED", "tool")]);
+		let mut three = shared.clone();
+		three.extend([("OWN", "kept")]);
+		let env = |index: usize| -> BTreeMap<&str, &str> { requests[index].env.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect() };
+		assert_eq!(requests.len(), 3);
+		assert_eq!(env(0), one);
+		assert_eq!(env(1), shared);
+		// a registered config keeps its tool env but its shared variables reach no one
+		assert_eq!(env(2), three);
+	}
+
+	#[test]
+	fn rejects_invalid_env() {
+		let entries = indoc! {r#"
+		"" = "v"
+		"A=B" = "v"
+		A = "\u0000"
+		"#};
+		for entry in entries.lines() {
+			let config = _config("outpost.toml", &format!("[env]\n{entry}"));
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidEnv { .. })), "{entry}");
+		}
+		let entries = indoc! {r#"
+		A = "${TEST_UNDEFINED}"
+		"#};
+		for entry in entries.lines() {
+			let config = _config("outpost.toml", &format!("[env]\n{entry}"));
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::UndefinedEnv { .. })), "{entry}");
+		}
+	}
+}
+
+#[cfg(test)]
 mod search_paths_tests {
 	use indoc::{formatdoc, indoc};
 
@@ -478,6 +613,7 @@ mod java_tests {
 			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
+			env: Default::default(),
 			tool: RequestedTool::Java(JavaRequest {
 				identity: JavaIdentity {
 					distribution: JavaDistribution::Temurin,
@@ -520,6 +656,7 @@ mod python_tests {
 			config_path: PathBuf::from("outpost.toml"),
 			scope: ConfigScope::Project,
 			lock_path: PathBuf::from("outpost.lock"),
+			env: Default::default(),
 			tool: RequestedTool::Python(PythonRequest {
 				identity: PythonIdentity {
 					variant,

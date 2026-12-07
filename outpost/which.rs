@@ -7,7 +7,7 @@ use crate::exec;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) fn which(args: WhichArgs) -> Result<(), Error> {
-	let path = exec::resolve_shim(&args.name)?;
+	let (path, _) = exec::resolve_shim(&args.name)?;
 	println!("{}", path.display());
 	Ok(())
 }
