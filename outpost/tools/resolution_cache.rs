@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::github;
 use crate::tools::lock::{GithubAsset, GithubLock, LockedTool};
-use crate::tools::tool_request::{RequestedTool, ToolRequestSet};
+use crate::tools::tool_spec::Identity;
 use crate::tools::version::Version;
 
 const CACHE_VERSION: u32 = 1;
@@ -21,17 +21,16 @@ pub(crate) struct ResolutionCache {
 }
 
 impl ResolutionCache {
-	pub(crate) fn load(data_dir: &Path, request_sets: &[ToolRequestSet]) -> Self {
+	pub(crate) fn load(data_dir: &Path, identities: &[Identity]) -> Self {
 		let mut cache = Self {
 			data_dir: data_dir.to_path_buf(),
 			github: HashMap::new(),
 			github_dirty: HashSet::new(),
 		};
 		let mut paths = HashSet::new();
-		for request_set in request_sets {
-			match &request_set.tool {
-				RequestedTool::Github(req) => {
-					let identity = &req.identity;
+		for identity in identities {
+			match identity {
+				Identity::Github(identity) => {
 					let path = github::resolution_cache_path(data_dir, &identity.api_url, &identity.full_name);
 					if !paths.insert(path.clone()) {
 						continue;
@@ -48,16 +47,15 @@ impl ResolutionCache {
 					cache.github.insert(path, file);
 				}
 				// core resolutions skip the cache
-				RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => {}
+				Identity::Java(_) | Identity::Node(_) | Identity::Python(_) => {}
 			}
 		}
 		cache
 	}
 
-	pub(crate) fn get(&self, tool: &RequestedTool) -> Option<LockedTool> {
-		match tool {
-			RequestedTool::Github(req) => {
-				let identity = &req.identity;
+	pub(crate) fn get(&self, identity: &Identity) -> Option<LockedTool> {
+		match identity {
+			Identity::Github(identity) => {
 				let path = github::resolution_cache_path(&self.data_dir, &identity.api_url, &identity.full_name);
 				let file = self
 					.github
@@ -76,15 +74,15 @@ impl ResolutionCache {
 						})
 					})
 			}
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => None,
+			Identity::Java(_) | Identity::Node(_) | Identity::Python(_) => None,
 		}
 	}
 
 	#[expect(clippy::single_match, reason = "more backends will add arms")]
-	pub(crate) fn put(&mut self, tool: &RequestedTool, lock: &LockedTool) {
-		match (tool, lock) {
-			(RequestedTool::Github(req), LockedTool::Github(res)) => {
-				let identity = &req.identity;
+	pub(crate) fn put(&mut self, lock: &LockedTool) {
+		match lock {
+			LockedTool::Github(res) => {
+				let identity = &res.identity;
 				let path = github::resolution_cache_path(&self.data_dir, &identity.api_url, &identity.full_name);
 				let invalid = self
 					.github
