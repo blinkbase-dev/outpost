@@ -19,16 +19,34 @@ impl Fixture {
 	}
 
 	fn script(&self, install_path: &str, relative: &str, code: i32) {
+		self.write_script(install_path, relative, &format!("echo \"$@\"\nexit {code}"), &format!("echo %*\r\nexit /b {code}"));
+	}
+
+	fn script_env(&self, install_path: &str, relative: &str, names: &[&str]) {
+		let unix: Vec<_> = names.iter().map(|name| format!("${name}")).collect();
+		let windows: Vec<_> = names.iter().map(|name| format!("%{name}%")).collect();
+		self.write_script(
+			install_path,
+			relative,
+			&format!("echo \"{}\"", unix.join(" ")),
+			&format!("echo {}", windows.join(" ")),
+		);
+	}
+
+	fn write_script(&self, install_path: &str, relative: &str, unix: &str, windows: &str) {
 		let path = self.config_dir.join("tools").join(install_path).join(relative);
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		let content = if cfg!(windows) {
+			format!("@echo off\r\n{windows}\r\n")
+		} else {
+			format!("#!/bin/sh\n{unix}\n")
+		};
+		std::fs::write(&path, content).unwrap();
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
-			std::fs::write(&path, format!("#!/bin/sh\necho \"$@\"\nexit {code}\n")).unwrap();
 			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 		}
-		#[cfg(windows)]
-		std::fs::write(&path, format!("@echo off\r\necho %*\r\nexit /b {code}\r\n")).unwrap();
 	}
 
 	fn run(&self, args: &[&str], env: Option<&str>) -> Output {
@@ -301,6 +319,59 @@ binary = "{name}"
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("'tool' was not found in"), "{stderr}");
+}
+
+mod env {
+	use indoc::{formatdoc, indoc};
+
+	use super::*;
+
+	#[test]
+	fn runs_tools_with_env() {
+		let config = indoc! {r#"
+		[tools]
+		"github:owner/repo" = { version = "1.2.3", env = { OWN = "${OUTPOST_CONFIG_DIR}/own" } }
+
+		[env]
+		SHARED = "shared"
+		"#};
+		let lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.2.3"
+		tag_name = "v1.2.3"
+		"#};
+		let fixture = Fixture::new(config, lock);
+		let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
+		fixture.script_env("github_owner_repo/1.2.3", name, &["SHARED", "OWN"]);
+		let state = formatdoc! {r#"
+		version = 1
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1.2.3"
+		install_path = "github_owner_repo/1.2.3"
+		binary = "{name}"
+		"#};
+		std::fs::write(fixture.config_dir.join("state.toml"), state).unwrap();
+		// OWN falls back to a variable the fixture passes to op
+		let expected = format!("shared {}/own", fixture.config_dir.display());
+		for args in [&["exec", "github:owner/repo", "--", "tool"][..], &["exec", "--shim", "--", "tool"]] {
+			let output = fixture.run(args, None);
+			let stdout = String::from_utf8(output.stdout).unwrap();
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert!(output.status.success(), "{args:?}: {stderr}");
+			assert!(stdout.contains(&expected), "{args:?}: {stdout}");
+		}
+	}
 }
 
 mod github {

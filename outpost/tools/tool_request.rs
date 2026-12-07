@@ -474,6 +474,90 @@ mod tests {
 }
 
 #[cfg(test)]
+mod env_tests {
+	use indoc::indoc;
+
+	use super::tests::_config;
+	use super::*;
+
+	#[test]
+	fn merges_and_expands_env() {
+		let project_body = indoc! {r#"
+		[tools]
+		"github:owner/one" = { version = "1", env = { SHARED = "tool", C = "${A}" } }
+		"github:owner/two" = "1"
+
+		[env]
+		B = "x"
+		A = "${B}/y"
+		DEFAULTED = "${TEST_UNDEFINED:-d}"
+		HOME_DIR = "~/a"
+		SHARED = "project"
+		X = "${X}:near"
+		"#};
+		let project = _config("project/outpost.toml", project_body);
+		let system_body = indoc! {r#"
+		[env]
+		SHARED = "system"
+		X = "far"
+		"#};
+		let system = _config("system/outpost.toml", system_body);
+		let registered_body = indoc! {r#"
+		[tools]
+		"github:owner/three" = { version = "1", env = { OWN = "kept" } }
+
+		[env]
+		LEAK = "yes"
+		"#};
+		let registered = ConfigFile {
+			scope: ConfigScope::Registered,
+			.._config("registered/outpost.toml", registered_body)
+		};
+		let requests = requests(&[project, system, registered]).unwrap();
+		let home_dir = format!("{}/a", std::env::home_dir().unwrap().display());
+		// entries read the ones above them and a variable reading itself gets the farther value
+		let shared = BTreeMap::from([
+			("A", "x/y"),
+			("B", "x"),
+			("DEFAULTED", "d"),
+			("HOME_DIR", home_dir.as_str()),
+			("SHARED", "project"),
+			("X", "far:near"),
+		]);
+		let mut one = shared.clone();
+		one.extend([("C", "x/y"), ("SHARED", "tool")]);
+		let mut three = shared.clone();
+		three.extend([("OWN", "kept")]);
+		let env = |index: usize| -> BTreeMap<&str, &str> { requests[index].env.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect() };
+		assert_eq!(requests.len(), 3);
+		assert_eq!(env(0), one);
+		assert_eq!(env(1), shared);
+		// a registered config keeps its tool env but its shared variables reach no one
+		assert_eq!(env(2), three);
+	}
+
+	#[test]
+	fn rejects_invalid_env() {
+		let entries = indoc! {r#"
+		"" = "v"
+		"A=B" = "v"
+		A = "\u0000"
+		"#};
+		for entry in entries.lines() {
+			let config = _config("outpost.toml", &format!("[env]\n{entry}"));
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidEnv { .. })), "{entry}");
+		}
+		let entries = indoc! {r#"
+		A = "${TEST_UNDEFINED}"
+		"#};
+		for entry in entries.lines() {
+			let config = _config("outpost.toml", &format!("[env]\n{entry}"));
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::UndefinedEnv { .. })), "{entry}");
+		}
+	}
+}
+
+#[cfg(test)]
 mod search_paths_tests {
 	use indoc::{formatdoc, indoc};
 
