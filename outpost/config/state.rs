@@ -77,6 +77,26 @@ pub(crate) struct IndexedBinaries {
 	pub(crate) binaries: Vec<PathBuf>,
 }
 
+impl IndexedBinaries {
+	pub(crate) fn new<T>(search_paths: &[&Path], exposed: Option<&[(T, &str)]>) -> Self {
+		// sort search paths and exposed patterns so their order does not matter
+		let mut search_paths: Vec<PathBuf> = search_paths.iter().map(|search_path| search_path.to_path_buf()).collect();
+		search_paths.sort();
+		search_paths.dedup();
+		let exposed = exposed.map(|patterns| {
+			let mut exposed: Vec<String> = patterns.iter().map(|(_, pattern)| (*pattern).to_owned()).collect();
+			exposed.sort();
+			exposed.dedup();
+			exposed
+		});
+		Self {
+			search_paths,
+			exposed,
+			binaries: Vec::new(),
+		}
+	}
+}
+
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum ShimEntry {

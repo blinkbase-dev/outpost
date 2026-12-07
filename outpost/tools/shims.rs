@@ -42,7 +42,7 @@ pub(crate) fn index_binaries_at(
 		indices_by_path.insert(*install_path, index);
 		let paths = _search_paths(&pinned.requests);
 		let exposed = _exposed_patterns(pinned.requests.iter().copied());
-		let indexed = _indexed_binaries(&paths, exposed.as_deref(), Vec::new());
+		let indexed = IndexedBinaries::new(&paths, exposed.as_deref());
 		// installs with no index or changed options are indexed again
 		let changed = state
 			.binaries
@@ -149,24 +149,6 @@ fn _exposed_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathB
 		}
 	}
 	Ok(())
-}
-
-fn _indexed_binaries(search_paths: &[&Path], patterns: Option<&[(&ToolRequest, &str)]>, binaries: Vec<PathBuf>) -> IndexedBinaries {
-	// sort search paths and exposed patterns so their order does not matter
-	let mut search_paths: Vec<PathBuf> = search_paths.iter().map(|search_path| search_path.to_path_buf()).collect();
-	search_paths.sort();
-	search_paths.dedup();
-	let exposed = patterns.map(|patterns| {
-		let mut exposed: Vec<String> = patterns.iter().map(|(_, pattern)| (*pattern).to_owned()).collect();
-		exposed.sort();
-		exposed.dedup();
-		exposed
-	});
-	IndexedBinaries {
-		search_paths,
-		exposed,
-		binaries,
-	}
 }
 
 pub(crate) fn index_shims(state: &mut State, pinned_installs: &PinnedInstalls<'_>) -> Result<(), ShimError> {
