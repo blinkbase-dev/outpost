@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::Instant;
 use std::{env, fmt, io};
 
 use rayon::ThreadPool;
@@ -9,8 +12,10 @@ use regex::regex;
 use reqwest::{Client, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
+use crate::tools::archive::PROGRESS_INTERVAL;
 use crate::tools::lock::{LockTarget, LockedTool, RustLock};
 use crate::tools::tool_spec::RustIdentity;
 use crate::tools::version::Version;
@@ -48,6 +53,7 @@ impl RustBackend {
 		})
 	}
 
+	#[allow(clippy::too_many_arguments)]
 	pub(crate) async fn install_toolchains(
 		&self,
 		tools: &[(&LockedTool, &BTreeMap<String, String>)],
@@ -56,29 +62,56 @@ impl RustBackend {
 		pool: &ThreadPool,
 		downloads_dir: &Path,
 		tools_dir: &Path,
-	) -> Result<Vec<Result<(), RustError>>, RustError> {
+		progress: RustProgressFn,
+	) -> Vec<Result<(), RustError>> {
 		let install_dir = tools_dir.join(install_path());
+		let finish = |index| {
+			progress(RustProgress {
+				index,
+				stage: RustStage::Install,
+				component: String::new(),
+				done: 0,
+				total: 0,
+				finished: true,
+			})
+		};
+		// installing rustup reports on the first row
 		if !_rustup_path(&install_dir).exists() {
-			self._install_rustup(target, semaphore, pool, downloads_dir, &install_dir).await?;
+			let installed = self._install_rustup(target, semaphore, pool, downloads_dir, &install_dir, &progress).await;
+			if let Err(error) = installed {
+				// every tool fails with the same error since no toolchain installs without rustup
+				let error = Arc::new(error);
+				(0..tools.len()).for_each(finish);
+				return tools.iter().map(|_| Err(RustError::RustupInstall(Arc::clone(&error)))).collect();
+			}
 		}
 		let mut installs = Vec::with_capacity(tools.len());
 		// one at a time since entries can add components or targets to the same toolchain
-		for &(tool, env) in tools {
+		for (index, &(tool, env)) in tools.iter().enumerate() {
 			let LockedTool::Rust(lock) = tool else {
 				unreachable!("only rust entries are installed with rustup");
 			};
-			let _permit = semaphore.acquire().await.map_err(io::Error::other)?;
+			let _permit = match semaphore.acquire().await {
+				Ok(permit) => permit,
+				Err(error) => {
+					installs.push(Err(io::Error::other(error).into()));
+					finish(index);
+					continue;
+				}
+			};
 			let lock = lock.clone();
 			let env = env.clone();
 			let install_dir = install_dir.clone();
+			let progress = Arc::clone(&progress);
 			let (sender, receiver) = tokio::sync::oneshot::channel();
 			pool.spawn(move || {
-				let _ = sender.send(_run_toolchain_install(&lock, &env, &install_dir));
+				let _ = sender.send(_run_toolchain_install(&lock, &env, &install_dir, index, &progress));
 			});
 			let stopped = || Err(io::Error::other("toolchain install task stopped").into());
 			installs.push(receiver.await.unwrap_or_else(|_| stopped()));
+			finish(index);
 		}
-		Ok(installs)
+		installs
 	}
 
 	async fn _install_rustup(
@@ -88,46 +121,107 @@ impl RustBackend {
 		pool: &ThreadPool,
 		downloads_dir: &Path,
 		install_dir: &Path,
+		progress: &RustProgressFn,
 	) -> Result<(), RustError> {
 		let rustup_init_path = downloads_dir.join(format!("rustup-init{EXE_SUFFIX}"));
 		let permit = semaphore.acquire().await.map_err(io::Error::other)?;
-		let platform = RustPlatform::from_lock_target(target);
-		let release: RustupRelease = toml::from_str(&self.client.rustup_release().await?)?;
-		let checksum = self
-			.client
-			.rustup_init_digest(&release.version, platform.triple)
-			.await?
-			.split_whitespace()
-			.next()
-			.unwrap_or_default()
-			.to_owned();
-		let bytes = self.client.rustup_init(&release.version, platform.triple).await?;
-		let digest: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-		if !digest.eq_ignore_ascii_case(&checksum) {
-			return Err(RustError::ChecksumMismatch { checksum, digest });
-		}
-		tokio::fs::write(&rustup_init_path, &bytes).await?;
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			tokio::fs::set_permissions(&rustup_init_path, std::fs::Permissions::from_mode(0o755)).await?;
-		}
-		// run the installer on the thread pool without holding a download permit
+		_download_rustup_init(&self.client, target, &rustup_init_path, progress).await?;
+		// install on the thread pool without holding a download permit
 		drop(permit);
 		let install_dir = install_dir.to_path_buf();
+		let progress = Arc::clone(progress);
 		let (sender, receiver) = tokio::sync::oneshot::channel();
 		pool.spawn(move || {
-			let mut rustup_init = Command::new(&rustup_init_path);
-			rustup_init.args(["-y", "--no-modify-path", "--default-toolchain", "none"]);
-			let result = _run_rustup(&mut rustup_init, &install_dir);
-			let _ = std::fs::remove_file(&rustup_init_path);
-			let _ = sender.send(result);
+			let _ = sender.send(_install_rustup_init(&rustup_init_path, &install_dir, &progress));
 		});
 		receiver.await.unwrap_or_else(|_| Err(io::Error::other("rustup-init task stopped").into()))
 	}
 }
 
-fn _run_toolchain_install(lock: &RustLock, env: &BTreeMap<String, String>, install_dir: &Path) -> Result<(), RustError> {
+async fn _download_rustup_init(client: &RustClient, target: LockTarget, path: &Path, progress: &RustProgressFn) -> Result<(), RustError> {
+	let on_download = |done: u64, total: u64| {
+		progress(RustProgress {
+			index: 0,
+			stage: RustStage::Download,
+			component: "rustup".to_owned(),
+			done,
+			total,
+			finished: false,
+		})
+	};
+	// report before fetching the release so the row shows while waiting for the responses
+	on_download(0, 0);
+	let platform = RustPlatform::from_lock_target(target);
+	let release: RustupRelease = toml::from_str(&client.rustup_release().await?)?;
+	let checksum = client
+		.rustup_init_digest(&release.version, platform.triple)
+		.await?
+		.split_whitespace()
+		.next()
+		.unwrap_or_default()
+		.to_owned();
+	let mut response = client.rustup_init(&release.version, platform.triple).await?;
+	let total = response.content_length().unwrap_or(0);
+	let mut file = tokio::fs::File::create(path).await?;
+	let mut hasher = Sha256::new();
+	let (mut written, mut last) = (0u64, Instant::now());
+	while let Some(chunk) = response.chunk().await? {
+		written += chunk.len() as u64;
+		file.write_all(&chunk).await?;
+		hasher.update(&chunk);
+		if last.elapsed() >= PROGRESS_INTERVAL {
+			on_download(written, total);
+			last = Instant::now();
+		}
+	}
+	file.flush().await?;
+	drop(file);
+	on_download(written, total);
+	let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+	if !digest.eq_ignore_ascii_case(&checksum) {
+		let _ = tokio::fs::remove_file(path).await;
+		return Err(RustError::ChecksumMismatch { checksum, digest });
+	}
+	Ok(())
+}
+
+fn _install_rustup_init(path: &Path, install_dir: &Path, progress: &RustProgressFn) -> Result<(), RustError> {
+	progress(RustProgress {
+		index: 0,
+		stage: RustStage::Install,
+		component: "rustup".to_owned(),
+		done: 0,
+		total: 0,
+		finished: false,
+	});
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+	}
+	let mut rustup_init = Command::new(path);
+	rustup_init.args(["-y", "--no-modify-path", "--default-toolchain", "none"]);
+	let result = _run_rustup(&mut rustup_init, install_dir, |_| {});
+	let _ = std::fs::remove_file(path);
+	result
+}
+
+fn _run_toolchain_install(
+	lock: &RustLock,
+	env: &BTreeMap<String, String>,
+	install_dir: &Path,
+	index: usize,
+	progress: &RustProgressFn,
+) -> Result<(), RustError> {
+	// report before rustup syncs the channel so the row shows while no component is known yet
+	progress(RustProgress {
+		index,
+		stage: RustStage::Install,
+		component: String::new(),
+		done: 0,
+		total: 0,
+		finished: false,
+	});
 	let mut command = Command::new(_rustup_path(install_dir));
 	command.envs(env);
 	command.args(["toolchain", "install", &lock.version, "--profile", lock.identity.profile.as_str()]);
@@ -137,21 +231,59 @@ fn _run_toolchain_install(lock: &RustLock, env: &BTreeMap<String, String>, insta
 	if !lock.identity.targets.is_empty() {
 		command.args(["--target", &lock.identity.targets.join(",")]);
 	}
-	_run_rustup(&mut command, install_dir)
+	_run_rustup(&mut command, install_dir, |line| {
+		if let Some(event) = _parse_rustup_progress(index, line) {
+			progress(event);
+		}
+	})
 }
 
-fn _run_rustup(command: &mut Command, install_dir: &Path) -> Result<(), RustError> {
+fn _run_rustup(command: &mut Command, install_dir: &Path, mut on_line: impl FnMut(&str)) -> Result<(), RustError> {
 	// the homes are set last so config env cannot move them out of the install folder
-	let output = command
+	let mut child = command
 		.envs([("RUSTUP_HOME", install_dir.join("rustup")), ("CARGO_HOME", install_dir.join("cargo"))])
-		.output()?;
-	if !output.status.success() {
+		.stdout(Stdio::null())
+		.stderr(Stdio::piped())
+		.spawn()?;
+	// stderr is read as it arrives and kept for the error message
+	let mut stderr = String::new();
+	let read = child.stderr.take().map_or(Ok(()), |pipe| {
+		for line in BufReader::new(pipe).split(b'\n') {
+			let line = String::from_utf8_lossy(&line?).trim_end().to_owned();
+			on_line(&line);
+			stderr.push_str(&line);
+			stderr.push('\n');
+		}
+		Ok::<_, io::Error>(())
+	});
+	// wait for rustup to exit even when reading stderr failed
+	let status = child.wait()?;
+	read?;
+	if !status.success() {
 		return Err(RustError::Command {
-			status: output.status,
-			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+			status,
+			stderr: stderr.trim().to_owned(),
 		});
 	}
 	Ok(())
+}
+
+// rustup reports each component as it downloads and installs it
+fn _parse_rustup_progress(index: usize, line: &str) -> Option<RustProgress> {
+	let captures = regex!(r"^info: (?<stage>downloading|installing) component '(?<component>[^']+)'").captures(line)?;
+	let stage = match &captures["stage"] {
+		"downloading" => RustStage::Download,
+		_ => RustStage::Install,
+	};
+	// rustup hides the progress bar with the sizes when piped so they stay zero
+	Some(RustProgress {
+		index,
+		stage,
+		component: captures["component"].to_owned(),
+		done: 0,
+		total: 0,
+		finished: false,
+	})
 }
 
 fn _rustup_path(install_dir: &Path) -> PathBuf {
@@ -324,8 +456,8 @@ impl RustClient {
 		Ok(self._get(&path).await?.text().await?)
 	}
 
-	async fn rustup_init(&self, version: &str, triple: &str) -> Result<Vec<u8>, RustError> {
-		Ok(self._get(&Self::rustup_init_path(version, triple)).await?.bytes().await?.to_vec())
+	async fn rustup_init(&self, version: &str, triple: &str) -> Result<Response, RustError> {
+		self._get(&Self::rustup_init_path(version, triple)).await
 	}
 
 	async fn _get(&self, path: &str) -> Result<Response, RustError> {
@@ -361,6 +493,22 @@ struct RustupRelease {
 	version: String,
 }
 
+pub(crate) type RustProgressFn = Arc<dyn Fn(RustProgress) + Send + Sync>;
+
+pub(crate) struct RustProgress {
+	pub(crate) index: usize,
+	pub(crate) stage: RustStage,
+	pub(crate) component: String,
+	pub(crate) done: u64,
+	pub(crate) total: u64,
+	pub(crate) finished: bool,
+}
+
+pub(crate) enum RustStage {
+	Download,
+	Install,
+}
+
 #[derive(Debug)]
 pub(crate) enum RustError {
 	Http(reqwest::Error),
@@ -371,6 +519,8 @@ pub(crate) enum RustError {
 	InvalidVersion(String),
 	ChecksumMismatch { checksum: String, digest: String },
 	Command { status: ExitStatus, stderr: String },
+	// shared by every tool when installing rustup fails
+	RustupInstall(Arc<RustError>),
 }
 
 impl From<reqwest::Error> for RustError {
@@ -396,13 +546,14 @@ impl fmt::Display for RustError {
 		match self {
 			Self::Http(error) => write!(f, "rust request failed: {error}"),
 			Self::Parse(error) => write!(f, "rust dist parse failed: {error}"),
-			Self::Io(error) => write!(f, "rustup setup failed: {error}"),
+			Self::Io(error) => write!(f, "rustup install failed: {error}"),
 			Self::Status(status) => write!(f, "rust dist returned {status}"),
 			Self::NoMatchingVersion(version) => write!(f, "no rust toolchain found matching version '{version}'"),
 			Self::InvalidVersion(version) => write!(f, "unrecognized rust version '{version}' in channel manifest"),
 			Self::ChecksumMismatch { checksum, digest } => write!(f, "sha256 mismatch for rustup-init: expected {checksum}, got {digest}"),
 			Self::Command { status, stderr } if stderr.is_empty() => write!(f, "rustup exited with {status}"),
 			Self::Command { status, stderr } => write!(f, "rustup exited with {status}: {stderr}"),
+			Self::RustupInstall(error) => write!(f, "{error}"),
 		}
 	}
 }
@@ -418,6 +569,7 @@ impl std::error::Error for RustError {
 			Self::InvalidVersion(_) => None,
 			Self::ChecksumMismatch { .. } => None,
 			Self::Command { .. } => None,
+			Self::RustupInstall(error) => error.source(),
 		}
 	}
 }

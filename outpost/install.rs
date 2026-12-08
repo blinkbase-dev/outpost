@@ -86,12 +86,22 @@ pub(crate) fn install() -> Result<(), Error> {
 	let missing = _missing_installs(&catalog, &writable_locks, tools_dir);
 	let semaphore = Arc::new(Semaphore::new(8));
 	let pool = Arc::new(ThreadPoolBuilder::new().build()?);
-	let (bar, sinks) = _progress_bar(&missing);
-	let installers = missing
-		.iter()
-		.map(|(installer, tools)| _install(*installer, tools, &catalog, &http, &semaphore, &pool, downloads_dir, tools_dir, &sinks[installer]));
+	let (bar, offsets) = _progress_bar(&missing);
+	let installers = missing.iter().map(|(installer, tools)| {
+		_install(
+			*installer,
+			tools,
+			&catalog,
+			&http,
+			&semaphore,
+			&pool,
+			downloads_dir,
+			tools_dir,
+			&bar,
+			offsets[installer],
+		)
+	});
 	let installs = runtime.block_on(join_all(installers));
-	drop(sinks);
 	drop(bar);
 	drop(runtime);
 	let mut installed_paths = Vec::new();
@@ -255,30 +265,17 @@ fn _progress_list(identities: &[Identity]) -> (Arc<progress_list::ProgressList>,
 	(list, sink)
 }
 
-fn _progress_bar(missing: &BTreeMap<Installer, Vec<(&PathBuf, &LockedTool)>>) -> (Arc<progress::ProgressBar>, BTreeMap<Installer, archive::ProgressFn>) {
+fn _progress_bar(missing: &BTreeMap<Installer, Vec<(&PathBuf, &LockedTool)>>) -> (Arc<progress::ProgressBar>, BTreeMap<Installer, usize>) {
 	let labels = missing.values().flatten().map(|(_, tool)| tool.to_string()).collect::<Vec<_>>();
 	let bar = Arc::new(progress::ProgressBar::new(labels));
 	let mut start = 0;
-	let mut sinks = BTreeMap::new();
+	let mut offsets = BTreeMap::new();
 	for (installer, tools) in missing {
 		// shift each installer's rows past the earlier installers
-		let offset = start;
+		offsets.insert(*installer, start);
 		start += tools.len();
-		let bar = Arc::clone(&bar);
-		let sink: archive::ProgressFn = Arc::new(move |event| {
-			bar.record(progress::ProgressEvent {
-				index: offset + event.index,
-				stage: match event.stage {
-					archive::Stage::Download => progress::Stage::Download,
-					archive::Stage::Extract => progress::Stage::Extract,
-				},
-				done: event.done,
-				total: event.total,
-			});
-		});
-		sinks.insert(*installer, sink);
 	}
-	(bar, sinks)
+	(bar, offsets)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -291,12 +288,42 @@ async fn _install<'a>(
 	pool: &Arc<ThreadPool>,
 	downloads_dir: &Path,
 	tools_dir: &Path,
-	sink: &archive::ProgressFn,
+	bar: &Arc<progress::ProgressBar>,
+	offset: usize,
 ) -> Vec<Result<(), Error>> {
 	let target = catalog.target();
+	let bar = Arc::clone(bar);
 	match installer {
-		Installer::Archive => archive::install_parallel(tools, target, http, semaphore, pool, downloads_dir, tools_dir, Arc::clone(sink)).await,
+		Installer::Archive => {
+			let progress: archive::ArchiveProgressFn = Arc::new(move |event| {
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					stage: match event.stage {
+						archive::ArchiveStage::Download => progress::Stage::Download,
+						archive::ArchiveStage::Extract => progress::Stage::Extract,
+					},
+					subject: String::new(),
+					done: event.done,
+					total: event.total,
+					finished: event.finished,
+				})
+			});
+			archive::install_parallel(tools, target, http, semaphore, pool, downloads_dir, tools_dir, progress).await
+		}
 		Installer::Rustup => {
+			let progress: rust::RustProgressFn = Arc::new(move |event| {
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					stage: match event.stage {
+						rust::RustStage::Download => progress::Stage::Download,
+						rust::RustStage::Install => progress::Stage::Install,
+					},
+					subject: event.component,
+					done: event.done,
+					total: event.total,
+					finished: event.finished,
+				})
+			});
 			let no_env = BTreeMap::new();
 			let tools: Vec<(&LockedTool, &BTreeMap<String, String>)> = tools
 				.iter()
@@ -305,17 +332,12 @@ async fn _install<'a>(
 					(tool, requests.first().map_or(&no_env, |request| &request.env))
 				})
 				.collect();
-			let installs = RustBackend::new(http.clone(), RustOptions::from_process())
-				.install_toolchains(&tools, target, semaphore, pool, downloads_dir, tools_dir)
-				.await;
-			match installs {
-				Ok(installs) => installs.into_iter().map(|result| result.map_err(Into::into)).collect(),
-				// every entry fails when rustup cannot be installed
-				Err(error) => {
-					let error = error.to_string();
-					tools.iter().map(|_| Err(error.clone().into())).collect()
-				}
-			}
+			RustBackend::new(http.clone(), RustOptions::from_process())
+				.install_toolchains(&tools, target, semaphore, pool, downloads_dir, tools_dir, progress)
+				.await
+				.into_iter()
+				.map(|result| result.map_err(Into::into))
+				.collect()
 		}
 	}
 }

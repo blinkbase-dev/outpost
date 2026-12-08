@@ -15,7 +15,7 @@ use crate::tools::lock::{LockTarget, LockedTool};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn install_parallel(
@@ -26,7 +26,7 @@ pub(crate) async fn install_parallel(
 	pool: &Arc<ThreadPool>,
 	downloads_dir: &Path,
 	tools_dir: &Path,
-	progress: ProgressFn,
+	progress: ArchiveProgressFn,
 ) -> Vec<Result<(), Error>> {
 	let mut handles = Vec::with_capacity(tools.len());
 	for (index, &(_, tool)) in tools.iter().enumerate() {
@@ -39,20 +39,32 @@ pub(crate) async fn install_parallel(
 		let tools_dir = tools_dir.to_path_buf();
 		let progress = Arc::clone(&progress);
 		handles.push(tokio::spawn(async move {
-			// a target with no locked asset fails instead of resolving again
-			let asset = asset?;
-			// download on the async runtime
-			let name = install_path.to_string_lossy().replace(['/', '\\'], "_");
-			let path = match semaphore.acquire_owned().await {
-				Ok(_permit) => _download_asset(&http, &asset, &downloads_dir, &name, index, &progress).await,
-				Err(error) => Err(error.into()),
-			}?;
-			// extract on the thread pool without holding a download permit
-			let (sender, receiver) = tokio::sync::oneshot::channel();
-			pool.spawn(move || {
-				let _ = sender.send(_extract_asset(&path, &tools_dir.join(install_path), &asset, index, &progress));
+			let result: Result<(), Error> = async {
+				// a target with no locked asset fails instead of resolving again
+				let asset = asset?;
+				// download on the async runtime
+				let name = install_path.to_string_lossy().replace(['/', '\\'], "_");
+				let path = match semaphore.acquire_owned().await {
+					Ok(_permit) => _download_asset(&http, &asset, &downloads_dir, &name, index, &progress).await,
+					Err(error) => Err(error.into()),
+				}?;
+				// extract on the thread pool without holding a download permit
+				let (sender, receiver) = tokio::sync::oneshot::channel();
+				let extract_progress = Arc::clone(&progress);
+				pool.spawn(move || {
+					let _ = sender.send(_extract_asset(&path, &tools_dir.join(install_path), &asset, index, &extract_progress));
+				});
+				receiver.await.unwrap_or_else(|_| Err("extraction task stopped".into()))
+			}
+			.await;
+			progress(ArchiveProgress {
+				index,
+				stage: ArchiveStage::Extract,
+				done: 0,
+				total: 0,
+				finished: true,
 			});
-			receiver.await.unwrap_or_else(|_| Err("extraction task stopped".into()))
+			result
 		}));
 	}
 	// results keep spawn order so they zip with the tools
@@ -63,13 +75,14 @@ pub(crate) async fn install_parallel(
 	results
 }
 
-async fn _download_asset(http: &Client, asset: &ResolvedAsset, dir: &Path, name: &str, index: usize, progress: &ProgressFn) -> Result<PathBuf, Error> {
+async fn _download_asset(http: &Client, asset: &ResolvedAsset, dir: &Path, name: &str, index: usize, progress: &ArchiveProgressFn) -> Result<PathBuf, Error> {
 	let on_download = |written: u64| {
-		progress(Progress {
+		progress(ArchiveProgress {
 			index,
-			stage: Stage::Download,
+			stage: ArchiveStage::Download,
 			done: written,
 			total: asset.size,
+			finished: false,
 		})
 	};
 	let checksum = asset.digest().map_or("", |(_, hex)| hex);
@@ -85,13 +98,14 @@ async fn _download_asset(http: &Client, asset: &ResolvedAsset, dir: &Path, name:
 	Ok(path)
 }
 
-fn _extract_asset(archive: &Path, dest: &Path, asset: &ResolvedAsset, index: usize, progress: &ProgressFn) -> Result<(), Error> {
+fn _extract_asset(archive: &Path, dest: &Path, asset: &ResolvedAsset, index: usize, progress: &ArchiveProgressFn) -> Result<(), Error> {
 	extract(archive, dest, &asset.format, &|read: u64| {
-		progress(Progress {
+		progress(ArchiveProgress {
 			index,
-			stage: Stage::Extract,
+			stage: ArchiveStage::Extract,
 			done: read.min(asset.size),
 			total: asset.size,
+			finished: false,
 		})
 	})?;
 	let _ = std::fs::remove_file(archive);
@@ -109,10 +123,11 @@ async fn download(
 ) -> Result<PathBuf, Error> {
 	let path = dir.join(name);
 	let part = dir.join(format!("{name}.part"));
+	// report before connecting so the row shows while waiting for the response
+	progress(0);
 	let mut response = http.get(url).send().await?.error_for_status()?;
 	let mut file = tokio::fs::File::create(&part).await?;
 	let (mut written, mut last) = (0u64, Instant::now());
-	progress(written);
 	while let Some(chunk) = response.chunk().await? {
 		written += chunk.len() as u64;
 		file.write_all(&chunk).await?;
@@ -248,16 +263,17 @@ impl ResolvedAsset {
 	}
 }
 
-pub(crate) type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
+pub(crate) type ArchiveProgressFn = Arc<dyn Fn(ArchiveProgress) + Send + Sync>;
 
-pub(crate) struct Progress {
+pub(crate) struct ArchiveProgress {
 	pub(crate) index: usize,
-	pub(crate) stage: Stage,
+	pub(crate) stage: ArchiveStage,
 	pub(crate) done: u64,
 	pub(crate) total: u64,
+	pub(crate) finished: bool,
 }
 
-pub(crate) enum Stage {
+pub(crate) enum ArchiveStage {
 	Download,
 	Extract,
 }
@@ -305,9 +321,9 @@ mod install_parallel_tests {
 		locked.iter().map(|tool| (&*LOCK_PATH, tool)).collect()
 	}
 
-	fn _progress_events() -> (ProgressFn, Arc<Mutex<Vec<Progress>>>) {
+	fn _progress_events() -> (ArchiveProgressFn, Arc<Mutex<Vec<ArchiveProgress>>>) {
 		let events = Arc::new(Mutex::new(Vec::new()));
-		let progress: ProgressFn = {
+		let progress: ArchiveProgressFn = {
 			let events = Arc::clone(&events);
 			Arc::new(move |event| events.lock().unwrap().push(event))
 		};
@@ -359,11 +375,11 @@ mod install_parallel_tests {
 		let events = events.lock().unwrap();
 		let fast_extract_done = events
 			.iter()
-			.position(|event| event.index == 0 && matches!(&event.stage, Stage::Extract) && event.done == event.total)
+			.position(|event| event.index == 0 && event.finished)
 			.expect("fast extraction never completed");
 		let slow_download_done = events
 			.iter()
-			.position(|event| event.index == 1 && matches!(&event.stage, Stage::Download) && event.done == event.total)
+			.position(|event| event.index == 1 && matches!(&event.stage, ArchiveStage::Download) && event.done == event.total)
 			.expect("slow download never completed");
 		assert!(fast_extract_done < slow_download_done, "extraction waited for every download");
 	}
@@ -411,7 +427,7 @@ mod install_parallel_tests {
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
-		let progress: ProgressFn = Arc::new(|_| {});
+		let progress: ArchiveProgressFn = Arc::new(|_| {});
 		let installs = install_parallel(
 			&_tools(&locked),
 			LockTarget::X86_64LinuxGnu,
@@ -466,7 +482,7 @@ mod install_parallel_tests {
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
-		let progress: ProgressFn = Arc::new(|_| {});
+		let progress: ArchiveProgressFn = Arc::new(|_| {});
 		let installs = install_parallel(
 			&_tools(&locked),
 			LockTarget::X86_64LinuxGnu,
@@ -538,11 +554,11 @@ mod install_parallel_tests {
 		for index in 0..2 {
 			let download: Vec<_> = events
 				.iter()
-				.filter(|event| event.index == index && matches!(&event.stage, Stage::Download))
+				.filter(|event| event.index == index && matches!(&event.stage, ArchiveStage::Download))
 				.collect();
 			let extract: Vec<_> = events
 				.iter()
-				.filter(|event| event.index == index && matches!(&event.stage, Stage::Extract))
+				.filter(|event| event.index == index && matches!(&event.stage, ArchiveStage::Extract) && !event.finished)
 				.collect();
 			let total = download.first().expect("missing download event").total;
 			assert!(total > 0);
@@ -556,11 +572,11 @@ mod install_parallel_tests {
 			assert!(extract.windows(2).all(|pair| pair[0].done <= pair[1].done), "tool {index} extraction progress went backward");
 			let last_download = events
 				.iter()
-				.rposition(|event| event.index == index && matches!(&event.stage, Stage::Download))
+				.rposition(|event| event.index == index && matches!(&event.stage, ArchiveStage::Download))
 				.unwrap();
 			let first_extract = events
 				.iter()
-				.position(|event| event.index == index && matches!(&event.stage, Stage::Extract))
+				.position(|event| event.index == index && matches!(&event.stage, ArchiveStage::Extract))
 				.unwrap();
 			assert!(last_download < first_extract, "tool {index} extracted before its download finished");
 		}
