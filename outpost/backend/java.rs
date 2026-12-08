@@ -350,8 +350,8 @@ impl From<serde_json::Error> for JavaError {
 impl fmt::Display for JavaError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Http(error) => write!(f, "java request failed: {error}"),
-			Self::Parse(error) => write!(f, "java release parse failed: {error}"),
+			Self::Http(error) => write!(f, "java request failed:\n{error}"),
+			Self::Parse(error) => write!(f, "java release parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "java api returned {status}"),
 			Self::NoMatchingVersion(version) => write!(f, "no java release found matching version '{version}'"),
 			Self::NoAsset(version) => write!(f, "no java {version} build for any supported platform"),
@@ -504,7 +504,7 @@ mod temurin_tests {
 		// a prefix missing from the releases or an unknown feature release finds nothing
 		for version in ["21.0.99", "99"] {
 			let error = backend.resolve(&_identity(version)).await.err().unwrap();
-			assert!(matches!(error, JavaError::NoMatchingVersion(_)), "{version}: {error}");
+			assert!(matches!(error, JavaError::NoMatchingVersion(_)), "{version}:\n{error}");
 		}
 	}
 

@@ -352,8 +352,8 @@ impl From<serde_json::Error> for GithubError {
 impl fmt::Display for GithubError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Http(error) => write!(f, "github request failed: {error}"),
-			Self::Parse(error) => write!(f, "github response parse failed: {error}"),
+			Self::Http(error) => write!(f, "github request failed:\n{error}"),
+			Self::Parse(error) => write!(f, "github response parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "github returned {status}"),
 			Self::NotFound { full_name, tag } => write!(f, "no release found for '{full_name}' at tag '{tag}'"),
 			Self::NoMatchingVersion { full_name, version } => write!(f, "no release found for '{full_name}' matching version '{version}'"),
@@ -571,7 +571,7 @@ mod tests {
 
 		for prefix in ["3", "2.999"] {
 			let error = backend.resolve(&_identity("cli/cli", prefix)).await.err().unwrap();
-			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{prefix}: {error}");
+			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{prefix}:\n{error}");
 		}
 	}
 
@@ -594,12 +594,12 @@ mod tests {
 		// python releases match their lane but publish no archive
 		for version in ["python-1", "python-0.6"] {
 			let error = backend.resolve(&_identity("google/magika", version)).await.err().unwrap();
-			assert!(matches!(error, GithubError::NoAsset { .. }), "{version}: {error}");
+			assert!(matches!(error, GithubError::NoAsset { .. }), "{version}:\n{error}");
 		}
 
 		for version in ["cli/9", "lib/1", "1"] {
 			let error = backend.resolve(&_identity("google/magika", version)).await.err().unwrap();
-			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{version}: {error}");
+			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{version}:\n{error}");
 		}
 	}
 

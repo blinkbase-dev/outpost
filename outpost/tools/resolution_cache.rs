@@ -196,8 +196,8 @@ impl From<toml::ser::Error> for ResolutionCacheError {
 impl fmt::Display for ResolutionCacheError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Io(error) => write!(f, "resolution cache io failed: {error}"),
-			Self::Serialize(error) => write!(f, "resolution cache serialize failed: {error}"),
+			Self::Io(error) => write!(f, "resolution cache io failed:\n{error}"),
+			Self::Serialize(error) => write!(f, "resolution cache serialize failed:\n{error}"),
 			Self::MissingGithubFile(path) => write!(f, "github cache file '{}' is dirty but missing from the cache", path.display()),
 		}
 	}

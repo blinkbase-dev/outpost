@@ -429,8 +429,8 @@ impl From<serde_json::Error> for PythonError {
 impl fmt::Display for PythonError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Http(error) => write!(f, "python request failed: {error}"),
-			Self::Parse(error) => write!(f, "python metadata parse failed: {error}"),
+			Self::Http(error) => write!(f, "python request failed:\n{error}"),
+			Self::Parse(error) => write!(f, "python metadata parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "python request returned {status}"),
 			Self::UnsupportedCpu(x86_64_level) => write!(f, "this cpu does not support x86_64 {x86_64_level} builds of python"),
 			Self::NoMatchingVersion(version) => write!(f, "no python release found matching version '{version}'"),

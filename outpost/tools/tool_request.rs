@@ -282,7 +282,7 @@ pub(crate) enum ToolRequestError {
 impl fmt::Display for ToolRequestError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}': {error}", path.display()),
+			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}':\n{error}", path.display()),
 			Self::InvalidSearchPaths { path, key } => write!(
 				f,
 				"invalid 'search_paths' for '{key}' from '{}': expected relative paths inside the install folder",

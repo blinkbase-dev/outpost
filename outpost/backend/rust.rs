@@ -544,15 +544,15 @@ impl From<std::io::Error> for RustError {
 impl fmt::Display for RustError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Http(error) => write!(f, "rust request failed: {error}"),
-			Self::Parse(error) => write!(f, "rust dist parse failed: {error}"),
-			Self::Io(error) => write!(f, "rustup install failed: {error}"),
+			Self::Http(error) => write!(f, "rust request failed:\n{error}"),
+			Self::Parse(error) => write!(f, "rust dist parse failed:\n{error}"),
+			Self::Io(error) => write!(f, "rustup install failed:\n{error}"),
 			Self::Status(status) => write!(f, "rust dist returned {status}"),
 			Self::NoMatchingVersion(version) => write!(f, "no rust toolchain found matching version '{version}'"),
 			Self::InvalidVersion(version) => write!(f, "unrecognized rust version '{version}' in channel manifest"),
 			Self::ChecksumMismatch { checksum, digest } => write!(f, "sha256 mismatch for rustup-init: expected {checksum}, got {digest}"),
 			Self::Command { status, stderr } if stderr.is_empty() => write!(f, "rustup exited with {status}"),
-			Self::Command { status, stderr } => write!(f, "rustup exited with {status}: {stderr}"),
+			Self::Command { status, stderr } => write!(f, "rustup exited with {status}:\n{stderr}"),
 			Self::RustupInstall(error) => write!(f, "{error}"),
 		}
 	}
@@ -700,7 +700,7 @@ mod tests {
 		}
 		for requested in ["1.200", "1", "1.100.1.0", "stable-2026-11", "toolchain"] {
 			let error = backend.resolve(&_identity(requested)).await.unwrap_err();
-			assert!(matches!(error, RustError::NoMatchingVersion(_)), "{requested}: {error}");
+			assert!(matches!(error, RustError::NoMatchingVersion(_)), "{requested}:\n{error}");
 		}
 	}
 

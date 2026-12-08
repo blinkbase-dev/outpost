@@ -173,7 +173,7 @@ impl From<(PathBuf, std::io::Error)> for LocateError {
 impl fmt::Display for LocateError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Io { path, source } => write!(f, "failed to access '{}': {source}", path.display()),
+			Self::Io { path, source } => write!(f, "failed to access '{}':\n{source}", path.display()),
 			Self::RelativeDir { name, path } => write!(f, "{name} must be absolute, got '{}'", path.display()),
 		}
 	}
