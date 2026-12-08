@@ -222,8 +222,8 @@ mod github {
 		[binaries."{install_path}"]
 		search_paths = [""]
 		binaries = [
-		    "{binary}",
-		    {helper_toml},
+		 "{binary}",
+		 {helper_toml},
 		]
 
 		[[shims.helper]]
@@ -495,8 +495,8 @@ mod java {
 		[binaries."core_java/temurin_21.0.13.1+2"]
 		search_paths = ["{search_path}"]
 		binaries = [
-		    {java_toml},
-		    {javac_toml},
+		 {java_toml},
+		 {javac_toml},
 		]
 
 		[[shims.java]]
@@ -1255,12 +1255,12 @@ mod exposed {
 		[binaries."{install_path}"]
 		search_paths = [""]
 		exposed = [
-		    "bin/{helper}",
-		    "{binary}",
+		 "bin/{helper}",
+		 "{binary}",
 		]
 		binaries = [
-		    "{binary}",
-		    {nested_binary},
+		 "{binary}",
+		 {nested_binary},
 		]
 
 		[[shims.helper]]
@@ -1417,15 +1417,15 @@ mod rename_shims {
 		[binaries."{first_path}"]
 		search_paths = [""]
 		binaries = [
-		    "{binary}",
-		    {nested_binary},
+		 "{binary}",
+		 {nested_binary},
 		]
 
 		[binaries."{second_path}"]
 		search_paths = [""]
 		binaries = [
-		    "{binary}",
-		    {nested_binary},
+		 "{binary}",
+		 {nested_binary},
 		]
 
 		[[shims.helper]]
@@ -1559,8 +1559,8 @@ mod rename_shims {
 		[binaries."{install_path}"]
 		search_paths = [""]
 		binaries = [
-		    "{binary}",
-		    {nested_binary},
+		 "{binary}",
+		 {nested_binary},
 		]
 
 		[[shims.helper]]

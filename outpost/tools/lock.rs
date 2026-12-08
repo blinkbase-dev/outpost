@@ -11,6 +11,7 @@ use crate::backend::_backend::ArchiveFormat;
 use crate::backend::python::{self, PythonError, PythonX86_64Level};
 use crate::backend::{github, java, node, rust};
 use crate::config::loader::ConfigFile;
+use crate::config::toml::to_toml_string;
 use crate::tools::archive::ResolvedAsset;
 use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity, RustIdentity};
 
@@ -38,7 +39,7 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 pub(crate) fn write(path: &Path, lock: &Lock) -> Result<(), LockError> {
 	let mut tools: Vec<&LockedTool> = lock.tools.iter().collect();
 	tools.sort();
-	let text = toml::to_string_pretty(&LockRef { version: lock.version, tools })?;
+	let text = to_toml_string(&LockRef { version: lock.version, tools })?;
 	let temp = path.with_extension("lock.tmp");
 	let mut file = std::fs::File::create(&temp)?;
 	file.write_all(text.as_bytes())?;
@@ -603,7 +604,7 @@ pub(crate) enum LockError {
 	Io(std::io::Error),
 	Parse(toml::de::Error),
 	UnsupportedVersion(u32),
-	Serialize(toml::ser::Error),
+	Serialize(toml_edit::ser::Error),
 	Busy,
 	DuplicateIdentity(Identity),
 	MissingTargets(Identity),
@@ -651,8 +652,8 @@ impl From<toml::de::Error> for LockError {
 	}
 }
 
-impl From<toml::ser::Error> for LockError {
-	fn from(error: toml::ser::Error) -> Self {
+impl From<toml_edit::ser::Error> for LockError {
+	fn from(error: toml_edit::ser::Error) -> Self {
 		Self::Serialize(error)
 	}
 }

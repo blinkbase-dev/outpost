@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::github;
+use crate::config::toml::to_toml_string;
 use crate::tools::lock::{GithubAsset, GithubLock, LockedTool};
 use crate::tools::tool_spec::Identity;
 use crate::tools::version::Version;
@@ -134,7 +135,7 @@ impl ResolutionCache {
 					Err(error) => return Err(error.into()),
 				}
 			} else {
-				let text = toml::to_string_pretty(file)?;
+				let text = to_toml_string(file)?;
 				std::fs::create_dir_all(path.parent().expect("resolution cache path has a parent"))?;
 				let temp = path.with_extension("toml.tmp");
 				let mut output = std::fs::File::create(&temp)?;
@@ -177,7 +178,7 @@ struct GithubResolutionRecord {
 #[derive(Debug)]
 pub(crate) enum ResolutionCacheError {
 	Io(std::io::Error),
-	Serialize(toml::ser::Error),
+	Serialize(toml_edit::ser::Error),
 	MissingGithubFile(PathBuf),
 }
 
@@ -187,8 +188,8 @@ impl From<std::io::Error> for ResolutionCacheError {
 	}
 }
 
-impl From<toml::ser::Error> for ResolutionCacheError {
-	fn from(error: toml::ser::Error) -> Self {
+impl From<toml_edit::ser::Error> for ResolutionCacheError {
+	fn from(error: toml_edit::ser::Error) -> Self {
 		Self::Serialize(error)
 	}
 }

@@ -58,6 +58,7 @@ tar.workspace = true
 terminal_size.workspace = true
 tokio.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 zip.workspace = true
 zstd.workspace = true
 
