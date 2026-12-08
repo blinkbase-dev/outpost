@@ -224,6 +224,7 @@ fn _run_toolchain_install(
 	});
 	let mut command = Command::new(_rustup_path(install_dir));
 	command.envs(env);
+	command.env("RUSTUP_LOG", "rustup=info,rustup::download=debug"); // rustup logs component names only at debug level
 	command.args(["toolchain", "install", &lock.version, "--profile", lock.identity.profile.as_str()]);
 	if !lock.identity.components.is_empty() {
 		command.args(["--component", &lock.identity.components.join(",")]);
@@ -268,17 +269,16 @@ fn _run_rustup(command: &mut Command, install_dir: &Path, mut on_line: impl FnMu
 	Ok(())
 }
 
-// rustup reports each component as it downloads and installs it
+// rustup downloads each component as {component}-{version}[-{target}].tar.{gz,xz,zst}
 fn _parse_rustup_progress(index: usize, line: &str) -> Option<RustProgress> {
-	let captures = regex!(r"^info: (?<stage>downloading|installing) component '(?<component>[^']+)'").captures(line)?;
-	let stage = match &captures["stage"] {
-		"downloading" => RustStage::Download,
-		_ => RustStage::Install,
-	};
+	let (_, url) = line.split_once(" DEBUG rustup::download: downloading file url=")?;
+	// manifests are not archives and the version starts with a digit or names the channel
+	let (archive, _) = url.rsplit('/').next()?.split_once(".tar.")?;
+	let captures = regex!(r"^(?<component>.+?)-(?:\d|beta\b|nightly\b)").captures(archive)?;
 	// rustup hides the progress bar with the sizes when piped so they stay zero
 	Some(RustProgress {
 		index,
-		stage,
+		stage: RustStage::Install, // rustup logs no install step so the whole run shows as installing
 		component: captures["component"].to_owned(),
 		done: 0,
 		total: 0,
@@ -571,5 +571,326 @@ impl std::error::Error for RustError {
 			Self::Command { .. } => None,
 			Self::RustupInstall(error) => error.source(),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Mutex;
+
+	use wiremock::matchers::{method, path};
+	use wiremock::{Mock, MockServer, ResponseTemplate};
+
+	use super::*;
+	use crate::backend::_fixtures::read_or_record;
+
+	fn http() -> Client {
+		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
+	}
+
+	async fn _manifest(requested: &str) -> String {
+		read_or_record(&format!("rust_channel_{requested}.toml"), || async {
+			let client = RustClient::new(http(), RustOptions::default());
+			client.manifest(&Version::parse(requested)).await
+		})
+		.await
+	}
+
+	async fn _rustup_release() -> String {
+		read_or_record("rustup_release_stable.toml", || async {
+			let client = RustClient::new(http(), RustOptions::default());
+			client.rustup_release().await
+		})
+		.await
+	}
+
+	async fn _rustup_init_digest(version: &str, triple: &str) -> String {
+		read_or_record(&format!("rustup_init_{version}_{triple}.sha256"), || async {
+			let client = RustClient::new(http(), RustOptions::default());
+			client.rustup_init_digest(version, triple).await
+		})
+		.await
+	}
+
+	fn _identity(requested: &str) -> RustIdentity {
+		RustIdentity {
+			profile: RustProfile::Default,
+			components: Vec::new(),
+			targets: Vec::new(),
+			requested: Version::parse(requested),
+		}
+	}
+
+	async fn _mock_rustup_init(release: &str, version: &str, triple: &str, digest: &str, binary: &[u8]) -> MockServer {
+		let server = MockServer::start().await;
+		Mock::given(method("GET"))
+			.and(path(RustClient::rustup_release_path()))
+			.respond_with(ResponseTemplate::new(200).set_body_string(release))
+			.mount(&server)
+			.await;
+		let rustup_init_path = RustClient::rustup_init_path(version, triple);
+		Mock::given(method("GET"))
+			.and(path(format!("{rustup_init_path}.sha256")))
+			.respond_with(ResponseTemplate::new(200).set_body_string(digest))
+			.mount(&server)
+			.await;
+		Mock::given(method("GET"))
+			.and(path(rustup_init_path))
+			.respond_with(ResponseTemplate::new(200).set_body_bytes(binary))
+			.mount(&server)
+			.await;
+		server
+	}
+
+	#[tokio::test]
+	async fn resolves_lock_version_per_channel() {
+		let stable = _manifest("1.100.1").await;
+		let beta = _manifest("1.101.0-beta.5").await;
+		let nightly = _manifest("nightly-2026-12-08").await;
+		// the moving channels serve the pinned manifests so the expected versions never change
+		let manifests = [
+			("/dist/channel-rust-stable.toml", &stable),
+			("/dist/channel-rust-1.100.toml", &stable),
+			("/dist/channel-rust-1.100.1.toml", &stable),
+			("/dist/2026-11-27/channel-rust-stable.toml", &stable),
+			("/dist/channel-rust-beta.toml", &beta),
+			("/dist/channel-rust-1.101.0-beta.5.toml", &beta),
+			("/dist/2026-12-05/channel-rust-beta.toml", &beta),
+			("/dist/channel-rust-nightly.toml", &nightly),
+			("/dist/2026-12-08/channel-rust-nightly.toml", &nightly),
+		];
+		let server = MockServer::start().await;
+		for (manifest_path, manifest) in manifests {
+			Mock::given(method("GET"))
+				.and(path(manifest_path))
+				.respond_with(ResponseTemplate::new(200).set_body_string(manifest.as_str()))
+				.mount(&server)
+				.await;
+		}
+		// a release without a manifest does not exist
+		Mock::given(method("GET"))
+			.and(path("/dist/channel-rust-1.200.toml"))
+			.respond_with(ResponseTemplate::new(404))
+			.expect(1)
+			.mount(&server)
+			.await;
+		// the server fails the test on drop if a request that names no channel or release was sent
+		Mock::given(method("GET"))
+			.respond_with(ResponseTemplate::new(404))
+			.expect(0)
+			.mount(&server)
+			.await;
+		let backend = RustBackend::new(http(), RustOptions { dist_url: server.uri() });
+		let cases = [
+			("latest", "1.100.1"),
+			("1.100", "1.100.1"),
+			("=1.100.1", "1.100.1"),
+			("stable-2026-11-27", "1.100.1"),
+			("beta", "1.101.0-beta.5"),
+			("1.101.0-beta.5", "1.101.0-beta.5"),
+			("beta-2026-12-05", "1.101.0-beta.5"),
+			("nightly", "nightly-2026-12-08"),
+			("nightly-2026-12-08", "nightly-2026-12-08"),
+		];
+		for (requested, expected) in cases {
+			let identity = _identity(requested);
+			let lock = backend.resolve(&identity).await.unwrap();
+			assert_eq!(lock.identity, identity, "{requested}");
+			assert_eq!(lock.version, expected, "{requested}");
+		}
+		for requested in ["1.200", "1", "1.100.1.0", "stable-2026-11", "toolchain"] {
+			let error = backend.resolve(&_identity(requested)).await.unwrap_err();
+			assert!(matches!(error, RustError::NoMatchingVersion(_)), "{requested}: {error}");
+		}
+	}
+
+	#[tokio::test]
+	async fn verifies_rustup_init_checksum() {
+		let release = _rustup_release().await;
+		let version = toml::from_str::<RustupRelease>(&release).unwrap().version;
+		let target = LockTarget::X86_64WindowsMsvc;
+		let triple = RustPlatform::from_lock_target(target).triple;
+		let digest = _rustup_init_digest(&version, triple).await;
+		let checksum = digest.split_whitespace().next().unwrap().to_owned();
+		let binary = b"rustup-init";
+		let dir = tempfile::tempdir().unwrap();
+		let rustup_init_path = dir.path().join("rustup-init");
+		let events = Arc::new(Mutex::new(Vec::new()));
+		let progress: RustProgressFn = {
+			let events = Arc::clone(&events);
+			Arc::new(move |event: RustProgress| events.lock().unwrap().push((event.done, event.total)))
+		};
+		// a mismatched checksum removes the download
+		let server = _mock_rustup_init(&release, &version, triple, &digest, binary).await;
+		let client = RustClient::new(http(), RustOptions { dist_url: server.uri() });
+		let error = _download_rustup_init(&client, target, &rustup_init_path, &progress).await.unwrap_err();
+		let mismatched = matches!(&error, RustError::ChecksumMismatch { checksum: expected, .. } if *expected == checksum);
+		assert!(mismatched, "{error}");
+		assert!(!rustup_init_path.exists());
+		// a matching checksum keeps the download
+		let hash: String = Sha256::digest(binary).iter().map(|byte| format!("{byte:02x}")).collect();
+		let digest = digest.replace(&checksum, &hash);
+		let server = _mock_rustup_init(&release, &version, triple, &digest, binary).await;
+		let client = RustClient::new(http(), RustOptions { dist_url: server.uri() });
+		events.lock().unwrap().clear();
+		_download_rustup_init(&client, target, &rustup_init_path, &progress).await.unwrap();
+		assert_eq!(std::fs::read(&rustup_init_path).unwrap(), binary);
+		// the row shows before the first response and ends at the full size
+		let events = events.lock().unwrap();
+		assert_eq!(events.first(), Some(&(0, 0)));
+		assert_eq!(events.last(), Some(&(binary.len() as u64, binary.len() as u64)));
+	}
+
+	#[tokio::test]
+	async fn fails_every_tool_when_rustup_install_fails() {
+		// the release is fetched once and its error is shared by every tool
+		let server = MockServer::start().await;
+		Mock::given(method("GET"))
+			.and(path(RustClient::rustup_release_path()))
+			.respond_with(ResponseTemplate::new(500))
+			.expect(1)
+			.mount(&server)
+			.await;
+		let tools = ["1.100.1", "1.101.0-beta.5", "nightly-2026-12-08"].map(|version| {
+			LockedTool::Rust(RustLock {
+				identity: _identity(version),
+				version: version.to_owned(),
+			})
+		});
+		let env = BTreeMap::new();
+		let entries: Vec<_> = tools.iter().map(|tool| (tool, &env)).collect();
+		let events = Arc::new(Mutex::new(Vec::new()));
+		let progress: RustProgressFn = {
+			let events = Arc::clone(&events);
+			Arc::new(move |event: RustProgress| events.lock().unwrap().push((event.index, event.finished)))
+		};
+		let dir = tempfile::tempdir().unwrap();
+		let backend = RustBackend::new(http(), RustOptions { dist_url: server.uri() });
+		let results = backend
+			.install_toolchains(
+				&entries,
+				LockTarget::X86_64WindowsMsvc,
+				&Semaphore::new(8),
+				&rayon::ThreadPoolBuilder::new().build().unwrap(),
+				dir.path(),
+				dir.path(),
+				progress,
+			)
+			.await;
+		assert_eq!(results.len(), tools.len());
+		for result in &results {
+			let shared = matches!(result, Err(RustError::RustupInstall(error)) if matches!(**error, RustError::Status(StatusCode::INTERNAL_SERVER_ERROR)));
+			assert!(shared, "{result:?}");
+		}
+		// every row finishes once so the bar counts each tool
+		let finished: Vec<usize> = events
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|(_, finished)| *finished)
+			.map(|(index, _)| *index)
+			.collect();
+		assert_eq!(finished, [0, 1, 2]);
+	}
+}
+
+#[cfg(test)]
+mod unit_tests {
+	use indoc::indoc;
+
+	use super::*;
+
+	const TRIPLE: &str = "x86_64-pc-windows-msvc";
+
+	fn _write_components(install_dir: &Path, version: &str, components: &str) {
+		let rustlib = install_dir.join(format!("rustup/toolchains/{version}-{TRIPLE}/lib/rustlib"));
+		std::fs::create_dir_all(&rustlib).unwrap();
+		std::fs::write(rustlib.join("components"), components).unwrap();
+	}
+
+	fn _lock(version: &str, profile: RustProfile, components: &[&str], targets: &[&str]) -> RustLock {
+		RustLock {
+			identity: RustIdentity {
+				profile,
+				components: components.iter().map(|&component| component.to_owned()).collect(),
+				targets: targets.iter().map(|&target| target.to_owned()).collect(),
+				requested: Version::parse(version),
+			},
+			version: version.to_owned(),
+		}
+	}
+
+	#[test]
+	fn checks_installed_toolchain_components() {
+		let dir = tempfile::tempdir().unwrap();
+		// lines as rustup writes them where only rust-src has no target suffix
+		_write_components(dir.path(), "1.98.1", indoc! {"
+			cargo-x86_64-pc-windows-msvc
+			clippy-preview-x86_64-pc-windows-msvc
+			rust-docs-x86_64-pc-windows-msvc
+			rust-src
+			rust-std-x86_64-pc-windows-msvc
+			rustc-x86_64-pc-windows-msvc
+			rustfmt-preview-x86_64-pc-windows-msvc
+		"});
+		_write_components(dir.path(), "1.100.0", indoc! {"
+			cargo-x86_64-pc-windows-msvc
+			llvm-tools-preview-x86_64-pc-windows-msvc
+			rust-src
+			rust-std-wasm32-unknown-unknown
+			rust-std-x86_64-pc-windows-msvc
+			rustc-x86_64-pc-windows-msvc
+		"});
+		let cases = [
+			// the default profile needs its docs, clippy and rustfmt
+			(_lock("1.98.1", RustProfile::Default, &[], &[]), true),
+			(_lock("1.100.0", RustProfile::Default, &[], &[]), false),
+			(_lock("1.100.0", RustProfile::Minimal, &[], &[]), true),
+			// components match without the target and preview suffixes
+			(_lock("1.98.1", RustProfile::Default, &["rust-src"], &[]), true),
+			(_lock("1.98.1", RustProfile::Default, &["llvm-tools"], &[]), false),
+			(_lock("1.100.0", RustProfile::Minimal, &["llvm-tools", "rust-src"], &[]), true),
+			// a target needs its rust-std except the host which every profile includes
+			(_lock("1.98.1", RustProfile::Default, &[], &[TRIPLE]), true),
+			(_lock("1.98.1", RustProfile::Default, &[], &["wasm32-unknown-unknown"]), false),
+			(_lock("1.100.0", RustProfile::Minimal, &[], &["wasm32-unknown-unknown"]), true),
+			// a toolchain without a components file is not installed
+			(_lock("1.101.0", RustProfile::Minimal, &[], &[]), false),
+		];
+		for (lock, expected) in cases {
+			let installed = toolchain_installed(dir.path(), &lock, LockTarget::X86_64WindowsMsvc);
+			let identity = &lock.identity;
+			assert_eq!(
+				installed, expected,
+				"{} {:?} {:?} {:?}",
+				lock.version, identity.profile, identity.components, identity.targets
+			);
+		}
+	}
+
+	#[test]
+	fn parses_rustup_progress_lines() {
+		// captured from rustup 1.29.3 installing 1.100.1 with rust-src and the wasm32 target
+		let stderr = indoc! {"
+		2026-12-08T00:00:00.000000Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/channel-rust-1.100.1.toml.sha256
+		2026-12-08T00:00:00.000522Z DEBUG rustup::download: downloading with reqwest
+		2026-12-08T00:00:00.479569Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/channel-rust-1.100.1.toml
+		2026-12-08T00:00:00.480093Z DEBUG rustup::download: downloading with reqwest
+		2026-12-08T00:00:00.683706Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-pc-windows-msvc.tar.xz
+		2026-12-08T00:00:00.684023Z DEBUG rustup::download: downloading with reqwest
+		2026-12-08T00:00:00.688137Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.xz
+		2026-12-08T00:00:00.688755Z DEBUG rustup::download: downloading with reqwest
+		2026-12-08T00:00:01.341129Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz
+		2026-12-08T00:00:01.341269Z DEBUG rustup::download: downloading with reqwest
+		2026-12-08T00:00:01.538786Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-pc-windows-msvc.tar.xz
+		2026-12-08T00:00:01.538932Z DEBUG rustup::download: downloading with reqwest
+		2026-12-08T00:00:07.543674Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-pc-windows-msvc.tar.xz
+		2026-12-08T00:00:07.543814Z DEBUG rustup::download: downloading with reqwest
+		"};
+		let events: Vec<_> = stderr.lines().filter_map(|line| _parse_rustup_progress(0, line)).collect();
+		assert!(events.iter().all(|event| matches!(event.stage, RustStage::Install)));
+		// only component archives report and the version and target are left out of the subject
+		let components: Vec<_> = events.iter().map(|event| event.component.as_str()).collect();
+		assert_eq!(components, ["cargo", "rust-src", "rust-std", "rust-std", "rustc"]);
 	}
 }
