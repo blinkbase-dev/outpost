@@ -4,6 +4,7 @@ pub(crate) mod github;
 pub(crate) mod java;
 pub(crate) mod node;
 pub(crate) mod python;
+pub(crate) mod rust;
 
 #[cfg(test)]
 pub(crate) mod _fixtures;

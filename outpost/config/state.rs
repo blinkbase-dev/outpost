@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity};
+use crate::backend::rust;
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) const VERSION: u32 = 1;
 
@@ -104,6 +105,7 @@ pub(crate) enum ShimEntry {
 	Java(JavaShim),
 	Node(NodeShim),
 	Python(PythonShim),
+	Rust(RustShim),
 }
 
 impl ShimEntry {
@@ -113,6 +115,7 @@ impl ShimEntry {
 			Self::Java(shim) => Identity::Java(shim.identity.clone()),
 			Self::Node(shim) => Identity::Node(shim.identity.clone()),
 			Self::Python(shim) => Identity::Python(shim.identity.clone()),
+			Self::Rust(shim) => Identity::Rust(shim.identity.clone()),
 		}
 	}
 
@@ -122,6 +125,7 @@ impl ShimEntry {
 			Self::Java(shim) => &shim.install_path,
 			Self::Node(shim) => &shim.install_path,
 			Self::Python(shim) => &shim.install_path,
+			Self::Rust(shim) => &shim.install_path,
 		}
 	}
 
@@ -131,6 +135,14 @@ impl ShimEntry {
 			Self::Java(shim) => &shim.binary,
 			Self::Node(shim) => &shim.binary,
 			Self::Python(shim) => &shim.binary,
+			Self::Rust(shim) => &shim.binary,
+		}
+	}
+
+	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
+		match self {
+			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => BTreeMap::new(),
+			Self::Rust(shim) => rust::env(install_dir, &shim.version),
 		}
 	}
 }
@@ -163,6 +175,15 @@ pub(crate) struct NodeShim {
 pub(crate) struct PythonShim {
 	#[serde(flatten)]
 	pub(crate) identity: PythonIdentity,
+	pub(crate) install_path: PathBuf,
+	pub(crate) binary: PathBuf,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct RustShim {
+	#[serde(flatten)]
+	pub(crate) identity: RustIdentity,
+	pub(crate) version: String, // needed because all versions share the same install path
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }

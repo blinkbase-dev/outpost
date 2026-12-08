@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::locate::{self, ConfigPaths};
 use crate::backend::python::PythonX86_64Level;
+use crate::backend::rust::RustProfile;
 use crate::tools::tool_spec::{ToolKey, ToolKeyError};
 
 pub(crate) fn load(paths: &ConfigPaths, registered: &[PathBuf]) -> Result<Vec<ConfigFile>, LoadError> {
@@ -108,6 +109,10 @@ impl Config {
 					toml::Value::String(version) => PythonOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
+				ToolKey::Rust => ToolOptions::Rust(match value {
+					toml::Value::String(version) => RustOptionsTable { version, ..Default::default() },
+					table => table.try_into().map_err(invalid)?,
+				}),
 			};
 			tools.insert(key, ToolTable { key: tool_key, options });
 		}
@@ -136,6 +141,7 @@ pub(crate) enum ToolOptions {
 	Java(JavaOptionsTable),
 	Node(NodeOptionsTable),
 	Python(PythonOptionsTable),
+	Rust(RustOptionsTable),
 }
 
 impl ToolOptions {
@@ -145,6 +151,7 @@ impl ToolOptions {
 			Self::Java(table) => table.env.as_ref(),
 			Self::Node(table) => table.env.as_ref(),
 			Self::Python(table) => table.env.as_ref(),
+			Self::Rust(table) => table.env.as_ref(),
 		}
 	}
 }
@@ -191,6 +198,22 @@ pub(crate) struct PythonOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) x86_64_level: Option<PythonX86_64Level>,
+	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RustOptionsTable {
+	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) profile: Option<RustProfile>,
+	#[serde(default)]
+	pub(crate) components: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) targets: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
@@ -259,6 +282,7 @@ mod tests {
 			ToolOptions::Java(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,
 			ToolOptions::Python(table) => &table.version,
+			ToolOptions::Rust(table) => &table.version,
 		}
 	}
 

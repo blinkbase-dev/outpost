@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rayon::ThreadPool;
 use reqwest::Client;
 use sha2::digest::DynDigest;
 use sha2::{Digest, Sha256};
@@ -16,81 +17,40 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn install_parallel(
-	tools: &[&LockedTool],
+	tools: &[(&PathBuf, &LockedTool)],
 	target: LockTarget,
-	http: Client,
+	http: &Client,
+	semaphore: &Arc<Semaphore>,
+	pool: &Arc<ThreadPool>,
 	downloads_dir: &Path,
 	tools_dir: &Path,
 	progress: ProgressFn,
-) -> Result<Vec<Result<(), Error>>, Error> {
-	let semaphore = Arc::new(Semaphore::new(8));
-	let pool = Arc::new(rayon::ThreadPoolBuilder::new().build()?);
+) -> Vec<Result<(), Error>> {
 	let mut handles = Vec::with_capacity(tools.len());
-	for (index, tool) in tools.iter().enumerate() {
-		let semaphore = Arc::clone(&semaphore);
-		let pool = Arc::clone(&pool);
-		let http = http.clone();
-		let progress = Arc::clone(&progress);
-		let downloads_dir = downloads_dir.to_path_buf();
-		let tools_dir = tools_dir.to_path_buf();
+	for (index, &(_, tool)) in tools.iter().enumerate() {
 		let install_path = tool.install_path(target);
 		let asset = tool.asset_for(target);
+		let http = http.clone();
+		let semaphore = Arc::clone(semaphore);
+		let pool = Arc::clone(pool);
+		let downloads_dir = downloads_dir.to_path_buf();
+		let tools_dir = tools_dir.to_path_buf();
+		let progress = Arc::clone(&progress);
 		handles.push(tokio::spawn(async move {
 			// a target with no locked asset fails instead of resolving again
 			let asset = asset?;
-			let total = asset.size;
-			let download_progress = Arc::clone(&progress);
-			let on_download = move |written: u64| {
-				download_progress(Progress {
-					index,
-					stage: Stage::Download,
-					done: written,
-					total,
-				});
-			};
 			// download on the async runtime
 			let name = install_path.to_string_lossy().replace(['/', '\\'], "_");
 			let path = match semaphore.acquire_owned().await {
-				Ok(_permit) => {
-					let (url, size) = (asset.url.as_str(), asset.size);
-					let checksum = asset.digest().map_or("", |(_, hex)| hex);
-					if checksum.is_empty() {
-						download(&http, url, &downloads_dir, &name, size, None, &on_download).await
-					} else {
-						let mut hasher = Sha256::new();
-						match download(&http, url, &downloads_dir, &name, size, Some(&mut hasher), &on_download).await {
-							Ok(path) => {
-								let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-								if digest.eq_ignore_ascii_case(checksum) {
-									Ok(path)
-								} else {
-									Err(format!("sha256 mismatch for {}: expected {checksum}, got {digest}", path.display()).into())
-								}
-							}
-							Err(error) => Err(error),
-						}
-					}
-				}
+				Ok(_permit) => _download_asset(&http, &asset, &downloads_dir, &name, index, &progress).await,
 				Err(error) => Err(error.into()),
 			}?;
-			// extract on the thread pool once the download slot is free
+			// extract on the thread pool without holding a download permit
 			let (sender, receiver) = tokio::sync::oneshot::channel();
-			let on_extract = move |read: u64| {
-				progress(Progress {
-					index,
-					stage: Stage::Extract,
-					done: read.min(total),
-					total,
-				});
-			};
 			pool.spawn(move || {
-				let result = extract(&path, &tools_dir.join(install_path), &asset.format, &on_extract);
-				// the tool is in place so the archive is no longer needed
-				if result.is_ok() {
-					let _ = std::fs::remove_file(&path);
-				}
-				let _ = sender.send(result);
+				let _ = sender.send(_extract_asset(&path, &tools_dir.join(install_path), &asset, index, &progress));
 			});
 			receiver.await.unwrap_or_else(|_| Err("extraction task stopped".into()))
 		}));
@@ -98,9 +58,44 @@ pub(crate) async fn install_parallel(
 	// results keep spawn order so they zip with the tools
 	let mut results = Vec::with_capacity(handles.len());
 	for handle in handles {
-		results.push(handle.await?);
+		results.push(handle.await.unwrap_or_else(|error| Err(error.into())));
 	}
-	Ok(results)
+	results
+}
+
+async fn _download_asset(http: &Client, asset: &ResolvedAsset, dir: &Path, name: &str, index: usize, progress: &ProgressFn) -> Result<PathBuf, Error> {
+	let on_download = |written: u64| {
+		progress(Progress {
+			index,
+			stage: Stage::Download,
+			done: written,
+			total: asset.size,
+		})
+	};
+	let checksum = asset.digest().map_or("", |(_, hex)| hex);
+	if checksum.is_empty() {
+		return download(http, &asset.url, dir, name, asset.size, None, &on_download).await;
+	}
+	let mut hasher = Sha256::new();
+	let path = download(http, &asset.url, dir, name, asset.size, Some(&mut hasher), &on_download).await?;
+	let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+	if !digest.eq_ignore_ascii_case(checksum) {
+		return Err(format!("sha256 mismatch for {}: expected {checksum}, got {digest}", path.display()).into());
+	}
+	Ok(path)
+}
+
+fn _extract_asset(archive: &Path, dest: &Path, asset: &ResolvedAsset, index: usize, progress: &ProgressFn) -> Result<(), Error> {
+	extract(archive, dest, &asset.format, &|read: u64| {
+		progress(Progress {
+			index,
+			stage: Stage::Extract,
+			done: read.min(asset.size),
+			total: asset.size,
+		})
+	})?;
+	let _ = std::fs::remove_file(archive);
+	Ok(())
 }
 
 async fn download(
@@ -269,7 +264,7 @@ pub(crate) enum Stage {
 
 #[cfg(test)]
 mod install_parallel_tests {
-	use std::sync::{Arc, Mutex};
+	use std::sync::{Arc, LazyLock, Mutex};
 	use std::time::Duration;
 
 	use wiremock::matchers::{method, path};
@@ -302,6 +297,12 @@ mod install_parallel_tests {
 				integrity: integrity.to_owned(),
 			}],
 		})
+	}
+
+	// install_parallel ignores the lock path so every entry shares one
+	fn _tools(locked: &[LockedTool]) -> Vec<(&'static PathBuf, &LockedTool)> {
+		static LOCK_PATH: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("outpost.lock"));
+		locked.iter().map(|tool| (&*LOCK_PATH, tool)).collect()
 	}
 
 	fn _progress_events() -> (ProgressFn, Arc<Mutex<Vec<Progress>>>) {
@@ -341,9 +342,17 @@ mod install_parallel_tests {
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let (progress, events) = _progress_events();
-		let installs = install_parallel(&locked.iter().collect::<Vec<_>>(), LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
-			.await
-			.unwrap();
+		let installs = install_parallel(
+			&_tools(&locked),
+			LockTarget::X86_64LinuxGnu,
+			&http(),
+			&Arc::new(Semaphore::new(8)),
+			&Arc::new(rayon::ThreadPoolBuilder::new().build().unwrap()),
+			&downloads,
+			&tools,
+			progress,
+		)
+		.await;
 		assert!(installs.iter().all(Result::is_ok));
 		assert_eq!(std::fs::read(tools.join("github_owner_fast/1.0.0/tool")).unwrap(), b"fast");
 		assert_eq!(std::fs::read(tools.join("github_owner_slow/1.0.0/tool")).unwrap(), b"slow");
@@ -403,9 +412,17 @@ mod install_parallel_tests {
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let progress: ProgressFn = Arc::new(|_| {});
-		let installs = install_parallel(&locked.iter().collect::<Vec<_>>(), LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
-			.await
-			.unwrap();
+		let installs = install_parallel(
+			&_tools(&locked),
+			LockTarget::X86_64LinuxGnu,
+			&http(),
+			&Arc::new(Semaphore::new(8)),
+			&Arc::new(rayon::ThreadPoolBuilder::new().build().unwrap()),
+			&downloads,
+			&tools,
+			progress,
+		)
+		.await;
 		assert!(installs.iter().all(Result::is_ok));
 		assert_eq!(std::fs::read(tools.join("github_owner_tar_gz/1.0.0/tool")).unwrap(), b"one");
 		assert_eq!(std::fs::read(tools.join("github_owner_tar_xz/1.0.0/tool")).unwrap(), b"two");
@@ -450,9 +467,17 @@ mod install_parallel_tests {
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let progress: ProgressFn = Arc::new(|_| {});
-		let installs = install_parallel(&locked.iter().collect::<Vec<_>>(), LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
-			.await
-			.unwrap();
+		let installs = install_parallel(
+			&_tools(&locked),
+			LockTarget::X86_64LinuxGnu,
+			&http(),
+			&Arc::new(Semaphore::new(8)),
+			&Arc::new(rayon::ThreadPoolBuilder::new().build().unwrap()),
+			&downloads,
+			&tools,
+			progress,
+		)
+		.await;
 		assert!(installs[0].is_ok());
 		// a checksum mismatch fails before extraction
 		assert!(installs[1].as_ref().unwrap_err().to_string().contains("sha256 mismatch"));
@@ -495,9 +520,17 @@ mod install_parallel_tests {
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
 		let (progress, events) = _progress_events();
-		let installs = install_parallel(&locked.iter().collect::<Vec<_>>(), LockTarget::X86_64LinuxGnu, http(), &downloads, &tools, progress)
-			.await
-			.unwrap();
+		let installs = install_parallel(
+			&_tools(&locked),
+			LockTarget::X86_64LinuxGnu,
+			&http(),
+			&Arc::new(Semaphore::new(8)),
+			&Arc::new(rayon::ThreadPoolBuilder::new().build().unwrap()),
+			&downloads,
+			&tools,
+			progress,
+		)
+		.await;
 		assert!(installs.iter().all(Result::is_ok));
 		assert_eq!(std::fs::read(tools.join("github_owner_first/1.0.0/tool")).unwrap(), b"binary");
 		assert_eq!(std::fs::read(tools.join("github_owner_second/1.0.0/tool")).unwrap(), b"binary");
