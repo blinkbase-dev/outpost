@@ -287,7 +287,7 @@ fn _parse_rustup_progress(index: usize, line: &str) -> Option<RustProgress> {
 }
 
 fn _rustup_path(install_dir: &Path) -> PathBuf {
-	install_dir.join(format!("cargo/bin/rustup{EXE_SUFFIX}"))
+	install_dir.join("cargo").join("bin").join(format!("rustup{EXE_SUFFIX}"))
 }
 
 // every toolchain lives in one shared folder that rustup manages
@@ -296,12 +296,13 @@ pub(crate) fn install_path() -> PathBuf {
 }
 
 pub(crate) fn search_paths() -> Vec<PathBuf> {
-	vec![PathBuf::from("cargo/bin")]
+	vec![PathBuf::from("cargo").join("bin")]
 }
 
 pub(crate) fn toolchain_installed(install_path: &Path, lock: &RustLock, target: LockTarget) -> bool {
 	let triple = RustPlatform::from_lock_target(target).triple;
-	let components_path = install_path.join(format!("rustup/toolchains/{}-{triple}/lib/rustlib/components", lock.version));
+	let toolchain_path = install_path.join("rustup").join("toolchains").join(format!("{}-{triple}", lock.version));
+	let components_path = toolchain_path.join("lib").join("rustlib").join("components");
 	let Ok(components) = std::fs::read_to_string(components_path) else {
 		return false;
 	};
@@ -803,7 +804,8 @@ mod unit_tests {
 	const TRIPLE: &str = "x86_64-pc-windows-msvc";
 
 	fn _write_components(install_dir: &Path, version: &str, components: &str) {
-		let rustlib = install_dir.join(format!("rustup/toolchains/{version}-{TRIPLE}/lib/rustlib"));
+		let toolchain = install_dir.join("rustup").join("toolchains").join(format!("{version}-{TRIPLE}"));
+		let rustlib = toolchain.join("lib").join("rustlib");
 		std::fs::create_dir_all(&rustlib).unwrap();
 		std::fs::write(rustlib.join("components"), components).unwrap();
 	}
