@@ -666,10 +666,10 @@ impl From<PythonError> for LockError {
 impl fmt::Display for LockError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Io(error) => write!(f, "lock file io failed: {error}"),
-			Self::Parse(error) => write!(f, "lock file parse failed: {error}"),
+			Self::Io(error) => write!(f, "lock file io failed:\n{error}"),
+			Self::Parse(error) => write!(f, "lock file parse failed:\n{error}"),
 			Self::UnsupportedVersion(version) => write!(f, "unsupported lock version {version}, expected 1"),
-			Self::Serialize(error) => write!(f, "lock file serialize failed: {error}"),
+			Self::Serialize(error) => write!(f, "lock file serialize failed:\n{error}"),
 			Self::Busy => write!(f, "another outpost install is already running"),
 			Self::DuplicateIdentity(identity) => write!(f, "duplicate tool '{identity}' in lock"),
 			Self::MissingTargets(identity) => write!(f, "asset of '{identity}' has no targets in lock"),

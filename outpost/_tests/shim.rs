@@ -820,8 +820,8 @@ mod rename_shims {
 			let output = fixture.run_shim(&fixture.config_dir, &shims.join(shim), &["nested", "args"]);
 			let stdout = String::from_utf8(output.stdout).unwrap();
 			let stderr = String::from_utf8(output.stderr).unwrap();
-			assert_eq!(output.status.code(), Some(7), "{shim}: {stderr}");
-			assert!(stdout.contains("nested args"), "{shim}: {stdout}");
+			assert_eq!(output.status.code(), Some(7), "{shim}:\n{stderr}");
+			assert!(stdout.contains("nested args"), "{shim}:\n{stdout}");
 		}
 	}
 

@@ -229,8 +229,8 @@ impl From<serde_json::Error> for NodeError {
 impl fmt::Display for NodeError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Http(error) => write!(f, "node request failed: {error}"),
-			Self::Parse(error) => write!(f, "node index parse failed: {error}"),
+			Self::Http(error) => write!(f, "node request failed:\n{error}"),
+			Self::Parse(error) => write!(f, "node index parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "node dist returned {status}"),
 			Self::NoMatchingVersion(version) => write!(f, "no node release found matching version '{version}'"),
 			Self::NoAsset(version) => write!(f, "no node {version} build for a supported platform"),

@@ -342,8 +342,8 @@ pub(crate) enum ToolSpecError {
 impl fmt::Display for ToolSpecError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Key { spec, error } => write!(f, "invalid tool spec '{spec}': {error}"),
-			Self::Version { spec, error } => write!(f, "invalid tool spec '{spec}': {error}"),
+			Self::Key { spec, error } => write!(f, "invalid tool spec '{spec}':\n{error}"),
+			Self::Version { spec, error } => write!(f, "invalid tool spec '{spec}':\n{error}"),
 		}
 	}
 }

@@ -454,8 +454,8 @@ impl fmt::Display for ShimError {
 		match self {
 			Self::Io(error) => fmt::Display::fmt(error, f),
 			Self::State(error) => fmt::Display::fmt(error, f),
-			Self::Exposed(error) => write!(f, "invalid exposed pattern: {error}"),
-			Self::Rename(error) => write!(f, "invalid rename_shims pattern: {error}"),
+			Self::Exposed(error) => write!(f, "invalid exposed pattern:\n{error}"),
+			Self::Rename(error) => write!(f, "invalid rename_shims pattern:\n{error}"),
 			Self::RenameConflict { name, targets } => write!(f, "conflicting rename for '{name}':\n  {}", targets.join("\n  ")),
 			Self::Conflict(conflicts) => {
 				f.write_str("conflicting binaries, cannot generate shims:")?;
@@ -476,7 +476,7 @@ impl fmt::Display for ShimError {
 				Ok(())
 			}
 			#[cfg(windows)]
-			Self::Trampoline { path, source } => write!(f, "failed to read trampoline '{}': {source}", path.display()),
+			Self::Trampoline { path, source } => write!(f, "failed to read trampoline '{}':\n{source}", path.display()),
 		}
 	}
 }

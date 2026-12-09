@@ -231,10 +231,10 @@ pub(crate) enum LoadError {
 impl fmt::Display for LoadError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Io { path, source } => write!(f, "failed to read '{}': {source}", path.display()),
-			Self::Parse { path, source } => write!(f, "failed to parse '{}': {source}", path.display()),
-			Self::Key { path, key, error } => write!(f, "invalid tool '{key}' from '{}': {error}", path.display()),
-			Self::Options { path, key, source } => write!(f, "invalid options for '{key}' from '{}': {source}", path.display()),
+			Self::Io { path, source } => write!(f, "failed to read '{}':\n{source}", path.display()),
+			Self::Parse { path, source } => write!(f, "failed to parse '{}':\n{source}", path.display()),
+			Self::Key { path, key, error } => write!(f, "invalid tool '{key}' from '{}':\n{error}", path.display()),
+			Self::Options { path, key, source } => write!(f, "invalid options for '{key}' from '{}':\n{source}", path.display()),
 		}
 	}
 }
@@ -496,7 +496,7 @@ mod tests {
 			r#""core:python" = { version = "3.14", x86_64_level = "v5" }"#,
 		] {
 			let error = _tools(tools).err().unwrap();
-			assert!(matches!(error, LoadError::Options { .. }), "{tools}: {error}");
+			assert!(matches!(error, LoadError::Options { .. }), "{tools}:\n{error}");
 		}
 	}
 }
