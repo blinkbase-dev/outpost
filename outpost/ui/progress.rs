@@ -136,6 +136,7 @@ impl State {
 			// a finished component leaves the screen but its tool row keeps counting its bytes as done
 			if let Some(component) = &event.component {
 				if let Some(row) = self.components.get_mut(&event.index).and_then(|rows| rows.get_mut(component)) {
+					row.rate = 0.0;
 					row.finished = true;
 				}
 				self._sum_components(event.index);
@@ -216,7 +217,12 @@ impl State {
 	fn header(&self) -> Header {
 		let mut download_rate = 0.0;
 		let mut extract_rate = 0.0;
-		for row in self.rows.values() {
+		// sum component rates instead of the tool row since components can be in different stages
+		let rows = self.rows.iter().flat_map(|(index, tool)| match self.components.get(index) {
+			Some(components) => components.values().collect(),
+			None => vec![tool],
+		});
+		for row in rows {
 			match row.stage {
 				Stage::Download => download_rate += row.rate,
 				Stage::Extract => extract_rate += row.rate,
