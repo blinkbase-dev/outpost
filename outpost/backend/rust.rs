@@ -320,6 +320,7 @@ pub(crate) fn toolchain_installed(install_path: &Path, lock: &RustLock, target: 
 		.iter()
 		.copied()
 		.chain(lock.identity.components.iter().map(String::as_str))
+		.map(|name| name.strip_suffix("-preview").unwrap_or(name)) // requests may name either llvm-tools or llvm-tools-preview
 		.all(|name| installed.contains(&name));
 	// the host is skipped because every profile includes its rust-std
 	let targets_installed = lock
@@ -852,6 +853,7 @@ mod unit_tests {
 			(_lock("1.98.1", RustProfile::Default, &["rust-src"], &[]), true),
 			(_lock("1.98.1", RustProfile::Default, &["llvm-tools"], &[]), false),
 			(_lock("1.100.0", RustProfile::Minimal, &["llvm-tools", "rust-src"], &[]), true),
+			(_lock("1.100.0", RustProfile::Minimal, &["llvm-tools-preview"], &[]), true),
 			// a target needs its rust-std except the host which every profile includes
 			(_lock("1.98.1", RustProfile::Default, &[], &[TRIPLE]), true),
 			(_lock("1.98.1", RustProfile::Default, &[], &["wasm32-unknown-unknown"]), false),

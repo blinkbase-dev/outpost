@@ -138,10 +138,9 @@ fn _sha256(bytes: &[u8]) -> String {
 	Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-// windows paths hold backslashes so toml writes them as literal strings
+// quotes the path the way toml writes it
 fn _toml_path(path: &Path) -> String {
-	let path = path.display().to_string();
-	if path.contains('\\') { format!("'{path}'") } else { format!("\"{path}\"") }
+	toml_edit::Value::from(path.display().to_string()).to_string()
 }
 
 fn _resolution_cache_path(api_url: &str, repo: &str) -> PathBuf {
