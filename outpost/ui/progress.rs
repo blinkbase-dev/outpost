@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -81,7 +82,12 @@ impl<S: Screen> Drop for ProgressBar<S> {
 
 fn draw(state: &State, width: usize, height: usize) -> Vec<String> {
 	let mut lines = vec![draw_header(&state.header())];
-	lines.extend(state.rows().map(|row| draw_row(row, width)));
+	for (index, row) in &state.rows {
+		lines.push(draw_row(row, width));
+		if let Some(components) = state.components.get(index) {
+			lines.extend(components.values().filter(|row| !row.finished).map(|row| draw_row(row, width)));
+		}
+	}
 	// reserve one line so the final newline does not scroll the frame
 	let budget = height.saturating_sub(1);
 	if lines.len() > budget {
@@ -97,78 +103,120 @@ fn draw(state: &State, width: usize, height: usize) -> Vec<String> {
 
 struct State {
 	labels: Vec<String>,
-	rows: Vec<Option<Row>>,
+	rows: BTreeMap<usize, Row>,
+	components: BTreeMap<usize, BTreeMap<String, Row>>,
 	finished: Vec<bool>,
 	done: usize,
-	last_update: Vec<Option<Instant>>,
 }
 
 impl State {
 	fn new(labels: Vec<String>) -> Self {
-		let rows = vec![None; labels.len()];
 		let finished = vec![false; labels.len()];
-		let last_update = vec![None; labels.len()];
 		Self {
 			labels,
-			rows,
+			rows: BTreeMap::new(),
+			components: BTreeMap::new(),
 			finished,
 			done: 0,
-			last_update,
 		}
 	}
 
 	fn update(&mut self, event: ProgressEvent, now: Instant) {
 		// bad events are bugs so debug builds fail and release builds skip them
-		let Some(slot) = self.rows.get_mut(event.index) else {
+		let Some(&finished) = self.finished.get(event.index) else {
 			debug_assert!(false, "progress index {} out of range", event.index);
 			return;
 		};
 		// events after finished would count the tool twice or bring its row back
-		if self.finished[event.index] {
+		if finished {
 			debug_assert!(false, "progress event for finished index {}", event.index);
 			return;
 		}
 		if event.finished {
+			// a finished component leaves the screen but its tool row keeps counting its bytes as done
+			if let Some(component) = &event.component {
+				if let Some(row) = self.components.get_mut(&event.index).and_then(|rows| rows.get_mut(component)) {
+					row.finished = true;
+				}
+				self._sum_components(event.index);
+				return;
+			}
 			// tools that failed before reporting have no row but still count
-			slot.take();
+			self.rows.remove(&event.index);
+			self.components.remove(&event.index);
 			self.finished[event.index] = true;
 			self.done += 1;
-			self.last_update[event.index] = None;
 			return;
 		}
-		let label = self.labels[event.index].clone();
-		let row = slot.get_or_insert_with(|| Row {
+		let new_row = |label| Row {
 			label,
 			stage: event.stage,
 			subject: String::new(),
 			done: 0,
 			total: event.total,
 			rate: 0.0,
-		});
-		if row.stage != event.stage {
-			row.stage = event.stage;
+			last_update: now,
+			finished: false,
+		};
+		let tool = self.rows.entry(event.index).or_insert_with(|| new_row(self.labels[event.index].clone()));
+		let row = match event.component {
+			// subrows indent their label under the tool row
+			Some(component) => self
+				.components
+				.entry(event.index)
+				.or_default()
+				.entry(component.clone())
+				.or_insert_with(|| new_row(format!("  {component}"))),
+			None => tool,
+		};
+		if row.stage != event.stage || (event.total > 0 && event.done >= event.total) {
 			row.rate = 0.0;
-		} else if let Some(last_seen) = self.last_update[event.index] {
-			let elapsed = now.saturating_duration_since(last_seen).as_secs_f64();
+		} else {
+			// compute the rate as an exponential moving average of the bytes per second between events
+			let elapsed = now.saturating_duration_since(row.last_update).as_secs_f64();
 			if elapsed > 0.0 {
 				let instant = event.done.saturating_sub(row.done) as f64 / elapsed;
-				// exponential moving average keeps 70% of the old rate and 30% of the new sample
 				row.rate = if row.rate == 0.0 { instant } else { row.rate * 0.7 + instant * 0.3 };
 			}
 		}
-		if event.total > 0 && event.done >= event.total {
-			row.rate = 0.0;
-		}
+		row.stage = event.stage;
 		row.subject = event.subject;
 		row.done = event.done;
 		row.total = event.total;
-		self.last_update[event.index] = Some(now);
+		row.last_update = now;
+		self._sum_components(event.index);
+	}
+
+	// overwrite the tool row with the combined stage, bytes and rate of its components
+	fn _sum_components(&mut self, index: usize) {
+		let Some(components) = self.components.get(&index) else {
+			return;
+		};
+		let Some(tool) = self.rows.get_mut(&index) else {
+			debug_assert!(false, "components without a tool row at index {index}");
+			return;
+		};
+		// show the earliest stage of the unfinished components
+		tool.stage = components.values().filter(|row| !row.finished).map(|row| row.stage).min().unwrap_or(tool.stage);
+		tool.done = 0;
+		tool.total = 0;
+		tool.rate = 0.0;
+		// count components finished or past that stage as done
+		for component in components.values() {
+			tool.total += component.total;
+			if component.stage == tool.stage && !component.finished {
+				tool.done += component.done;
+				tool.rate += component.rate;
+			} else {
+				tool.done += component.total;
+			}
+		}
 	}
 
 	fn header(&self) -> Header {
 		let mut download_rate = 0.0;
 		let mut extract_rate = 0.0;
-		for row in self.rows() {
+		for row in self.rows.values() {
 			match row.stage {
 				Stage::Download => download_rate += row.rate,
 				Stage::Extract => extract_rate += row.rate,
@@ -182,14 +230,11 @@ impl State {
 			extract_rate,
 		}
 	}
-
-	fn rows(&self) -> impl Iterator<Item = &Row> {
-		self.rows.iter().flatten()
-	}
 }
 
 pub(crate) struct ProgressEvent {
 	pub(crate) index: usize,
+	pub(crate) component: Option<String>,
 	pub(crate) stage: Stage,
 	pub(crate) subject: String,
 	pub(crate) done: u64,
@@ -217,8 +262,11 @@ struct Header {
 }
 
 // github:a/b@v1.2.3  downloading  [##########----------]       2.6 MiB/5.2 MiB     6.1 MiB/s  00:03
-// core:rust@1.100.0  downloading  rustup                               2.6 MiB     6.1 MiB/s
-// core:rust@1.100.0  installing   rustc
+// core:rust@1.100.1  downloading  [#################---]     38.2 MiB/45.0 MiB     4.2 MiB/s  00:02
+//   cargo            downloading  [###########---------]      8.2 MiB/15.0 MiB     4.2 MiB/s  00:02
+//   rust-std         extracting   [#######-------------]     10.5 MiB/30.0 MiB     8.1 MiB/s  00:03
+// github:c/d@v2.0.0  downloading  d.tar.gz                             1.3 MiB     3.0 MiB/s
+// github:e/f@v0.4.1  installing   f
 //
 // 108+ columns: label, stage, 20 cell bar, done/total, speed, eta, 80 fixed cells
 //  96+ columns: label, stage, 10 cell bar, done/total, speed, eta, 70 fixed cells
@@ -226,14 +274,14 @@ struct Header {
 //  60+ columns: label, stage, done/total, 36 fixed cells
 //  60< columns: label, stage, 13 fixed cells
 //
-// rows without a total
+// rows with bytes done but an unknown total
 // 108+ columns: label, stage, 22 cell subject, done, speed, blank eta, 80 fixed cells
 //  96+ columns: label, stage, 12 cell subject, done, speed, blank eta, 70 fixed cells
 //  80+ columns: label, stage, done, speed, blank eta, 57 fixed cells
 //  60+ columns: label, stage, done, 36 fixed cells
 //  60< columns: label, stage, 13 fixed cells
 //
-// rows without sizes show the subject after the stage
+// rows without bytes done or a total
 // label, stage, subject filling the fixed cells of the base breakpoints
 fn draw_row(row: &Row, width: usize) -> String {
 	let stage = match row.stage {
@@ -308,9 +356,11 @@ struct Row {
 	done: u64,
 	total: u64,
 	rate: f64,
+	last_update: Instant,
+	finished: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Stage {
 	Download,
 	Extract,
@@ -362,6 +412,7 @@ mod screen_tests {
 	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
 		ProgressEvent {
 			index,
+			component: None,
 			stage,
 			subject: String::new(),
 			done,
@@ -446,12 +497,15 @@ mod draw_tests {
 			done: 1024 * 1024,
 			total: 2 * 1024 * 1024,
 			rate: 6.0 * 1024.0 * 1024.0,
+			last_update: Instant::now(),
+			finished: false,
 		}
 	}
 
 	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
 		ProgressEvent {
 			index,
+			component: None,
 			stage,
 			subject: String::new(),
 			done,
@@ -587,6 +641,7 @@ mod state_tests {
 	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
 		ProgressEvent {
 			index,
+			component: None,
 			stage,
 			subject: String::new(),
 			done,
@@ -613,7 +668,7 @@ mod state_tests {
 		let t0 = Instant::now();
 		// create the download row
 		state.update(_event(0, Stage::Download, 0, total), t0);
-		let row = state.rows().next().unwrap();
+		let row = &state.rows[&0];
 		assert_eq!(row.label, "github:owner/repo@v1.2.3");
 		assert_eq!(row.stage, Stage::Download);
 		assert_eq!(row.done, 0);
@@ -621,35 +676,35 @@ mod state_tests {
 		_assert_rate(row.rate, 0.0);
 		// samples are one second apart, so each rate is a byte delta
 		state.update(_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
-		let row = state.rows().next().unwrap();
+		let row = &state.rows[&0];
 		assert_eq!(row.done, 500);
 		_assert_rate(row.rate, 500.0);
 		// the exponential average smooths the next sample
 		state.update(_event(0, Stage::Download, 1500, total), t0 + Duration::from_secs(2));
-		let row = state.rows().next().unwrap();
+		let row = &state.rows[&0];
 		assert_eq!(row.done, 1500);
 		_assert_rate(row.rate, 650.0);
 		// a completed download has no rate
 		state.update(_event(0, Stage::Download, total, total), t0 + Duration::from_secs(3));
-		let row = state.rows().next().unwrap();
+		let row = &state.rows[&0];
 		assert_eq!(row.stage, Stage::Download);
 		assert_eq!(row.done, total);
 		_assert_rate(row.rate, 0.0);
 		// the stage change resets the row
 		state.update(_event(0, Stage::Extract, 0, total), t0 + Duration::from_secs(4));
-		let row = state.rows().next().unwrap();
+		let row = &state.rows[&0];
 		assert_eq!(row.stage, Stage::Extract);
 		assert_eq!(row.done, 0);
 		assert_eq!(row.total, total);
 		_assert_rate(row.rate, 0.0);
 		// the extraction rate is the byte delta
 		state.update(_event(0, Stage::Extract, 500, total), t0 + Duration::from_secs(5));
-		let row = state.rows().next().unwrap();
+		let row = &state.rows[&0];
 		assert_eq!(row.done, 500);
 		_assert_rate(row.rate, 500.0);
 		// finishing removes the row
 		state.update(_finished(0), t0 + Duration::from_secs(6));
-		assert!(state.rows().next().is_none());
+		assert!(state.rows.is_empty());
 		let header = state.header();
 		assert_eq!(header.done, 1);
 		assert_eq!(header.total, 1);
@@ -672,7 +727,7 @@ mod state_tests {
 		assert_eq!(header.total, 2);
 		_assert_rate(header.download_rate, 500.0);
 		_assert_rate(header.extract_rate, 300.0);
-		assert_eq!(state.rows().count(), 2);
+		assert_eq!(state.rows.len(), 2);
 		// tool 1 completes and leaves the extraction rate empty
 		state.update(_finished(1), t0 + Duration::from_secs(2));
 		let header = state.header();
@@ -680,6 +735,6 @@ mod state_tests {
 		assert_eq!(header.total, 2);
 		_assert_rate(header.download_rate, 500.0);
 		_assert_rate(header.extract_rate, 0.0);
-		assert_eq!(state.rows().count(), 1);
+		assert_eq!(state.rows.len(), 1);
 	}
 }
