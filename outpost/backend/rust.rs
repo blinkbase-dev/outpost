@@ -69,7 +69,7 @@ impl RustBackend {
 			progress(RustProgress {
 				index,
 				stage: RustStage::Install,
-				component: String::new(),
+				component: None,
 				done: 0,
 				total: 0,
 				finished: true,
@@ -143,7 +143,7 @@ async fn _download_rustup_init(client: &RustClient, target: LockTarget, path: &P
 		progress(RustProgress {
 			index: 0,
 			stage: RustStage::Download,
-			component: "rustup".to_owned(),
+			component: Some("rustup".to_owned()),
 			done,
 			total,
 			finished: false,
@@ -186,14 +186,17 @@ async fn _download_rustup_init(client: &RustClient, target: LockTarget, path: &P
 }
 
 fn _install_rustup_init(path: &Path, install_dir: &Path, progress: &RustProgressFn) -> Result<(), RustError> {
-	progress(RustProgress {
-		index: 0,
-		stage: RustStage::Install,
-		component: "rustup".to_owned(),
-		done: 0,
-		total: 0,
-		finished: false,
-	});
+	let on_install = |finished: bool| {
+		progress(RustProgress {
+			index: 0,
+			stage: RustStage::Install,
+			component: Some("rustup".to_owned()),
+			done: 0,
+			total: 0,
+			finished,
+		})
+	};
+	on_install(false);
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
@@ -203,6 +206,7 @@ fn _install_rustup_init(path: &Path, install_dir: &Path, progress: &RustProgress
 	rustup_init.args(["-y", "--no-modify-path", "--default-toolchain", "none"]);
 	let result = _run_rustup(&mut rustup_init, install_dir, |_| {});
 	let _ = std::fs::remove_file(path);
+	on_install(true);
 	result
 }
 
@@ -216,15 +220,15 @@ fn _run_toolchain_install(
 	// report before rustup syncs the channel so the row shows while no component is known yet
 	progress(RustProgress {
 		index,
-		stage: RustStage::Install,
-		component: String::new(),
+		stage: RustStage::Download,
+		component: None,
 		done: 0,
 		total: 0,
 		finished: false,
 	});
 	let mut command = Command::new(_rustup_path(install_dir));
 	command.envs(env);
-	command.env("RUSTUP_LOG", "rustup=info,rustup::download=debug"); // rustup logs component names only at debug level
+	command.env("RUSTUP_TERM_PROGRESS_WHEN", "always"); // rustup draws its progress bars only on a terminal unless forced
 	command.args(["toolchain", "install", &lock.version, "--profile", lock.identity.profile.as_str()]);
 	if !lock.identity.components.is_empty() {
 		command.args(["--component", &lock.identity.components.join(",")]);
@@ -232,34 +236,41 @@ fn _run_toolchain_install(
 	if !lock.identity.targets.is_empty() {
 		command.args(["--target", &lock.identity.targets.join(",")]);
 	}
-	_run_rustup(&mut command, install_dir, |line| {
-		if let Some(event) = _parse_rustup_progress(index, line) {
-			progress(event);
+	// rustup redraws every bar on each frame so only the ones that changed are sent
+	let mut last_event = BTreeMap::new();
+	_run_rustup(&mut command, install_dir, |frame| {
+		for event in _parse_rustup_frame(index, frame) {
+			if last_event.get(&event.component) != Some(&event) {
+				last_event.insert(event.component.clone(), event.clone());
+				progress(event);
+			}
 		}
 	})
 }
 
-fn _run_rustup(command: &mut Command, install_dir: &Path, mut on_line: impl FnMut(&str)) -> Result<(), RustError> {
+fn _run_rustup(command: &mut Command, install_dir: &Path, mut on_frame: impl FnMut(&str)) -> Result<(), RustError> {
 	// the homes are set last so config env cannot move them out of the install folder
 	let mut child = command
 		.envs([("RUSTUP_HOME", install_dir.join("rustup")), ("CARGO_HOME", install_dir.join("cargo"))])
-		.stdout(Stdio::null())
+		.stdout(Stdio::piped())
 		.stderr(Stdio::piped())
 		.spawn()?;
-	// stderr is read as it arrives and kept for the error message
-	let mut stderr = String::new();
-	let read = child.stderr.take().map_or(Ok(()), |pipe| {
-		for line in BufReader::new(pipe).split(b'\n') {
-			let line = String::from_utf8_lossy(&line?).trim_end().to_owned();
-			on_line(&line);
-			stderr.push_str(&line);
-			stderr.push('\n');
-		}
-		Ok::<_, io::Error>(())
+	// stderr is kept for the error message and drained alongside stdout so neither pipe fills up
+	let (stdout, stderr) = std::thread::scope(|scope| {
+		let stderr = child.stderr.take().map(|pipe| scope.spawn(move || io::read_to_string(pipe)));
+		let stdout = child.stdout.take().map_or(Ok(()), |pipe| {
+			for frame in BufReader::new(pipe).split(b'\r') {
+				on_frame(String::from_utf8_lossy(&frame?).trim());
+			}
+			Ok::<_, io::Error>(())
+		});
+		let stderr = stderr.map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+		(stdout, stderr)
 	});
-	// wait for rustup to exit even when reading stderr failed
+	// wait for rustup to exit even when reading failed
 	let status = child.wait()?;
-	read?;
+	stdout?;
+	let stderr = stderr.transpose()?.unwrap_or_default();
 	if !status.success() {
 		return Err(RustError::Command {
 			status,
@@ -269,21 +280,52 @@ fn _run_rustup(command: &mut Command, install_dir: &Path, mut on_line: impl FnMu
 	Ok(())
 }
 
-// rustup downloads each component as {component}-{version}[-{target}].tar.{gz,xz,zst}
-fn _parse_rustup_progress(index: usize, line: &str) -> Option<RustProgress> {
-	let (_, url) = line.split_once(" DEBUG rustup::download: downloading file url=")?;
-	// manifests are not archives and the version starts with a digit or names the channel
-	let (archive, _) = url.rsplit('/').next()?.split_once(".tar.")?;
-	let captures = regex!(r"^(?<component>.+?)-(?:\d|beta\b|nightly\b)").captures(archive)?;
-	// rustup hides the progress bar with the sizes when piped so they stay zero
-	Some(RustProgress {
-		index,
-		stage: RustStage::Install, // rustup logs no install step so the whole run shows as installing
-		component: captures["component"].to_owned(),
-		done: 0,
-		total: 0,
-		finished: false,
-	})
+fn _parse_rustup_frame(index: usize, frame: &str) -> Vec<RustProgress> {
+	let pattern = regex!(
+		r"(?x)
+		(?<component>\S+)\s+
+		(?<state>downloading|pending\sinstallation|unpacking|installing|installed)\s+
+		(?:\[(?<bar>[^\]]*)\]\s+)?
+		(?:[-/\\|]\s+)?
+		(?<size>[\d.]+\s\w*B)"
+	);
+	frame
+		.lines()
+		.flat_map(|line| pattern.captures_iter(line))
+		.filter_map(|captures| {
+			// the bar has 15 cells so the filled ones estimate the bytes done
+			let filled = captures.name("bar").map_or(0, |bar| bar.as_str().matches('#').count() as u64);
+			let total = _parse_size(&captures["size"])?;
+			let (stage, done, finished) = match &captures["state"] {
+				"downloading" => (RustStage::Download, filled * total / 15, false),
+				"pending installation" => (RustStage::Extract, 0, false),
+				"unpacking" => (RustStage::Extract, filled * total / 15, false),
+				"installing" => (RustStage::Install, total, false),
+				_ => (RustStage::Install, total, true),
+			};
+			Some(RustProgress {
+				index,
+				stage,
+				component: Some(captures["component"].to_owned()),
+				done,
+				total,
+				finished,
+			})
+		})
+		.collect()
+}
+
+fn _parse_size(size: &str) -> Option<u64> {
+	let (number, unit) = size.split_once(' ')?;
+	let scale: u64 = match unit {
+		"B" => 1,
+		"KiB" => 1 << 10,
+		"MiB" => 1 << 20,
+		"GiB" => 1 << 30,
+		"TiB" => 1 << 40,
+		_ => return None,
+	};
+	Some((number.parse::<f64>().ok()? * scale as f64) as u64)
 }
 
 fn _rustup_path(install_dir: &Path) -> PathBuf {
@@ -497,17 +539,20 @@ struct RustupRelease {
 
 pub(crate) type RustProgressFn = Arc<dyn Fn(RustProgress) + Send + Sync>;
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct RustProgress {
 	pub(crate) index: usize,
 	pub(crate) stage: RustStage,
-	pub(crate) component: String,
+	pub(crate) component: Option<String>,
 	pub(crate) done: u64,
 	pub(crate) total: u64,
 	pub(crate) finished: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RustStage {
 	Download,
+	Extract,
 	Install,
 }
 
@@ -873,28 +918,28 @@ mod unit_tests {
 	}
 
 	#[test]
-	fn parses_rustup_progress_lines() {
-		// captured from rustup 1.29.3 installing 1.100.1 with rust-src and the wasm32 target
-		let stderr = indoc! {"
-		2026-12-08T00:00:00.000000Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/channel-rust-1.100.1.toml.sha256
-		2026-12-08T00:00:00.000522Z DEBUG rustup::download: downloading with reqwest
-		2026-12-08T00:00:00.479569Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/channel-rust-1.100.1.toml
-		2026-12-08T00:00:00.480093Z DEBUG rustup::download: downloading with reqwest
-		2026-12-08T00:00:00.683706Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-pc-windows-msvc.tar.xz
-		2026-12-08T00:00:00.684023Z DEBUG rustup::download: downloading with reqwest
-		2026-12-08T00:00:00.688137Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.xz
-		2026-12-08T00:00:00.688755Z DEBUG rustup::download: downloading with reqwest
-		2026-12-08T00:00:01.341129Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz
-		2026-12-08T00:00:01.341269Z DEBUG rustup::download: downloading with reqwest
-		2026-12-08T00:00:01.538786Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-pc-windows-msvc.tar.xz
-		2026-12-08T00:00:01.538932Z DEBUG rustup::download: downloading with reqwest
-		2026-12-08T00:00:07.543674Z DEBUG rustup::download: downloading file url=https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-pc-windows-msvc.tar.xz
-		2026-12-08T00:00:07.543814Z DEBUG rustup::download: downloading with reqwest
+	fn parses_rustup_progress_frames() {
+		const MIB: u64 = 1 << 20;
+		let frame = indoc! {"
+		                          cargo downloading [###            ]   15.00 MiB (4.21 MiB/s, ETA: 3s)
+		                       rust-src pending installation             3.00 MiB
+		                       rust-std unpacking   [##########     ]   30.00 MiB (12.00 MiB/s, ETA: 0s)
+		rust-std-wasm32-unknown-unknown installing -                    20.00 MiB
+		                          rustc installed                       60.00 MiB
+		                      rust-docs download failed after 2s
+		1.100.1-x86_64-pc-windows-msvc installed - rustc 1.100.1 (20ddd0171 2026-11-25)
 		"};
-		let events: Vec<_> = stderr.lines().filter_map(|line| _parse_rustup_progress(0, line)).collect();
-		assert!(events.iter().all(|event| matches!(event.stage, RustStage::Install)));
-		// only component archives report and the version and target are left out of the subject
-		let components: Vec<_> = events.iter().map(|event| event.component.as_str()).collect();
-		assert_eq!(components, ["cargo", "rust-src", "rust-std", "rust-std", "rustc"]);
+		let events: Vec<_> = _parse_rustup_frame(0, frame)
+			.into_iter()
+			.map(|event| (event.component, event.stage, event.done, event.total, event.finished))
+			.collect();
+		let expected = [
+			(Some("cargo".to_owned()), RustStage::Download, 3 * MIB, 15 * MIB, false),
+			(Some("rust-src".to_owned()), RustStage::Extract, 0, 3 * MIB, false),
+			(Some("rust-std".to_owned()), RustStage::Extract, 20 * MIB, 30 * MIB, false),
+			(Some("rust-std-wasm32-unknown-unknown".to_owned()), RustStage::Install, 20 * MIB, 20 * MIB, false),
+			(Some("rustc".to_owned()), RustStage::Install, 60 * MIB, 60 * MIB, true),
+		];
+		assert_eq!(events, expected);
 	}
 }

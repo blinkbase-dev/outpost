@@ -298,6 +298,7 @@ async fn _install<'a>(
 			let progress: archive::ArchiveProgressFn = Arc::new(move |event| {
 				bar.record(progress::ProgressEvent {
 					index: offset + event.index,
+					component: None,
 					stage: match event.stage {
 						archive::ArchiveStage::Download => progress::Stage::Download,
 						archive::ArchiveStage::Extract => progress::Stage::Extract,
@@ -314,11 +315,13 @@ async fn _install<'a>(
 			let progress: rust::RustProgressFn = Arc::new(move |event| {
 				bar.record(progress::ProgressEvent {
 					index: offset + event.index,
+					component: event.component,
 					stage: match event.stage {
 						rust::RustStage::Download => progress::Stage::Download,
+						rust::RustStage::Extract => progress::Stage::Extract,
 						rust::RustStage::Install => progress::Stage::Install,
 					},
-					subject: event.component,
+					subject: String::new(),
 					done: event.done,
 					total: event.total,
 					finished: event.finished,
