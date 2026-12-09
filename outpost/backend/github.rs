@@ -192,7 +192,7 @@ pub(crate) fn install_path(api_url: &str, full_name: &str, tag_name: &str) -> Pa
 		format!("_{hash}")
 	};
 	let full_name = full_name.to_ascii_lowercase();
-	PathBuf::from(format!("github_{}{}/{}", full_name.replace(['.', '/', '-'], "_"), suffix, tag_component(tag_name)))
+	PathBuf::from(format!("github_{}{}", full_name.replace(['.', '/', '-'], "_"), suffix)).join(tag_component(tag_name))
 }
 
 pub(crate) fn resolution_cache_path(data_dir: &Path, api_url: &str, full_name: &str) -> PathBuf {

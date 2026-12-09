@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use flate2::Compression;
@@ -48,7 +48,7 @@ impl Fixture {
 	}
 }
 
-fn _tarball(files: &[(&str, &[u8])]) -> Vec<u8> {
+fn _tarball(files: &[(&Path, &[u8])]) -> Vec<u8> {
 	let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
 	for (name, bytes) in files {
 		let mut header = tar::Header::new_gnu();
@@ -67,9 +67,9 @@ fn _release_data(server: &MockServer, version: &str) -> (serde_json::Value, Vec<
 	let asset = format!("tool-{}-{}-{libc}.tar.gz", std::env::consts::OS, std::env::consts::ARCH);
 	let binary = if cfg!(windows) { "tool.exe" } else { "tool" };
 	let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
-	let nested = format!("bin/{helper}");
+	let nested = Path::new("bin").join(helper);
 	let content = format!("binary {version}");
-	let bytes = _tarball(&[(binary, content.as_bytes()), (&nested, content.as_bytes())]);
+	let bytes = _tarball(&[(Path::new(binary), content.as_bytes()), (&nested, content.as_bytes())]);
 	let release = json!({
 		"tag_name": format!("v{version}"),
 		"draft": false,
@@ -109,7 +109,7 @@ async fn _mock_release(server: &MockServer, version: &str) -> (String, &'static 
 	(asset, binary)
 }
 
-fn _install_path(api_url: &str, repo: &str, version: &str) -> String {
+fn _install_path(api_url: &str, repo: &str, version: &str) -> PathBuf {
 	let suffix = if api_url.is_empty() {
 		String::new()
 	} else {
@@ -117,7 +117,7 @@ fn _install_path(api_url: &str, repo: &str, version: &str) -> String {
 		let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
 		format!("_{hash}")
 	};
-	format!("github_{repo}{suffix}/{version}")
+	PathBuf::from(format!("github_{repo}{suffix}")).join(version)
 }
 
 // names this host the way the lock does
@@ -138,9 +138,14 @@ fn _sha256(bytes: &[u8]) -> String {
 	Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn _resolution_cache_path(api_url: &str, repo: &str) -> String {
+// quotes the path the way toml writes it
+fn _toml_path(path: &Path) -> String {
+	toml_edit::Value::from(path.display().to_string()).to_string()
+}
+
+fn _resolution_cache_path(api_url: &str, repo: &str) -> PathBuf {
 	let install_path = _install_path(api_url, repo, "_");
-	format!("{}.toml", install_path.split('/').next().unwrap())
+	install_path.parent().unwrap().with_extension("toml")
 }
 
 #[test]
@@ -214,12 +219,13 @@ mod github {
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let helper_toml = if cfg!(windows) { "'bin\\helper.exe'" } else { "\"bin/helper\"" };
+		let install_path_toml = _toml_path(&install_path);
+		let helper_toml = _toml_path(&Path::new("bin").join(if cfg!(windows) { "helper.exe" } else { "helper" }));
 		let expected_state = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{install_path}"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		binaries = [
 		 "{binary}",
@@ -232,7 +238,7 @@ mod github {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = {helper_toml}
 
 		[[shims.tool]]
@@ -241,7 +247,7 @@ mod github {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected_state);
@@ -395,23 +401,34 @@ mod java {
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
 		// the mac archive keeps the jdk in contents/home and info.plist keeps contents intact
+		let jdk = Path::new("jdk-21.0.13.1+2");
 		let (wrapper, java, javac, extra) = if cfg!(windows) {
-			("jdk-21.0.13.1+2", "bin/java.exe", "bin/javac.exe", "lib/server/jvm.dll")
+			(
+				jdk.to_owned(),
+				Path::new("bin").join("java.exe"),
+				Path::new("bin").join("javac.exe"),
+				Path::new("lib").join("server").join("jvm.dll"),
+			)
 		} else if cfg!(target_os = "macos") {
-			("jdk-21.0.13.1+2/Contents", "Home/bin/java", "Home/bin/javac", "Info.plist")
+			(
+				jdk.join("Contents"),
+				Path::new("Home").join("bin").join("java"),
+				Path::new("Home").join("bin").join("javac"),
+				PathBuf::from("Info.plist"),
+			)
 		} else {
-			("jdk-21.0.13.1+2", "bin/java", "bin/javac", "lib/server/libjvm.so")
+			(
+				jdk.to_owned(),
+				Path::new("bin").join("java"),
+				Path::new("bin").join("javac"),
+				Path::new("lib").join("server").join("libjvm.so"),
+			)
 		};
-		let (java_toml, javac_toml) = if cfg!(windows) {
-			(r"'bin\java.exe'".to_owned(), r"'bin\javac.exe'".to_owned())
-		} else {
-			(format!("\"{java}\""), format!("\"{javac}\""))
-		};
-		let (java_entry, javac_entry, extra_entry) = (format!("{wrapper}/{java}"), format!("{wrapper}/{javac}"), format!("{wrapper}/{extra}"));
+		let (java_toml, javac_toml) = (_toml_path(&java), _toml_path(&javac));
 		let bytes = _tarball(&[
-			(java_entry.as_str(), b"java 21.0.13.1+2".as_slice()),
-			(javac_entry.as_str(), b"javac 21.0.13.1+2".as_slice()),
-			(extra_entry.as_str(), b"".as_slice()),
+			(&wrapper.join(&java), b"java 21.0.13.1+2".as_slice()),
+			(&wrapper.join(&javac), b"javac 21.0.13.1+2".as_slice()),
+			(&wrapper.join(&extra), b"".as_slice()),
 		]);
 		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
 		// the binary names this host the way temurin does
@@ -463,8 +480,8 @@ mod java {
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		assert!(stdout.contains("core:java@temurin-21.0.13.1+2"), "{stdout}");
 		// the jdk directory is stripped so the binaries sit under the install path
-		let install_dir = fixture.config_dir.join("tools/core_java/temurin_21.0.13.1+2");
-		assert_eq!(std::fs::read(install_dir.join(java)).unwrap(), b"java 21.0.13.1+2".as_slice());
+		let install_dir = fixture.config_dir.join("tools").join("core_java").join("temurin_21.0.13.1+2");
+		assert_eq!(std::fs::read(install_dir.join(&java)).unwrap(), b"java 21.0.13.1+2".as_slice());
 		// the lock records the distribution, the requested prefix, the resolved version and the asset
 		let (target, url, size) = (_lock_target(), format!("{}{archive_path}", server.uri()), bytes.len());
 		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
@@ -487,12 +504,13 @@ mod java {
 		assert_eq!(lock, expected_lock);
 		// both binaries are indexed under the default search path and get shims
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path_toml = _toml_path(&PathBuf::from("core_java").join("temurin_21.0.13.1+2"));
 		let search_path = if cfg!(target_os = "macos") { "Home" } else { "" };
 		let expected_state = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."core_java/temurin_21.0.13.1+2"]
+		[binaries.{install_path_toml}]
 		search_paths = ["{search_path}"]
 		binaries = [
 		 {java_toml},
@@ -503,14 +521,14 @@ mod java {
 		backend = "java"
 		distribution = "temurin"
 		requested = "21"
-		install_path = "core_java/temurin_21.0.13.1+2"
+		install_path = {install_path_toml}
 		binary = {java_toml}
 
 		[[shims.javac]]
 		backend = "java"
 		distribution = "temurin"
 		requested = "21"
-		install_path = "core_java/temurin_21.0.13.1+2"
+		install_path = {install_path_toml}
 		binary = {javac_toml}
 		"#};
 		assert_eq!(state, expected_state);
@@ -538,13 +556,19 @@ mod node {
 		let wrapper = format!("node-v26.13.1-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
 		let name = format!("{wrapper}.tar.gz");
 		// a second entry keeps the wrapper from being stripped down to bin
-		let (binary, binary_toml, extra) = if cfg!(windows) {
-			("node.exe", "\"node.exe\"", "node_modules/npm/package.json")
+		let (binary, extra) = if cfg!(windows) {
+			(PathBuf::from("node.exe"), Path::new("node_modules").join("npm").join("package.json"))
 		} else {
-			("bin/node", "\"bin/node\"", "lib/node_modules/npm/package.json")
+			(
+				Path::new("bin").join("node"),
+				Path::new("lib").join("node_modules").join("npm").join("package.json"),
+			)
 		};
-		let (binary_entry, extra_entry) = (format!("{wrapper}/{binary}"), format!("{wrapper}/{extra}"));
-		let bytes = _tarball(&[(binary_entry.as_str(), b"node 26.13.1".as_slice()), (extra_entry.as_str(), b"{}".as_slice())]);
+		let binary_toml = _toml_path(&binary);
+		let bytes = _tarball(&[
+			(&Path::new(&wrapper).join(&binary), b"node 26.13.1".as_slice()),
+			(&Path::new(&wrapper).join(&extra), b"{}".as_slice()),
+		]);
 		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
 		let archive_path = format!("/v26.13.1/{name}");
 		runtime.block_on(async {
@@ -580,7 +604,7 @@ mod node {
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		assert!(stdout.contains("core:node@v26.13.1"), "{stdout}");
 		// the wrapper directory is stripped so the binary sits under the install path
-		let installed = fixture.config_dir.join("tools/core_node/26.13.1").join(binary);
+		let installed = fixture.config_dir.join("tools").join("core_node").join("26.13.1").join(&binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"node 26.13.1".as_slice());
 		// the lock records the requested and resolved versions with the asset
 		let (target, size) = (_lock_target(), bytes.len());
@@ -603,18 +627,19 @@ mod node {
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path_toml = _toml_path(&PathBuf::from("core_node").join("26.13.1"));
 		let expected_state = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."core_node/26.13.1"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		binaries = [{binary_toml}]
 
 		[[shims.node]]
 		backend = "node"
 		requested = "26.13.1"
-		install_path = "core_node/26.13.1"
+		install_path = {install_path_toml}
 		binary = {binary_toml}
 		"#};
 		assert_eq!(state, expected_state);
@@ -642,13 +667,14 @@ mod python {
 		let server = runtime.block_on(MockServer::start());
 		let metadata_url = format!("{}/download-metadata.json", server.uri());
 		// install-only archives put every file under a top-level python directory
-		let (binary, binary_toml, extra, shim) = if cfg!(windows) {
-			("python.exe", "\"python.exe\"", "Lib/os.py", "python.exe")
+		let (binary, extra, shim) = if cfg!(windows) {
+			(PathBuf::from("python.exe"), Path::new("Lib").join("os.py"), "python.exe")
 		} else {
-			("bin/python3", "\"bin/python3\"", "lib/python3.13/os.py", "python3")
+			(Path::new("bin").join("python3"), Path::new("lib").join("python3.13").join("os.py"), "python3")
 		};
-		let (binary_entry, extra_entry) = (format!("python/{binary}"), format!("python/{extra}"));
-		let bytes = _tarball(&[(binary_entry.as_str(), b"python 3.13.5".as_slice()), (extra_entry.as_str(), b"".as_slice())]);
+		let binary_toml = _toml_path(&binary);
+		let python = Path::new("python");
+		let bytes = _tarball(&[(&python.join(&binary), b"python 3.13.5".as_slice()), (&python.join(&extra), b"".as_slice())]);
 		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
 		let archive_path = "/cpython-3.13.5-install_only_stripped.tar.gz";
 		// the entry names this host the way python-build-standalone does
@@ -711,7 +737,7 @@ mod python {
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		assert!(stdout.contains("core:python@3.13.5"), "{stdout}");
 		// the python directory is stripped so the binary sits under the install path
-		let installed = fixture.config_dir.join("tools/core_python/3.13.5+20261124").join(binary);
+		let installed = fixture.config_dir.join("tools").join("core_python").join("3.13.5+20261124").join(&binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"python 3.13.5".as_slice());
 		// the lock records the requested prefix with the resolved version, build and asset
 		let (target, url, size) = (_lock_target(), format!("{}{archive_path}", server.uri()), bytes.len());
@@ -738,12 +764,13 @@ mod python {
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path_toml = _toml_path(&PathBuf::from("core_python").join("3.13.5+20261124"));
 		let shim_name = shim.trim_end_matches(".exe");
 		let expected_state = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."core_python/3.13.5+20261124"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		binaries = [{binary_toml}]
 
@@ -752,7 +779,7 @@ mod python {
 		variant = ""
 		x86_64_level = "v1"
 		requested = "3.13"
-		install_path = "core_python/3.13.5+20261124"
+		install_path = {install_path_toml}
 		binary = {binary_toml}
 		"#};
 		assert_eq!(state, expected_state);
@@ -1151,11 +1178,12 @@ mod exposed {
 		assert!(output.status.success(), "{stderr}");
 		// `*` does not cross `/`, so the nested helper stays hidden
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path_toml = _toml_path(&install_path);
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{install_path}"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		exposed = ["*"]
 		binaries = ["{binary}"]
@@ -1166,7 +1194,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
@@ -1192,16 +1220,13 @@ mod exposed {
 		assert!(output.status.success(), "{stderr}");
 		// '**' crosses '/', so the nested helper is exposed and the tool is not
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let nested_binary = if cfg!(windows) {
-			format!("'bin\\{helper}'")
-		} else {
-			format!("\"bin/{helper}\"")
-		};
+		let install_path_toml = _toml_path(&install_path);
+		let nested_binary = _toml_path(&Path::new("bin").join(helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{install_path}"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		exposed = ["**/{helper}"]
 		binaries = [{nested_binary}]
@@ -1212,7 +1237,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = {nested_binary}
 		"#};
 		assert_eq!(state, expected);
@@ -1243,16 +1268,13 @@ mod exposed {
 		assert!(output.status.success(), "{stderr}");
 		// both allowlists apply to the shared artifact
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let nested_binary = if cfg!(windows) {
-			format!("'bin\\{helper}'")
-		} else {
-			format!("\"bin/{helper}\"")
-		};
+		let install_path_toml = _toml_path(&install_path);
+		let nested_binary = _toml_path(&Path::new("bin").join(helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{install_path}"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		exposed = [
 		 "bin/{helper}",
@@ -1269,7 +1291,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "v1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = {nested_binary}
 
 		[[shims.helper]]
@@ -1278,7 +1300,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = {nested_binary}
 
 		[[shims.tool]]
@@ -1287,7 +1309,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "v1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = "{binary}"
 
 		[[shims.tool]]
@@ -1296,7 +1318,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
@@ -1329,11 +1351,12 @@ mod exposed {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path_toml = _toml_path(&install_path);
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{install_path}"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		exposed = ["{binary}"]
 		binaries = ["{binary}"]
@@ -1344,7 +1367,7 @@ mod exposed {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
@@ -1399,29 +1422,29 @@ mod rename_shims {
 			assert!(lock.contains(&entry), "{lock}");
 		}
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
-		let nested_binary = if cfg!(windows) {
-			format!("'bin\\{helper}'")
-		} else {
-			format!("\"bin/{helper}\"")
-		};
 		let (first_path, second_path) = if one_path < two_path {
 			(&one_path, &two_path)
 		} else {
 			(&two_path, &one_path)
 		};
+		let first_path_toml = _toml_path(first_path);
+		let second_path_toml = _toml_path(second_path);
+		let one_path_toml = _toml_path(&one_path);
+		let two_path_toml = _toml_path(&two_path);
+		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
+		let nested_binary = _toml_path(&Path::new("bin").join(helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{first_path}"]
+		[binaries.{first_path_toml}]
 		search_paths = [""]
 		binaries = [
 		 "{binary}",
 		 {nested_binary},
 		]
 
-		[binaries."{second_path}"]
+		[binaries.{second_path_toml}]
 		search_paths = [""]
 		binaries = [
 		 "{binary}",
@@ -1434,7 +1457,7 @@ mod rename_shims {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{one_path}"
+		install_path = {one_path_toml}
 		binary = {nested_binary}
 
 		[[shims.helper-two]]
@@ -1443,7 +1466,7 @@ mod rename_shims {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{two_path}"
+		install_path = {two_path_toml}
 		binary = {nested_binary}
 
 		[[shims.tool]]
@@ -1452,7 +1475,7 @@ mod rename_shims {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{one_path}"
+		install_path = {one_path_toml}
 		binary = "{binary}"
 
 		[[shims.tool-two]]
@@ -1461,7 +1484,7 @@ mod rename_shims {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{two_path}"
+		install_path = {two_path_toml}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
@@ -1546,17 +1569,14 @@ mod rename_shims {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path_toml = _toml_path(&install_path);
 		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
-		let nested_binary = if cfg!(windows) {
-			format!("'bin\\{helper}'")
-		} else {
-			format!("\"bin/{helper}\"")
-		};
+		let nested_binary = _toml_path(&Path::new("bin").join(helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."{install_path}"]
+		[binaries.{install_path_toml}]
 		search_paths = [""]
 		binaries = [
 		 "{binary}",
@@ -1569,7 +1589,7 @@ mod rename_shims {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = {nested_binary}
 
 		[[shims.renamed]]
@@ -1578,7 +1598,7 @@ mod rename_shims {
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
-		install_path = "{install_path}"
+		install_path = {install_path_toml}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);

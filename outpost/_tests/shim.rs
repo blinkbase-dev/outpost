@@ -64,6 +64,11 @@ impl Fixture {
 	}
 }
 
+// quotes the path the way toml writes it
+fn _toml_path(path: &Path) -> String {
+	toml_edit::Value::from(path.display().to_string()).to_string()
+}
+
 #[test]
 fn rejects_binaries_duplicated_within_and_across_tools() {
 	let name = if cfg!(windows) { "tool.exe" } else { "tool" };
@@ -190,15 +195,17 @@ mod index_binaries {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
+		let cli_install_path = _toml_path(&PathBuf::from("github_a_repo").join("cli_v1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [""]
 		binaries = ["{name}"]
 
-		[binaries."github_a_repo/cli_v1.0.0"]
+		[binaries.{cli_install_path}]
 		search_paths = [""]
 		binaries = ["{other}"]
 
@@ -208,7 +215,7 @@ mod index_binaries {
 		full_name = "a/repo"
 		lane = "cli/"
 		requested = "1"
-		install_path = "github_a_repo/cli_v1.0.0"
+		install_path = {cli_install_path}
 		binary = "{other}"
 
 		[[shims.tool]]
@@ -217,7 +224,7 @@ mod index_binaries {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{name}"
 		"#};
 		assert_eq!(state, expected);
@@ -262,11 +269,12 @@ mod index_binaries {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [""]
 		binaries = ["{name}"]
 
@@ -276,7 +284,7 @@ mod index_binaries {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{name}"
 		"#};
 		assert_eq!(state, expected);
@@ -306,11 +314,12 @@ mod index_binaries {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [""]
 		binaries = ["{name}"]
 
@@ -324,7 +333,7 @@ mod index_binaries {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{name}"
 		"#};
 		// reindexing only adds or overwrites binaries entries so the stale entry stays
@@ -350,11 +359,12 @@ mod index_binaries {
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [""]
 		binaries = ["{name}"]
 
@@ -364,7 +374,7 @@ mod index_binaries {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{name}"
 		"#};
 		assert_eq!(state, expected);
@@ -472,17 +482,14 @@ mod search_paths {
 		assert!(shims.join(tool_shim).exists());
 		assert!(!shims.join(hidden_shim).exists());
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let search_path_toml = if cfg!(windows) { "'app\\bin'" } else { "\"app/bin\"" };
-		let binary_toml = if cfg!(windows) {
-			format!("'app\\bin\\{binary}'")
-		} else {
-			format!("\"app/bin/{binary}\"")
-		};
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
+		let search_path_toml = _toml_path(&Path::new("app").join("bin"));
+		let binary_toml = _toml_path(&Path::new("app").join("bin").join(binary));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [{search_path_toml}]
 		binaries = [{binary_toml}]
 
@@ -492,7 +499,7 @@ mod search_paths {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = {binary_toml}
 		"#};
 		assert_eq!(state, expected);
@@ -522,17 +529,14 @@ mod search_paths {
 		assert!(shims.join(tool_shim).exists());
 		assert!(shims.join(hidden_shim).exists());
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let search_path_toml = if cfg!(windows) { "'app\\bin'" } else { "\"app/bin\"" };
-		let binary_toml = if cfg!(windows) {
-			format!("'app\\bin\\{binary}'")
-		} else {
-			format!("\"app/bin/{binary}\"")
-		};
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
+		let search_path_toml = _toml_path(&Path::new("app").join("bin"));
+		let binary_toml = _toml_path(&Path::new("app").join("bin").join(binary));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [
 		 "",
 		 {search_path_toml},
@@ -548,7 +552,7 @@ mod search_paths {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{hidden}"
 
 		[[shims.tool]]
@@ -557,7 +561,7 @@ mod search_paths {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = {binary_toml}
 		"#};
 		assert_eq!(state, expected);
@@ -586,7 +590,7 @@ mod exposed {
 	version = 1
 	registered_paths = []
 
-	[binaries."github_a_repo/1.0.0"]
+	[binaries.'github_a_repo\1.0.0']
 	search_paths = [""]
 	exposed = ["tool.exe"]
 	binaries = ["tool.exe"]
@@ -597,7 +601,7 @@ mod exposed {
 	full_name = "a/repo"
 	lane = ""
 	requested = "1"
-	install_path = "github_a_repo/1.0.0"
+	install_path = 'github_a_repo\1.0.0'
 	binary = "tool.exe"
 	"#};
 	#[cfg(not(windows))]
@@ -736,11 +740,12 @@ mod rename_shims {
 		assert_eq!(output.status.code(), Some(7), "{stderr}");
 		assert!(stdout.contains("one two"), "{stdout}");
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [""]
 		binaries = ["{binary}"]
 
@@ -750,7 +755,7 @@ mod rename_shims {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
@@ -775,16 +780,13 @@ mod rename_shims {
 		assert!(shims.join(top).exists());
 		assert!(shims.join(deep).exists());
 		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
-		let nested_toml = if cfg!(windows) {
-			format!("'nested\\{binary}'")
-		} else {
-			format!("\"nested/{binary}\"")
-		};
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
+		let nested_toml = _toml_path(&Path::new("nested").join(binary));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
 
-		[binaries."github_a_repo/1.0.0"]
+		[binaries.{install_path}]
 		search_paths = [""]
 		binaries = [
 		 "{binary}",
@@ -797,7 +799,7 @@ mod rename_shims {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = {nested_toml}
 
 		[[shims.top]]
@@ -806,7 +808,7 @@ mod rename_shims {
 		full_name = "a/repo"
 		lane = ""
 		requested = "1"
-		install_path = "github_a_repo/1.0.0"
+		install_path = {install_path}
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);

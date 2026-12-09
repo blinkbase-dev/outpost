@@ -132,7 +132,7 @@ pub(crate) fn install_path(target: LockTarget, variant: PythonVariant, x86_64_le
 	if x86_64_level != PythonX86_64Level::V1 {
 		name = format!("{name}+{x86_64_level}");
 	}
-	PathBuf::from(format!("core_python/{}", tag_component(&name)))
+	PathBuf::from("core_python").join(tag_component(&name))
 }
 
 pub(crate) fn asset_for(target: LockTarget, lock: &PythonLock) -> Result<Option<PythonAsset>, PythonError> {

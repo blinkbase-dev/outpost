@@ -109,7 +109,7 @@ fn _pick_highest(releases: impl Iterator<Item = NodeRelease>, parse: impl Fn(&No
 }
 
 pub(crate) fn install_path(version: &str) -> PathBuf {
-	PathBuf::from(format!("core_node/{}", tag_component(version)))
+	PathBuf::from("core_node").join(tag_component(version))
 }
 
 #[derive(Clone)]
