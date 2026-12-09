@@ -534,12 +534,12 @@ mod search_paths {
 
 		[binaries."github_a_repo/1.0.0"]
 		search_paths = [
-		    "",
-		    {search_path_toml},
+		 "",
+		 {search_path_toml},
 		]
 		binaries = [
-		    "{hidden}",
-		    {binary_toml},
+		 "{hidden}",
+		 {binary_toml},
 		]
 
 		[[shims.hidden]]
@@ -787,8 +787,8 @@ mod rename_shims {
 		[binaries."github_a_repo/1.0.0"]
 		search_paths = [""]
 		binaries = [
-		    "{binary}",
-		    {nested_toml},
+		 "{binary}",
+		 {nested_toml},
 		]
 
 		[[shims.deep]]

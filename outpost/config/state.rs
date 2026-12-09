@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::rust;
+use crate::config::toml::to_toml_string;
 use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) const VERSION: u32 = 1;
@@ -23,7 +24,7 @@ pub(crate) fn read(data_dir: &Path) -> Result<(State, Option<String>), StateErro
 }
 
 pub(crate) fn write(data_dir: &Path, state: &State, text: Option<&str>) -> Result<(), StateError> {
-	let serialized = toml::to_string_pretty(state)?;
+	let serialized = to_toml_string(state)?;
 	if text == Some(serialized.as_str()) {
 		return Ok(());
 	}
@@ -192,7 +193,7 @@ pub(crate) struct RustShim {
 pub(crate) enum StateError {
 	Io { path: PathBuf, source: std::io::Error },
 	Parse { path: PathBuf, source: toml::de::Error },
-	Serialize(toml::ser::Error),
+	Serialize(toml_edit::ser::Error),
 }
 
 impl From<(PathBuf, std::io::Error)> for StateError {
@@ -207,8 +208,8 @@ impl From<(PathBuf, toml::de::Error)> for StateError {
 	}
 }
 
-impl From<toml::ser::Error> for StateError {
-	fn from(source: toml::ser::Error) -> Self {
+impl From<toml_edit::ser::Error> for StateError {
+	fn from(source: toml_edit::ser::Error) -> Self {
 		Self::Serialize(source)
 	}
 }
