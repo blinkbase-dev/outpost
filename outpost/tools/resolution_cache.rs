@@ -47,7 +47,7 @@ impl ResolutionCache {
 					cache.github.insert(path, file);
 				}
 				// core resolutions skip the cache
-				Identity::Java(_) | Identity::Node(_) | Identity::Python(_) => {}
+				Identity::Java(_) | Identity::Node(_) | Identity::Python(_) | Identity::Rust(_) => {}
 			}
 		}
 		cache
@@ -74,7 +74,7 @@ impl ResolutionCache {
 						})
 					})
 			}
-			Identity::Java(_) | Identity::Node(_) | Identity::Python(_) => None,
+			Identity::Java(_) | Identity::Node(_) | Identity::Python(_) | Identity::Rust(_) => None,
 		}
 	}
 

@@ -11,12 +11,14 @@ use super::tool_spec::{
 	NodeIdentity,
 	ParseVersionError,
 	PythonIdentity,
+	RustIdentity,
 	ToolKey,
 	parse_github_version,
 	parse_java_version,
 	parse_plain_version,
+	parse_rust_version,
 };
-use crate::backend::{java, python};
+use crate::backend::{java, python, rust};
 use crate::config::loader::{ConfigFile, ConfigScope, ToolOptions, ToolTable};
 
 pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolRequestError> {
@@ -88,6 +90,7 @@ pub(crate) enum RequestedTool {
 	Java(JavaRequest),
 	Node(NodeRequest),
 	Python(PythonRequest),
+	Rust(RustRequest),
 }
 
 impl RequestedTool {
@@ -97,6 +100,7 @@ impl RequestedTool {
 			Self::Java(req) => Identity::Java(req.identity.clone()),
 			Self::Node(req) => Identity::Node(req.identity.clone()),
 			Self::Python(req) => Identity::Python(req.identity.clone()),
+			Self::Rust(req) => Identity::Rust(req.identity.clone()),
 		}
 	}
 
@@ -106,6 +110,7 @@ impl RequestedTool {
 			Self::Java(req) => &req.search_paths,
 			Self::Node(req) => &req.search_paths,
 			Self::Python(req) => &req.search_paths,
+			Self::Rust(req) => &req.search_paths,
 		}
 	}
 
@@ -175,6 +180,24 @@ impl RequestedTool {
 				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
 			})),
+			(ToolKey::Rust, ToolOptions::Rust(table)) => {
+				// sorted so the order they are listed in does not change the identity
+				let sorted = |names: &Option<Vec<String>>| {
+					let mut names = names.clone().unwrap_or_default();
+					names.sort();
+					names.dedup();
+					names
+				};
+				Ok(Self::Rust(RustRequest {
+					identity: RustIdentity {
+						profile: table.profile.unwrap_or_default(),
+						components: sorted(&table.components),
+						targets: sorted(&table.targets),
+						requested: parse_rust_version(&table.version).map_err(invalid_version)?,
+					},
+					search_paths: _search_paths(path, key, table.search_paths.as_deref(), rust::search_paths)?,
+				}))
+			}
 			_ => unreachable!("the loader picks the options from the key"),
 		}
 	}
@@ -237,6 +260,12 @@ pub(crate) struct NodeRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PythonRequest {
 	pub(crate) identity: PythonIdentity,
+	pub(crate) search_paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RustRequest {
+	pub(crate) identity: RustIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
 }
 

@@ -86,7 +86,10 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			return Err(message.into());
 		}
 	};
-	Ok(candidates::run(path, command, &request.env)?)
+	// the backend env is set last so config env cannot move the tool away from its install
+	let mut env = request.env.clone();
+	env.extend(locked.backend_env(&install_dir));
+	Ok(candidates::run(path, command, &env)?)
 }
 
 fn exec_shim(shim: &OsStr, args: &[OsString]) -> Result<i32, Error> {
@@ -94,12 +97,12 @@ fn exec_shim(shim: &OsStr, args: &[OsString]) -> Result<i32, Error> {
 	Ok(candidates::run(&path, args, &env)?)
 }
 
-pub(crate) fn resolve_shim(shim: &OsStr) -> Result<(PathBuf, BTreeMap<String, String>), Error> {
+pub(crate) fn resolve_shim(shim_name: &OsStr) -> Result<(PathBuf, BTreeMap<String, String>), Error> {
 	let cwd = std::env::current_dir()?;
 	let paths = locate::locate(&cwd)?;
 	let data_dir = paths.data_dir.as_deref().ok_or("no data directory")?;
 	let tools_dir = paths.tools_dir.as_deref().ok_or("no tools directory")?;
-	let name = _shim_name(shim)?;
+	let name = _shim_name(shim_name)?;
 	let (state, _) = state::read(data_dir)?;
 	let Some(shims) = state.shims.get(&name) else {
 		return Err(format!("no installed tool provides '{name}'").into());
@@ -107,23 +110,23 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<(PathBuf, BTreeMap<String, St
 	let requests = candidates::requests(&paths)?;
 	let mut shims_map: HashMap<Identity, &ShimEntry> = HashMap::with_capacity(shims.len());
 	let mut tools = HashSet::with_capacity(shims.len());
-	for entry in shims {
-		let identity = entry.identity();
+	for shim in shims {
+		let identity = shim.identity();
 		tools.insert(identity.variant_key());
-		// keep the first entry if a state file has duplicates
-		shims_map.entry(identity).or_insert(entry);
+		// keep the first shim if a state file has duplicates
+		shims_map.entry(identity).or_insert(shim);
 	}
 	// run the binary from the closest config when several installs provide it
 	for request in &requests {
 		let identity = request.tool.identity();
-		let Some(entry) = shims_map.get(&identity) else {
-			// the entry exists for another version of this tool
+		let Some(shim) = shims_map.get(&identity) else {
+			// the shim exists for another version of this tool
 			if tools.contains(&identity.variant_key()) {
 				return Err(format!("'{name}' is not installed for '{identity}'\nrun 'op install' to install it").into());
 			}
 			continue;
 		};
-		let (install_path, binary) = (entry.install_path(), entry.binary());
+		let (install_path, binary) = (shim.install_path(), shim.binary());
 		if !install_path.components().all(|component| matches!(component, Component::Normal(_))) {
 			return Err(format!("'{name}' has an invalid shim target\nrun 'op shim' to rebuild it").into());
 		}
@@ -134,11 +137,14 @@ pub(crate) fn resolve_shim(shim: &OsStr) -> Result<(PathBuf, BTreeMap<String, St
 		if !path.is_file() {
 			return Err(format!("'{name}' was not found in {}", tools_dir.join(install_path).display()).into());
 		}
-		return Ok((path, request.env.clone()));
+		// the backend env is set last so config env cannot move the tool away from its install
+		let mut env = request.env.clone();
+		env.extend(shim.backend_env(&tools_dir.join(install_path)));
+		return Ok((path, env));
 	}
 	let mut message = format!("'{name}' is provided by tools that the current config does not request:");
-	for entry in shims {
-		message.push_str(&format!("\n  {}", entry.identity()));
+	for shim in shims {
+		message.push_str(&format!("\n  {}", shim.identity()));
 	}
 	Err(message.into())
 }

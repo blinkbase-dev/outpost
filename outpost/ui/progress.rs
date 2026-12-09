@@ -98,6 +98,7 @@ fn draw(state: &State, width: usize, height: usize) -> Vec<String> {
 struct State {
 	labels: Vec<String>,
 	rows: Vec<Option<Row>>,
+	finished: Vec<bool>,
 	done: usize,
 	last_update: Vec<Option<Instant>>,
 }
@@ -105,24 +106,33 @@ struct State {
 impl State {
 	fn new(labels: Vec<String>) -> Self {
 		let rows = vec![None; labels.len()];
+		let finished = vec![false; labels.len()];
 		let last_update = vec![None; labels.len()];
 		Self {
 			labels,
 			rows,
+			finished,
 			done: 0,
 			last_update,
 		}
 	}
 
 	fn update(&mut self, event: ProgressEvent, now: Instant) {
-		// guard against an out-of-range index
+		// bad events are bugs so debug builds fail and release builds skip them
 		let Some(slot) = self.rows.get_mut(event.index) else {
+			debug_assert!(false, "progress index {} out of range", event.index);
 			return;
 		};
-		if event.stage == Stage::Extract && event.done >= event.total {
-			if slot.take().is_some() {
-				self.done += 1;
-			}
+		// events after finished would count the tool twice or bring its row back
+		if self.finished[event.index] {
+			debug_assert!(false, "progress event for finished index {}", event.index);
+			return;
+		}
+		if event.finished {
+			// tools that failed before reporting have no row but still count
+			slot.take();
+			self.finished[event.index] = true;
+			self.done += 1;
 			self.last_update[event.index] = None;
 			return;
 		}
@@ -130,6 +140,7 @@ impl State {
 		let row = slot.get_or_insert_with(|| Row {
 			label,
 			stage: event.stage,
+			subject: String::new(),
 			done: 0,
 			total: event.total,
 			rate: 0.0,
@@ -145,9 +156,10 @@ impl State {
 				row.rate = if row.rate == 0.0 { instant } else { row.rate * 0.7 + instant * 0.3 };
 			}
 		}
-		if event.done >= event.total {
+		if event.total > 0 && event.done >= event.total {
 			row.rate = 0.0;
 		}
+		row.subject = event.subject;
 		row.done = event.done;
 		row.total = event.total;
 		self.last_update[event.index] = Some(now);
@@ -160,6 +172,7 @@ impl State {
 			match row.stage {
 				Stage::Download => download_rate += row.rate,
 				Stage::Extract => extract_rate += row.rate,
+				Stage::Install => {}
 			}
 		}
 		Header {
@@ -178,8 +191,10 @@ impl State {
 pub(crate) struct ProgressEvent {
 	pub(crate) index: usize,
 	pub(crate) stage: Stage,
+	pub(crate) subject: String,
 	pub(crate) done: u64,
 	pub(crate) total: u64,
+	pub(crate) finished: bool,
 }
 
 // 3/12  dl 8.1 MiB/s  ex 4.2 MiB/s
@@ -201,26 +216,75 @@ struct Header {
 	extract_rate: f64,
 }
 
-// owner/repo v1.2.3  downloading  [##########----------]       2.6 MiB/5.2 MiB     6.1 MiB/s  00:03
+// github:a/b@v1.2.3  downloading  [##########----------]       2.6 MiB/5.2 MiB     6.1 MiB/s  00:03
+// core:rust@1.100.0  downloading  rustup                               2.6 MiB     6.1 MiB/s
+// core:rust@1.100.0  installing   rustc
 //
 // 108+ columns: label, stage, 20 cell bar, done/total, speed, eta, 80 fixed cells
 //  96+ columns: label, stage, 10 cell bar, done/total, speed, eta, 70 fixed cells
 //  80+ columns: label, stage, done/total, speed, eta, 57 fixed cells
 //  60+ columns: label, stage, done/total, 36 fixed cells
 //  60< columns: label, stage, 13 fixed cells
+//
+// rows without a total
+// 108+ columns: label, stage, 22 cell subject, done, speed, blank eta, 80 fixed cells
+//  96+ columns: label, stage, 12 cell subject, done, speed, blank eta, 70 fixed cells
+//  80+ columns: label, stage, done, speed, blank eta, 57 fixed cells
+//  60+ columns: label, stage, done, 36 fixed cells
+//  60< columns: label, stage, 13 fixed cells
+//
+// rows without sizes show the subject after the stage
+// label, stage, subject filling the fixed cells of the base breakpoints
 fn draw_row(row: &Row, width: usize) -> String {
 	let stage = match row.stage {
-		Stage::Download if row.done >= row.total => "queued",
+		Stage::Download if row.total > 0 && row.done >= row.total => "queued",
 		Stage::Download => "downloading",
 		Stage::Extract => "extracting",
+		Stage::Install => "installing",
 	};
-	// total is zero only before the first progress event
-	let ratio = row.done.min(row.total) as f64 / row.total.max(1) as f64;
+	if row.done == 0 && row.total == 0 {
+		// the tail takes the fixed cells of each breakpoint so the label lines up with the other rows
+		let tail_width = if width >= 108 {
+			80
+		} else if width >= 96 {
+			70
+		} else if width >= 80 {
+			57
+		} else if width >= 60 {
+			36
+		} else {
+			13
+		};
+		let subject = _truncate(&row.subject, usize::saturating_sub(tail_width, 15));
+		let tail = format!("  {stage:<11}  {subject}");
+		let label_width = width.saturating_sub(tail_width);
+		let label = _truncate(&row.label, label_width);
+		return format!("{label:<label_width$}{tail}").trim_end().to_owned();
+	}
 	let bar_cells = if width >= 108 { 20 } else { 10 };
+	let speed = format!("{}/s", _format_bytes(row.rate));
+	// rows without a total fill the same columns so they line up with the rows that have one
+	if row.total == 0 {
+		let subject_width = bar_cells + 2;
+		let subject = _truncate(&row.subject, subject_width);
+		let amount = _format_bytes(row.done as f64);
+		let tail = if width >= 96 {
+			format!("  {stage:<11}  {subject:<subject_width$} {amount:>21}  {speed:>12}  {:>5}", "")
+		} else if width >= 80 {
+			format!("  {stage:<11}  {amount:>21}  {speed:>12}  {:>5}", "")
+		} else if width >= 60 {
+			format!("  {stage:<11}  {amount:>21}")
+		} else {
+			format!("  {stage:<11}")
+		};
+		let label_width = width.saturating_sub(tail.chars().count());
+		let label = _truncate(&row.label, label_width);
+		return format!("{label:<label_width$}{tail}").trim_end().to_owned();
+	}
+	let ratio = row.done.min(row.total) as f64 / row.total as f64;
 	let filled = (ratio * bar_cells as f64).round() as usize;
 	let bar = format!("[{}{}]", "#".repeat(filled), "-".repeat(bar_cells - filled));
 	let amount = format!("{}/{}", _format_bytes(row.done as f64), _format_bytes(row.total as f64));
-	let speed = format!("{}/s", _format_bytes(row.rate));
 	let eta = _format_eta(row.total.saturating_sub(row.done) as f64 / row.rate);
 	let tail = if width >= 96 {
 		format!("  {stage:<11}  {bar} {amount:>21}  {speed:>12}  {eta:>5}")
@@ -240,6 +304,7 @@ fn draw_row(row: &Row, width: usize) -> String {
 struct Row {
 	label: String,
 	stage: Stage,
+	subject: String,
 	done: u64,
 	total: u64,
 	rate: f64,
@@ -249,6 +314,7 @@ struct Row {
 pub(crate) enum Stage {
 	Download,
 	Extract,
+	Install,
 }
 
 fn _format_bytes(value: f64) -> String {
@@ -294,7 +360,21 @@ mod screen_tests {
 	use crate::ui::_screen::FakeScreen;
 
 	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
-		ProgressEvent { index, stage, done, total }
+		ProgressEvent {
+			index,
+			stage,
+			subject: String::new(),
+			done,
+			total,
+			finished: false,
+		}
+	}
+
+	fn _finished(index: usize) -> ProgressEvent {
+		ProgressEvent {
+			finished: true,
+			.._event(index, Stage::Extract, 0, 0)
+		}
 	}
 
 	fn _assert_downloading(line: &str, label: &str) {
@@ -305,28 +385,28 @@ mod screen_tests {
 	#[test]
 	fn redraws_each_record_in_place() {
 		let screen = FakeScreen::new(24, 80);
-		let labels = vec!["github:owner/zero v1".to_owned(), "github:owner/one v1".to_owned()];
+		let labels = vec!["github:owner/zero@v1".to_owned(), "github:owner/one@v1".to_owned()];
 		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::ZERO);
 		let total = 1000;
 		// start both downloads and finish extracting tool 0
 		bar.record(_event(0, Stage::Download, 0, total));
 		bar.record(_event(1, Stage::Download, 0, total));
-		bar.record(_event(0, Stage::Extract, total, total));
+		bar.record(_finished(0));
 		let frames = screen.frames();
 		assert_eq!(frames.len(), 3);
 		// starting tool 0 draws the header and its row
 		assert_eq!(frames[0].len(), 2);
 		assert_eq!(frames[0][0], "0/2");
-		_assert_downloading(&frames[0][1], "github:owner/zero v1");
+		_assert_downloading(&frames[0][1], "github:owner/zero@v1");
 		// starting tool 1 adds its row below tool 0
 		assert_eq!(frames[1].len(), 3);
 		assert_eq!(frames[1][0], "0/2");
-		_assert_downloading(&frames[1][1], "github:owner/zero v1");
-		_assert_downloading(&frames[1][2], "github:owner/one v1");
+		_assert_downloading(&frames[1][1], "github:owner/zero@v1");
+		_assert_downloading(&frames[1][2], "github:owner/one@v1");
 		// finishing tool 0 shrinks the frame so a stale row means the clear count was wrong
 		assert_eq!(frames[2].len(), 2);
 		assert_eq!(frames[2][0], "1/2");
-		_assert_downloading(&frames[2][1], "github:owner/one v1");
+		_assert_downloading(&frames[2][1], "github:owner/one@v1");
 		// drop clears the last frame
 		drop(bar);
 		assert!(screen.lines().is_empty(), "screen not cleared: {:?}", screen.lines());
@@ -336,13 +416,13 @@ mod screen_tests {
 	#[test]
 	fn skips_records_within_draw_interval() {
 		let screen = FakeScreen::new(24, 80);
-		let labels = vec!["github:owner/zero v1".to_owned()];
+		let labels = vec!["github:owner/zero@v1".to_owned()];
 		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::MAX);
 		let total = 1000;
 		// carry tool 0 through both stages
 		bar.record(_event(0, Stage::Download, 0, total));
 		bar.record(_event(0, Stage::Download, total, total));
-		bar.record(_event(0, Stage::Extract, total, total));
+		bar.record(_finished(0));
 		assert!(screen.frames().is_empty(), "drew {:?}", screen.frames());
 		// drop clears no lines and flushes once
 		drop(bar);
@@ -360,8 +440,9 @@ mod draw_tests {
 
 	fn _row() -> Row {
 		Row {
-			label: "github:owner/repo v1.2.3".to_owned(),
+			label: "github:owner/repo@v1.2.3".to_owned(),
 			stage: Stage::Download,
+			subject: String::new(),
 			done: 1024 * 1024,
 			total: 2 * 1024 * 1024,
 			rate: 6.0 * 1024.0 * 1024.0,
@@ -369,48 +450,86 @@ mod draw_tests {
 	}
 
 	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
-		ProgressEvent { index, stage, done, total }
+		ProgressEvent {
+			index,
+			stage,
+			subject: String::new(),
+			done,
+			total,
+			finished: false,
+		}
+	}
+
+	fn _finished(index: usize) -> ProgressEvent {
+		ProgressEvent {
+			finished: true,
+			.._event(index, Stage::Extract, 0, 0)
+		}
 	}
 
 	#[test]
 	fn draws_at_exact_width_boundaries() {
-		let row = _row();
-		let tails = indoc! {r#"
+		let mut subject_row = _row();
+		subject_row.subject = "rustup".to_owned();
+		subject_row.total = 0;
+		let mut sizeless_row = _row();
+		sizeless_row.subject = "rustc".to_owned();
+		sizeless_row.done = 0;
+		sizeless_row.total = 0;
+		let rows = [_row(), subject_row, sizeless_row];
+		let columns_108 = indoc! {r#"
 		downloading  [##########----------]       1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
+		downloading  rustup                               1.0 MiB     6.0 MiB/s
+		downloading  rustc
+		"#};
+		let columns_96 = indoc! {r#"
 		downloading  [#####-----]       1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
-		downloading  [#####-----]       1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
+		downloading  rustup                     1.0 MiB     6.0 MiB/s
+		downloading  rustc
+		"#};
+		let columns_80 = indoc! {r#"
 		downloading        1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
-		downloading        1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
+		downloading                1.0 MiB     6.0 MiB/s
+		downloading  rustc
+		"#};
+		let columns_60 = indoc! {r#"
 		downloading        1.0 MiB/2.0 MiB
-		downloading        1.0 MiB/2.0 MiB
+		downloading                1.0 MiB
+		downloading  rustc
+		"#};
+		let columns_narrow = indoc! {r#"
+		downloading
 		downloading
 		downloading
 		"#};
 		let cases = [
-			(108, "github:owner/repo v1.2.3"),
-			(107, "github:owner/repo v1.2.3"),
-			(96, "github:owner/repo v1.2.3"),
-			(95, "github:owner/repo v1.2.3"),
-			(80, "github:owner/repo v1.2…"),
-			(79, "github:owner/repo v1.2.3"),
-			(60, "github:owner/repo v1.2.3"),
-			(59, "github:owner/repo v1.2.3"),
-			(36, "github:owner/repo v1.2…"),
+			(108, "github:owner/repo@v1.2.3", columns_108),
+			(107, "github:owner/repo@v1.2.3", columns_96),
+			(96, "github:owner/repo@v1.2.3", columns_96),
+			(95, "github:owner/repo@v1.2.3", columns_80),
+			(80, "github:owner/repo@v1.2…", columns_80),
+			(79, "github:owner/repo@v1.2.3", columns_60),
+			(60, "github:owner/repo@v1.2.3", columns_60),
+			(59, "github:owner/repo@v1.2.3", columns_narrow),
+			(36, "github:owner/repo@v1.2…", columns_narrow),
 		];
-		for ((width, label), tail) in cases.into_iter().zip(tails.lines()) {
-			let label_width = width - tail.len() - 2;
-			let line = draw_row(&row, width);
-			assert_eq!(line, format!("{label:<label_width$}  {tail}"), "width {width}");
-			assert_eq!(line.chars().count(), width, "line width {width}");
+		for (width, label, tails) in cases {
+			let tails = tails.lines().collect::<Vec<_>>();
+			// every row shares the label width of the row with a total
+			let label_width = width - tails[0].len() - 2;
+			for (row, tail) in rows.iter().zip(tails) {
+				let line = draw_row(row, width);
+				assert_eq!(line, format!("{label:<label_width$}  {tail}"), "width {width}");
+			}
 		}
 	}
 
 	#[test]
 	fn draws_header_first_and_index_order() {
 		let mut state = State::new(vec![
-			"github:owner/zero v1".to_owned(),
-			"github:owner/one v1".to_owned(),
-			"github:owner/two v1".to_owned(),
+			"github:owner/zero@v1".to_owned(),
+			"github:owner/one@v1".to_owned(),
+			"github:owner/two@v1".to_owned(),
 		]);
 		let total = 1000;
 		let t0 = Instant::now();
@@ -420,21 +539,27 @@ mod draw_tests {
 		let lines = draw(&state, 80, 24);
 		assert_eq!(lines.len(), 3);
 		assert_eq!(lines[0], "0/3");
-		assert!(lines[1].starts_with("github:owner/zero v1"));
-		assert!(lines[2].starts_with("github:owner/two v1"));
-		assert!(lines.iter().all(|line| !line.contains("github:owner/one v1")));
-		// extraction completion removes tool 0 and increments done
-		state.update(_event(0, Stage::Extract, total, total), t0 + Duration::from_secs(1));
+		assert!(lines[1].starts_with("github:owner/zero@v1"));
+		assert!(lines[2].starts_with("github:owner/two@v1"));
+		assert!(lines.iter().all(|line| !line.contains("github:owner/one@v1")));
+		// finishing tool 0 removes it and increments done
+		state.update(_finished(0), t0 + Duration::from_secs(1));
 		let lines = draw(&state, 80, 24);
 		assert_eq!(lines.len(), 2);
 		assert_eq!(lines[0], "1/3");
-		assert!(lines[1].starts_with("github:owner/two v1"));
-		assert!(lines.iter().all(|line| !line.contains("github:owner/zero v1")));
+		assert!(lines[1].starts_with("github:owner/two@v1"));
+		assert!(lines.iter().all(|line| !line.contains("github:owner/zero@v1")));
+		// finishing tool 1 without a row still counts it
+		state.update(_finished(1), t0 + Duration::from_secs(2));
+		let lines = draw(&state, 80, 24);
+		assert_eq!(lines.len(), 2);
+		assert_eq!(lines[0], "2/3");
+		assert!(lines[1].starts_with("github:owner/two@v1"));
 	}
 
 	#[test]
 	fn draws_capped_rows_and_hidden_count() {
-		let mut state = State::new((0..5).map(|index| format!("github:owner/{index} v1")).collect());
+		let mut state = State::new((0..5).map(|index| format!("github:owner/{index}@v1")).collect());
 		let total = 1000;
 		let t0 = Instant::now();
 		// start all five tools
@@ -445,8 +570,8 @@ mod draw_tests {
 		let lines = draw(&state, 80, 5);
 		assert_eq!(lines.len(), 4);
 		assert_eq!(lines[0], "0/5");
-		assert!(lines[1].starts_with("github:owner/0 v1"));
-		assert!(lines[2].starts_with("github:owner/1 v1"));
+		assert!(lines[1].starts_with("github:owner/0@v1"));
+		assert!(lines[2].starts_with("github:owner/1@v1"));
 		assert_eq!(lines[3], "+3 more");
 		// three lines fit only the header and the hidden row count
 		assert_eq!(draw(&state, 80, 3), ["0/5", "+5 more"]);
@@ -460,22 +585,36 @@ mod state_tests {
 	use super::*;
 
 	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
-		ProgressEvent { index, stage, done, total }
+		ProgressEvent {
+			index,
+			stage,
+			subject: String::new(),
+			done,
+			total,
+			finished: false,
+		}
 	}
 
 	fn _assert_rate(rate: f64, expected: f64) {
 		assert!((rate - expected).abs() < 1e-6, "expected {expected} B/s, got {rate}");
 	}
 
+	fn _finished(index: usize) -> ProgressEvent {
+		ProgressEvent {
+			finished: true,
+			.._event(index, Stage::Extract, 0, 0)
+		}
+	}
+
 	#[test]
 	fn tracks_one_tool_through_both_stages() {
-		let mut state = State::new(vec!["github:owner/repo v1.2.3".to_owned()]);
+		let mut state = State::new(vec!["github:owner/repo@v1.2.3".to_owned()]);
 		let total = 2000;
 		let t0 = Instant::now();
 		// create the download row
 		state.update(_event(0, Stage::Download, 0, total), t0);
 		let row = state.rows().next().unwrap();
-		assert_eq!(row.label, "github:owner/repo v1.2.3");
+		assert_eq!(row.label, "github:owner/repo@v1.2.3");
 		assert_eq!(row.stage, Stage::Download);
 		assert_eq!(row.done, 0);
 		assert_eq!(row.total, total);
@@ -508,8 +647,8 @@ mod state_tests {
 		let row = state.rows().next().unwrap();
 		assert_eq!(row.done, 500);
 		_assert_rate(row.rate, 500.0);
-		// extraction completion removes the row
-		state.update(_event(0, Stage::Extract, total, total), t0 + Duration::from_secs(6));
+		// finishing removes the row
+		state.update(_finished(0), t0 + Duration::from_secs(6));
 		assert!(state.rows().next().is_none());
 		let header = state.header();
 		assert_eq!(header.done, 1);
@@ -520,7 +659,7 @@ mod state_tests {
 
 	#[test]
 	fn splits_header_rates_by_stage() {
-		let mut state = State::new(vec!["github:owner/download v1".to_owned(), "github:owner/extract v1".to_owned()]);
+		let mut state = State::new(vec!["github:owner/download@v1".to_owned(), "github:owner/extract@v1".to_owned()]);
 		let total = 2000;
 		let t0 = Instant::now();
 		// tool 0 downloads and tool 1 extracts
@@ -535,7 +674,7 @@ mod state_tests {
 		_assert_rate(header.extract_rate, 300.0);
 		assert_eq!(state.rows().count(), 2);
 		// tool 1 completes and leaves the extraction rate empty
-		state.update(_event(1, Stage::Extract, total, total), t0 + Duration::from_secs(2));
+		state.update(_finished(1), t0 + Duration::from_secs(2));
 		let header = state.header();
 		assert_eq!(header.done, 1);
 		assert_eq!(header.total, 2);

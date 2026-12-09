@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::backend::_asset_selection::Target;
 use crate::backend::_backend::ArchiveFormat;
 use crate::backend::python::{self, PythonError, PythonX86_64Level};
-use crate::backend::{github, java, node};
+use crate::backend::{github, java, node, rust};
 use crate::config::loader::ConfigFile;
 use crate::tools::archive::ResolvedAsset;
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity};
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 	match std::fs::read_to_string(path) {
@@ -25,7 +25,7 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 			for tool in &mut lock.tools {
 				match tool {
 					LockedTool::Github(lock) => lock.identity.full_name.make_ascii_lowercase(),
-					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Python(_) => {}
+					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Python(_) | LockedTool::Rust(_) => {}
 				}
 			}
 			Ok(lock)
@@ -156,6 +156,10 @@ impl Locks {
 			let mut tool_by_install_path: HashMap<PathBuf, (&PathBuf, &LockedTool)> = HashMap::new();
 			for (lock_path, lock) in &self.lock_by_path {
 				for tool in &lock.tools {
+					// rust toolchains share one folder by design so they never collide
+					if matches!(tool, LockedTool::Rust(_)) {
+						continue;
+					}
 					// a hand-edited lock can hold backslashes, and they nest the path on windows
 					let install_path = tool.install_path(target);
 					if !_valid_install_path(&install_path) {
@@ -212,6 +216,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 			LockedTool::Java(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Node(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Python(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
+			LockedTool::Rust(_) => Vec::new(),
 		};
 		for &(integrity, targets) in &assets {
 			if targets.is_empty() {
@@ -238,7 +243,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 					.find(|key| !seen.insert(*key))
 					.map(|(target, _)| target)
 			}
-			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) => {
+			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Rust(_) => {
 				let mut seen = HashSet::new();
 				assets
 					.iter()
@@ -285,6 +290,7 @@ pub(crate) enum LockedTool {
 	Java(JavaLock),
 	Node(NodeLock),
 	Python(PythonLock),
+	Rust(RustLock),
 }
 
 impl LockedTool {
@@ -294,6 +300,7 @@ impl LockedTool {
 			Self::Java(lock) => Identity::Java(lock.identity.clone()),
 			Self::Node(lock) => Identity::Node(lock.identity.clone()),
 			Self::Python(lock) => Identity::Python(lock.identity.clone()),
+			Self::Rust(lock) => Identity::Rust(lock.identity.clone()),
 		}
 	}
 
@@ -303,6 +310,7 @@ impl LockedTool {
 			Self::Java(lock) => &lock.version,
 			Self::Node(lock) => &lock.version,
 			Self::Python(lock) => &lock.version,
+			Self::Rust(lock) => &lock.version,
 		}
 	}
 
@@ -312,6 +320,14 @@ impl LockedTool {
 			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
 			Self::Python(lock) => python::install_path(target, lock.identity.variant, lock.identity.x86_64_level, &lock.version, &lock.build),
+			Self::Rust(_) => rust::install_path(),
+		}
+	}
+
+	pub(crate) fn installer(&self) -> Installer {
+		match self {
+			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => Installer::Archive,
+			Self::Rust(_) => Installer::Rustup,
 		}
 	}
 
@@ -342,11 +358,20 @@ impl LockedTool {
 				format: asset.format,
 				integrity: asset.integrity,
 			}),
+			// rustup downloads the toolchain so there is nothing to fetch
+			Self::Rust(_) => None,
 		};
 		asset.ok_or_else(|| LockError::NoAsset {
 			target,
 			version: self.version().to_owned(),
 		})
+	}
+
+	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
+		match self {
+			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => BTreeMap::new(),
+			Self::Rust(lock) => rust::env(install_dir, &lock.version),
+		}
 	}
 }
 
@@ -363,8 +388,15 @@ impl fmt::Display for LockedTool {
 			Self::Java(lock) => write!(f, "core:java@{}-{}", lock.identity.distribution, lock.version),
 			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
 			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
+			Self::Rust(lock) => write!(f, "core:rust@{}", lock.version),
 		}
 	}
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Installer {
+	Archive,
+	Rustup,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -402,6 +434,14 @@ pub(crate) struct PythonLock {
 	pub(crate) build: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
 	pub(crate) assets: Vec<PythonAsset>,
+}
+
+// rustup downloads and verifies the toolchain so the lock holds no assets
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct RustLock {
+	#[serde(flatten)]
+	pub(crate) identity: RustIdentity,
+	pub(crate) version: String,
 }
 
 // supported integrity algorithms and their hex digest lengths

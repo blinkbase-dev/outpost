@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
 use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
+use crate::backend::rust::RustProfile;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpec {
@@ -13,6 +14,7 @@ pub(crate) enum ToolSpec {
 	Java(JavaSpec),
 	Node(NodeSpec),
 	Python(PythonSpec),
+	Rust(RustSpec),
 }
 
 impl ToolSpec {
@@ -57,6 +59,13 @@ impl ToolSpec {
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Python(PythonSpec { variant, version })
 			}
+			ToolKey::Rust => {
+				let version = version
+					.map(parse_rust_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
+				Self::Rust(RustSpec { version })
+			}
 		})
 	}
 
@@ -76,6 +85,7 @@ impl ToolSpec {
 			(Self::Python(spec), Identity::Python(identity)) => {
 				spec.variant == identity.variant && spec.version.as_ref().is_none_or(|version| version == &identity.requested)
 			}
+			(Self::Rust(spec), Identity::Rust(identity)) => spec.version.as_ref().is_none_or(|version| version == &identity.requested),
 			_ => false,
 		}
 	}
@@ -105,12 +115,18 @@ pub(crate) struct PythonSpec {
 	version: Option<Version>,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct RustSpec {
+	version: Option<Version>,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Identity {
 	Github(GithubIdentity),
 	Java(JavaIdentity),
 	Node(NodeIdentity),
 	Python(PythonIdentity),
+	Rust(RustIdentity),
 }
 
 impl Identity {
@@ -122,6 +138,7 @@ impl Identity {
 			Self::Java(_) => "core:java".to_owned(),
 			Self::Node(_) => "core:node".to_owned(),
 			Self::Python(_) => "core:python".to_owned(),
+			Self::Rust(_) => "core:rust".to_owned(),
 		}
 	}
 
@@ -141,6 +158,7 @@ impl Identity {
 			(Self::Java(_), Self::Java(_)) => true,
 			(Self::Node(_), Self::Node(_)) => true,
 			(Self::Python(_), Self::Python(_)) => true,
+			(Self::Rust(_), Self::Rust(_)) => true,
 			_ => false,
 		}
 	}
@@ -159,6 +177,7 @@ impl fmt::Display for Identity {
 			Self::Java(identity) => write!(f, "core:java@{}", identity.requested.display_with_lane(&format!("{}-", identity.distribution))),
 			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
 			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
+			Self::Rust(identity) => write!(f, "core:rust@{}", identity.requested),
 		}
 	}
 }
@@ -189,12 +208,22 @@ pub(crate) struct PythonIdentity {
 	pub(crate) requested: Version,
 }
 
+// the profile, components and targets change what gets installed so they are part of the identity
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct RustIdentity {
+	pub(crate) profile: RustProfile,
+	pub(crate) components: Vec<String>,
+	pub(crate) targets: Vec<String>,
+	pub(crate) requested: Version,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ToolKey {
 	Github { full_name: String },
 	Java,
 	Node,
 	Python { variant: PythonVariant },
+	Rust,
 }
 
 impl ToolKey {
@@ -221,6 +250,7 @@ impl ToolKey {
 				name if let Some(variant) = name.strip_prefix("python+") => Ok(Self::Python {
 					variant: variant.parse().map_err(|()| ToolKeyError::InvalidVariant)?,
 				}),
+				"rust" => Ok(Self::Rust),
 				_ => Err(ToolKeyError::UnsupportedCoreTool(name.to_owned())),
 			},
 			_ => Err(ToolKeyError::UnsupportedBackend(backend.to_owned())),
@@ -250,6 +280,14 @@ pub(crate) fn parse_plain_version(input: &str) -> Result<Version, ParseVersionEr
 		(lane, _) if !lane.is_empty() => Err(ParseVersionError::UnexpectedLane),
 		(_, Some(version)) => Ok(version),
 		(_, None) => Err(ParseVersionError::EmptyVersion),
+	}
+}
+
+// channels such as stable and nightly-2026-12-01 are whole versions, not lanes
+pub(crate) fn parse_rust_version(input: &str) -> Result<Version, ParseVersionError> {
+	match Version::parse(input) {
+		Version::Exact(value) if value.is_empty() => Err(ParseVersionError::EmptyVersion),
+		version => Ok(version),
 	}
 }
 

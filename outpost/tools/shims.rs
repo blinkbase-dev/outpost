@@ -8,7 +8,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use super::catalog::PinnedInstalls;
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
-use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, PythonShim, ShimEntry, State, StateError};
+use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, PythonShim, RustShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -107,7 +107,7 @@ fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) ->
 				specified = true;
 				patterns.extend(exposed.iter().map(|pattern| (request, pattern.as_str())));
 			}
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => {}
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => {}
 		}
 	}
 	specified.then_some(patterns)
@@ -321,6 +321,14 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 							binary: binary.to_path_buf(),
 						}));
 					}
+					LockedTool::Rust(lock) => {
+						shims.entry(name.clone()).or_default().push(ShimEntry::Rust(RustShim {
+							identity: lock.identity.clone(),
+							version: lock.version.clone(),
+							install_path: install_path.to_path_buf(),
+							binary: binary.to_path_buf(),
+						}));
+					}
 				}
 			}
 		}
@@ -354,7 +362,7 @@ fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(Glo
 	for request in requests {
 		let rename_shims = match &request.tool {
 			RequestedTool::Github(req) => req.rename_shims.as_ref(),
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) => None,
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => None,
 		};
 		let Some(rename_shims) = rename_shims else {
 			continue;

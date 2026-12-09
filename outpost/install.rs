@@ -1,7 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures_util::future::join_all;
+use rayon::{ThreadPool, ThreadPoolBuilder};
 use reqwest::Client;
 use tokio::sync::Semaphore;
 
@@ -9,9 +11,10 @@ use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
 use crate::backend::python::{PythonBackend, PythonOptions};
+use crate::backend::rust::{self, RustBackend, RustOptions};
 use crate::config::{loader, locate, state};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, LockTarget, LockedTool, Locks};
+use crate::tools::lock::{self, Installer, LockTarget, LockedTool, Locks};
 use crate::tools::resolution_cache::ResolutionCache;
 use crate::tools::tool_request::{self, ToolRequest};
 use crate::tools::tool_spec::Identity;
@@ -79,19 +82,31 @@ pub(crate) fn install() -> Result<(), Error> {
 		return Err(messages.join("\n").into());
 	}
 	// install tools missing from disk
-	let missing = _missing_installs(&locks, &writable_locks, target, tools_dir);
-	let installs = if missing.is_empty() {
-		Vec::new()
-	} else {
-		let (bar, sink) = _progress_bar(&missing);
-		let installs = runtime.block_on(archive::install_parallel(&missing, target, http, downloads_dir, tools_dir, sink))?;
-		drop(bar);
-		installs
-	};
+	let catalog = Catalog::new(target, &locks, &requests);
+	let missing = _missing_installs(&catalog, &writable_locks, tools_dir);
+	let semaphore = Arc::new(Semaphore::new(8));
+	let pool = Arc::new(ThreadPoolBuilder::new().build()?);
+	let (bar, offsets) = _progress_bar(&missing);
+	let installers = missing.iter().map(|(installer, tools)| {
+		_install(
+			*installer,
+			tools,
+			&catalog,
+			&http,
+			&semaphore,
+			&pool,
+			downloads_dir,
+			tools_dir,
+			&bar,
+			offsets[installer],
+		)
+	});
+	let installs = runtime.block_on(join_all(installers));
+	drop(bar);
 	drop(runtime);
 	let mut installed_paths = Vec::new();
 	let mut install_err = Vec::new();
-	for (tool, result) in missing.iter().zip(installs) {
+	for (&(_, tool), result) in missing.values().flatten().zip(installs.into_iter().flatten()) {
 		match result {
 			Ok(()) => {
 				let install_path = tool.install_path(target);
@@ -102,7 +117,6 @@ pub(crate) fn install() -> Result<(), Error> {
 		}
 	}
 	// index binaries of new installs and rebuild every shim so config changes apply
-	let catalog = Catalog::new(target, &locks, &requests);
 	let pinned_installs = catalog.pinned_installs();
 	shims::index_binaries_at(&mut state, tools_dir, pinned_installs, Some(installed_paths.as_slice()))?;
 	let index_err = shims::index_shims(&mut state, pinned_installs).err();
@@ -152,6 +166,7 @@ async fn resolve_parallel(
 	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()));
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()));
 	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()));
+	let rust_backend = Arc::new(RustBackend::new(http.clone(), RustOptions::from_process()));
 	for (index, identity) in identities.into_iter().enumerate() {
 		if let Some(resolution) = cache.get(&identity) {
 			// a cache hit starts and finishes at once
@@ -174,6 +189,7 @@ async fn resolve_parallel(
 		let java_backend = Arc::clone(&java_backend);
 		let node_backend = Arc::clone(&node_backend);
 		let python_backend = Arc::clone(&python_backend);
+		let rust_backend = Arc::clone(&rust_backend);
 		let progress = Arc::clone(&progress);
 		handles.push(tokio::spawn(async move {
 			let permit = semaphore.acquire_owned().await;
@@ -192,6 +208,7 @@ async fn resolve_parallel(
 					Identity::Java(identity) => java_backend.resolve(identity).await.map(LockedTool::Java).map_err(Error::from),
 					Identity::Node(identity) => node_backend.resolve(identity).await.map(LockedTool::Node).map_err(Error::from),
 					Identity::Python(identity) => python_backend.resolve(identity).await.map(LockedTool::Python).map_err(Error::from),
+					Identity::Rust(identity) => rust_backend.resolve(identity).await.map(LockedTool::Rust).map_err(Error::from),
 				},
 				Err(error) => Err(error.into()),
 			};
@@ -248,24 +265,81 @@ fn _progress_list(identities: &[Identity]) -> (Arc<progress_list::ProgressList>,
 	(list, sink)
 }
 
-fn _progress_bar(tools: &[&LockedTool]) -> (Arc<progress::ProgressBar>, archive::ProgressFn) {
-	let labels = tools.iter().map(ToString::to_string).collect::<Vec<_>>();
+fn _progress_bar(missing: &BTreeMap<Installer, Vec<(&PathBuf, &LockedTool)>>) -> (Arc<progress::ProgressBar>, BTreeMap<Installer, usize>) {
+	let labels = missing.values().flatten().map(|(_, tool)| tool.to_string()).collect::<Vec<_>>();
 	let bar = Arc::new(progress::ProgressBar::new(labels));
-	let sink: archive::ProgressFn = {
-		let bar = Arc::clone(&bar);
-		Arc::new(move |event| {
-			bar.record(progress::ProgressEvent {
-				index: event.index,
-				stage: match event.stage {
-					archive::Stage::Download => progress::Stage::Download,
-					archive::Stage::Extract => progress::Stage::Extract,
-				},
-				done: event.done,
-				total: event.total,
+	let mut start = 0;
+	let mut offsets = BTreeMap::new();
+	for (installer, tools) in missing {
+		// shift each installer's rows past the earlier installers
+		offsets.insert(*installer, start);
+		start += tools.len();
+	}
+	(bar, offsets)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn _install<'a>(
+	installer: Installer,
+	tools: &[(&'a PathBuf, &'a LockedTool)],
+	catalog: &Catalog<'a>,
+	http: &Client,
+	semaphore: &Arc<Semaphore>,
+	pool: &Arc<ThreadPool>,
+	downloads_dir: &Path,
+	tools_dir: &Path,
+	bar: &Arc<progress::ProgressBar>,
+	offset: usize,
+) -> Vec<Result<(), Error>> {
+	let target = catalog.target();
+	let bar = Arc::clone(bar);
+	match installer {
+		Installer::Archive => {
+			let progress: archive::ArchiveProgressFn = Arc::new(move |event| {
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					stage: match event.stage {
+						archive::ArchiveStage::Download => progress::Stage::Download,
+						archive::ArchiveStage::Extract => progress::Stage::Extract,
+					},
+					subject: String::new(),
+					done: event.done,
+					total: event.total,
+					finished: event.finished,
+				})
 			});
-		})
-	};
-	(bar, sink)
+			archive::install_parallel(tools, target, http, semaphore, pool, downloads_dir, tools_dir, progress).await
+		}
+		Installer::Rustup => {
+			let progress: rust::RustProgressFn = Arc::new(move |event| {
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					stage: match event.stage {
+						rust::RustStage::Download => progress::Stage::Download,
+						rust::RustStage::Install => progress::Stage::Install,
+					},
+					subject: event.component,
+					done: event.done,
+					total: event.total,
+					finished: event.finished,
+				})
+			});
+			let no_env = BTreeMap::new();
+			let tools: Vec<(&LockedTool, &BTreeMap<String, String>)> = tools
+				.iter()
+				.map(|&(lock_path, tool)| {
+					let requests = catalog.requests_for(lock_path, tool.identity());
+					(tool, requests.first().map_or(&no_env, |request| &request.env))
+				})
+				.collect();
+			RustBackend::new(http.clone(), RustOptions::from_process())
+				.install_toolchains(&tools, target, semaphore, pool, downloads_dir, tools_dir, progress)
+				.await
+				.into_iter()
+				.map(|result| result.map_err(Into::into))
+				.collect()
+		}
+	}
 }
 
 fn _update_lock_entries(locks: &mut Locks, unpinned: &[(Identity, Vec<&ToolRequest>)], resolved: &[Result<LockedTool, Error>], requests: &[ToolRequest]) {
@@ -282,17 +356,27 @@ fn _update_lock_entries(locks: &mut Locks, unpinned: &[(Identity, Vec<&ToolReque
 	locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
 }
 
-fn _missing_installs<'a>(locks: &'a Locks, writable_locks: &[&PathBuf], target: LockTarget, tools_dir: &Path) -> Vec<&'a LockedTool> {
+fn _missing_installs<'a>(catalog: &Catalog<'a>, writable_locks: &[&'a PathBuf], tools_dir: &Path) -> BTreeMap<Installer, Vec<(&'a PathBuf, &'a LockedTool)>> {
+	let target = catalog.target();
 	let mut seen = HashSet::new();
-	let mut missing = Vec::new();
-	for lock_path in writable_locks {
-		let Some(lock) = locks.lock(lock_path) else {
+	let mut missing: BTreeMap<Installer, Vec<(&'a PathBuf, &'a LockedTool)>> = BTreeMap::new();
+	for &lock_path in writable_locks {
+		let Some(lock) = catalog.locks().lock(lock_path) else {
 			continue;
 		};
 		for tool in &lock.tools {
 			let install_path = tool.install_path(target);
-			if seen.insert(install_path.clone()) && !tools_dir.join(&install_path).exists() {
-				missing.push(tool);
+			let installer = tool.installer();
+			// rust entries share one folder, so the duplicate check would keep only the first
+			if installer == Installer::Archive && !seen.insert(install_path.clone()) {
+				continue;
+			}
+			let installed = match tool {
+				LockedTool::Rust(lock) => rust::toolchain_installed(&tools_dir.join(&install_path), lock, target),
+				_ => tools_dir.join(&install_path).exists(),
+			};
+			if !installed {
+				missing.entry(installer).or_default().push((lock_path, tool));
 			}
 		}
 	}
@@ -340,7 +424,9 @@ mod missing_installs_tests {
 	fn treats_shared_install_path_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.0.0"]);
 		let locks = _locks(vec![_locked("latest", "v1.0.0", Vec::new()), _locked("1.0.0", "v1.0.0", Vec::new())]);
-		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
+		let lock_path = PathBuf::from("outpost.lock");
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]);
+		let missing = _missing_installs(&catalog, &[&lock_path], tools.path());
 		assert!(missing.is_empty());
 	}
 
@@ -348,7 +434,9 @@ mod missing_installs_tests {
 	fn treats_tool_with_existing_directory_as_installed() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
-		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
+		let lock_path = PathBuf::from("outpost.lock");
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]);
+		let missing = _missing_installs(&catalog, &[&lock_path], tools.path());
 		assert!(missing.is_empty());
 	}
 
@@ -356,17 +444,21 @@ mod missing_installs_tests {
 	fn treats_tool_with_missing_directory_as_not_installed() {
 		let tools = _tools_dir(&[]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new())]);
-		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
-		assert_eq!(missing.len(), 1);
+		let lock_path = PathBuf::from("outpost.lock");
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]);
+		let missing = _missing_installs(&catalog, &[&lock_path], tools.path());
+		assert_eq!(missing[&Installer::Archive].len(), 1);
 	}
 
 	#[test]
 	fn treats_mixed_batch_as_partially_missing() {
 		let tools = _tools_dir(&["github_owner_repo/1.2.3"]);
 		let locks = _locks(vec![_locked("1.2.3", "v1.2.3", Vec::new()), _locked("2.0.0", "v2.0.0", Vec::new())]);
-		let missing = _missing_installs(&locks, &[&PathBuf::from("outpost.lock")], LockTarget::X86_64LinuxGnu, tools.path());
-		assert_eq!(missing.len(), 1);
-		assert_eq!(missing[0].version(), "v2.0.0");
+		let lock_path = PathBuf::from("outpost.lock");
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &[]);
+		let missing = _missing_installs(&catalog, &[&lock_path], tools.path());
+		assert_eq!(missing[&Installer::Archive].len(), 1);
+		assert_eq!(missing[&Installer::Archive][0].1.version(), "v2.0.0");
 	}
 }
 

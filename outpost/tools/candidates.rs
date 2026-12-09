@@ -340,6 +340,7 @@ mod tests {
 				RequestedTool::Java(_) => "core:java",
 				RequestedTool::Node(_) => "core:node",
 				RequestedTool::Python(_) => "core:python",
+				RequestedTool::Rust(_) => "core:rust",
 			})
 			.collect();
 		assert_eq!(names, vec!["o/inner", "o/outer", "o/dev", "o/prod", "o/base"]);
