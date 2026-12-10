@@ -413,26 +413,8 @@ mod screen_tests {
 	use std::time::Duration;
 
 	use super::*;
+	use crate::ui::_fixtures::{bar_event, bar_finished};
 	use crate::ui::_screen::FakeScreen;
-
-	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
-		ProgressEvent {
-			index,
-			component: None,
-			stage,
-			subject: String::new(),
-			done,
-			total,
-			finished: false,
-		}
-	}
-
-	fn _finished(index: usize) -> ProgressEvent {
-		ProgressEvent {
-			finished: true,
-			.._event(index, Stage::Extract, 0, 0)
-		}
-	}
 
 	fn _assert_downloading(line: &str, label: &str) {
 		assert!(line.starts_with(label), "expected {label}, got {line:?}");
@@ -446,9 +428,9 @@ mod screen_tests {
 		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::ZERO);
 		let total = 1000;
 		// start both downloads and finish extracting tool 0
-		bar.record(_event(0, Stage::Download, 0, total));
-		bar.record(_event(1, Stage::Download, 0, total));
-		bar.record(_finished(0));
+		bar.record(bar_event(0, Stage::Download, 0, total));
+		bar.record(bar_event(1, Stage::Download, 0, total));
+		bar.record(bar_finished(0));
 		let frames = screen.frames();
 		assert_eq!(frames.len(), 3);
 		// starting tool 0 draws the header and its row
@@ -477,9 +459,9 @@ mod screen_tests {
 		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::MAX);
 		let total = 1000;
 		// carry tool 0 through both stages
-		bar.record(_event(0, Stage::Download, 0, total));
-		bar.record(_event(0, Stage::Download, total, total));
-		bar.record(_finished(0));
+		bar.record(bar_event(0, Stage::Download, 0, total));
+		bar.record(bar_event(0, Stage::Download, total, total));
+		bar.record(bar_finished(0));
 		assert!(screen.frames().is_empty(), "drew {:?}", screen.frames());
 		// drop clears no lines and flushes once
 		drop(bar);
@@ -494,6 +476,7 @@ mod draw_tests {
 	use indoc::indoc;
 
 	use super::*;
+	use crate::ui::_fixtures::{bar_event, bar_finished};
 
 	fn _row() -> Row {
 		Row {
@@ -505,25 +488,6 @@ mod draw_tests {
 			rate: 6.0 * 1024.0 * 1024.0,
 			last_update: Instant::now(),
 			finished: false,
-		}
-	}
-
-	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
-		ProgressEvent {
-			index,
-			component: None,
-			stage,
-			subject: String::new(),
-			done,
-			total,
-			finished: false,
-		}
-	}
-
-	fn _finished(index: usize) -> ProgressEvent {
-		ProgressEvent {
-			finished: true,
-			.._event(index, Stage::Extract, 0, 0)
 		}
 	}
 
@@ -594,8 +558,8 @@ mod draw_tests {
 		let total = 1000;
 		let t0 = Instant::now();
 		// start tools 0 and 2 and leave tool 1 inactive
-		state.update(_event(0, Stage::Download, 0, total), t0);
-		state.update(_event(2, Stage::Download, 0, total), t0);
+		state.update(bar_event(0, Stage::Download, 0, total), t0);
+		state.update(bar_event(2, Stage::Download, 0, total), t0);
 		let lines = draw(&state, 80, 24);
 		assert_eq!(lines.len(), 3);
 		assert_eq!(lines[0], "0/3");
@@ -603,14 +567,14 @@ mod draw_tests {
 		assert!(lines[2].starts_with("github:owner/two@v1"));
 		assert!(lines.iter().all(|line| !line.contains("github:owner/one@v1")));
 		// finishing tool 0 removes it and increments done
-		state.update(_finished(0), t0 + Duration::from_secs(1));
+		state.update(bar_finished(0), t0 + Duration::from_secs(1));
 		let lines = draw(&state, 80, 24);
 		assert_eq!(lines.len(), 2);
 		assert_eq!(lines[0], "1/3");
 		assert!(lines[1].starts_with("github:owner/two@v1"));
 		assert!(lines.iter().all(|line| !line.contains("github:owner/zero@v1")));
 		// finishing tool 1 without a row still counts it
-		state.update(_finished(1), t0 + Duration::from_secs(2));
+		state.update(bar_finished(1), t0 + Duration::from_secs(2));
 		let lines = draw(&state, 80, 24);
 		assert_eq!(lines.len(), 2);
 		assert_eq!(lines[0], "2/3");
@@ -624,7 +588,7 @@ mod draw_tests {
 		let t0 = Instant::now();
 		// start all five tools
 		for index in 0..5 {
-			state.update(_event(index, Stage::Download, 0, total), t0);
+			state.update(bar_event(index, Stage::Download, 0, total), t0);
 		}
 		// a height of five draws four lines: the header, two rows, and the count
 		let lines = draw(&state, 80, 5);
@@ -643,28 +607,10 @@ mod state_tests {
 	use std::time::{Duration, Instant};
 
 	use super::*;
-
-	fn _event(index: usize, stage: Stage, done: u64, total: u64) -> ProgressEvent {
-		ProgressEvent {
-			index,
-			component: None,
-			stage,
-			subject: String::new(),
-			done,
-			total,
-			finished: false,
-		}
-	}
+	use crate::ui::_fixtures::{bar_event, bar_finished};
 
 	fn _assert_rate(rate: f64, expected: f64) {
 		assert!((rate - expected).abs() < 1e-6, "expected {expected} B/s, got {rate}");
-	}
-
-	fn _finished(index: usize) -> ProgressEvent {
-		ProgressEvent {
-			finished: true,
-			.._event(index, Stage::Extract, 0, 0)
-		}
 	}
 
 	#[test]
@@ -673,7 +619,7 @@ mod state_tests {
 		let total = 2000;
 		let t0 = Instant::now();
 		// create the download row
-		state.update(_event(0, Stage::Download, 0, total), t0);
+		state.update(bar_event(0, Stage::Download, 0, total), t0);
 		let row = &state.rows[&0];
 		assert_eq!(row.label, "github:owner/repo@v1.2.3");
 		assert_eq!(row.stage, Stage::Download);
@@ -681,35 +627,35 @@ mod state_tests {
 		assert_eq!(row.total, total);
 		_assert_rate(row.rate, 0.0);
 		// samples are one second apart, so each rate is a byte delta
-		state.update(_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
+		state.update(bar_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
 		let row = &state.rows[&0];
 		assert_eq!(row.done, 500);
 		_assert_rate(row.rate, 500.0);
 		// the exponential average smooths the next sample
-		state.update(_event(0, Stage::Download, 1500, total), t0 + Duration::from_secs(2));
+		state.update(bar_event(0, Stage::Download, 1500, total), t0 + Duration::from_secs(2));
 		let row = &state.rows[&0];
 		assert_eq!(row.done, 1500);
 		_assert_rate(row.rate, 650.0);
 		// a completed download has no rate
-		state.update(_event(0, Stage::Download, total, total), t0 + Duration::from_secs(3));
+		state.update(bar_event(0, Stage::Download, total, total), t0 + Duration::from_secs(3));
 		let row = &state.rows[&0];
 		assert_eq!(row.stage, Stage::Download);
 		assert_eq!(row.done, total);
 		_assert_rate(row.rate, 0.0);
 		// the stage change resets the row
-		state.update(_event(0, Stage::Extract, 0, total), t0 + Duration::from_secs(4));
+		state.update(bar_event(0, Stage::Extract, 0, total), t0 + Duration::from_secs(4));
 		let row = &state.rows[&0];
 		assert_eq!(row.stage, Stage::Extract);
 		assert_eq!(row.done, 0);
 		assert_eq!(row.total, total);
 		_assert_rate(row.rate, 0.0);
 		// the extraction rate is the byte delta
-		state.update(_event(0, Stage::Extract, 500, total), t0 + Duration::from_secs(5));
+		state.update(bar_event(0, Stage::Extract, 500, total), t0 + Duration::from_secs(5));
 		let row = &state.rows[&0];
 		assert_eq!(row.done, 500);
 		_assert_rate(row.rate, 500.0);
 		// finishing removes the row
-		state.update(_finished(0), t0 + Duration::from_secs(6));
+		state.update(bar_finished(0), t0 + Duration::from_secs(6));
 		assert!(state.rows.is_empty());
 		let header = state.header();
 		assert_eq!(header.done, 1);
@@ -724,10 +670,10 @@ mod state_tests {
 		let total = 2000;
 		let t0 = Instant::now();
 		// tool 0 downloads and tool 1 extracts
-		state.update(_event(0, Stage::Download, 0, total), t0);
-		state.update(_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
-		state.update(_event(1, Stage::Extract, 0, total), t0);
-		state.update(_event(1, Stage::Extract, 300, total), t0 + Duration::from_secs(1));
+		state.update(bar_event(0, Stage::Download, 0, total), t0);
+		state.update(bar_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
+		state.update(bar_event(1, Stage::Extract, 0, total), t0);
+		state.update(bar_event(1, Stage::Extract, 300, total), t0 + Duration::from_secs(1));
 		let header = state.header();
 		assert_eq!(header.done, 0);
 		assert_eq!(header.total, 2);
@@ -735,7 +681,7 @@ mod state_tests {
 		_assert_rate(header.extract_rate, 300.0);
 		assert_eq!(state.rows.len(), 2);
 		// tool 1 completes and leaves the extraction rate empty
-		state.update(_finished(1), t0 + Duration::from_secs(2));
+		state.update(bar_finished(1), t0 + Duration::from_secs(2));
 		let header = state.header();
 		assert_eq!(header.done, 1);
 		assert_eq!(header.total, 2);

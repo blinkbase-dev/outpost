@@ -382,28 +382,13 @@ mod tests {
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
-	use crate::backend::_fixtures::read_or_record;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::{gh_identity, http, read_or_record};
 
 	fn _backend(server: &MockServer) -> GithubBackend {
 		GithubBackend::new(http(), GithubOptions {
 			api_url: server.uri(),
 			..GithubOptions::default()
 		})
-	}
-
-	// the version carries the lane as in a spec, such as cli/1.0
-	fn _identity(full_name: &str, version: &str) -> GithubIdentity {
-		let (lane, version) = Version::parse_with_lane(version);
-		GithubIdentity {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: lane.to_owned(),
-			requested: version.unwrap(),
-		}
 	}
 
 	async fn _cli_latest() -> String {
@@ -466,7 +451,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("cli/cli", "latest")).await.unwrap();
+		let res = backend.resolve(&gh_identity("cli/cli", "latest")).await.unwrap();
 		let release: GithubRelease = serde_json::from_str(&body).unwrap();
 		let locked = |name: &str, targets: &[LockTarget], format: ArchiveFormat| {
 			let asset = release.assets.iter().find(|asset| asset.name == name).unwrap();
@@ -502,7 +487,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("google/magika", "cli-latest")).await.unwrap();
+		let res = backend.resolve(&gh_identity("google/magika", "cli-latest")).await.unwrap();
 		assert_eq!(res.tag_name, "cli-latest");
 	}
 
@@ -524,7 +509,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("google/magika", "cli/latest")).await.unwrap();
+		let res = backend.resolve(&gh_identity("google/magika", "cli/latest")).await.unwrap();
 		assert_eq!(res.tag_name, "cli/v1.1.0");
 		server.verify().await;
 	}
@@ -565,12 +550,12 @@ mod tests {
 			("0.6", "v0.6.4"),
 			("0", "v0.12.0"),
 		] {
-			let res = backend.resolve(&_identity("cli/cli", prefix)).await.unwrap();
+			let res = backend.resolve(&gh_identity("cli/cli", prefix)).await.unwrap();
 			assert_eq!(res.tag_name, expected, "{prefix}");
 		}
 
 		for prefix in ["3", "2.999"] {
-			let error = backend.resolve(&_identity("cli/cli", prefix)).await.err().unwrap();
+			let error = backend.resolve(&gh_identity("cli/cli", prefix)).await.err().unwrap();
 			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{prefix}:\n{error}");
 		}
 	}
@@ -588,17 +573,17 @@ mod tests {
 			.await;
 		let backend = _backend(&server);
 		for (version, expected) in [("cli/1", "cli/v1.1.0"), ("cli/1.0", "cli/v1.0.2"), ("cli/0.1", "cli/v0.1.4")] {
-			let res = backend.resolve(&_identity("google/magika", version)).await.unwrap();
+			let res = backend.resolve(&gh_identity("google/magika", version)).await.unwrap();
 			assert_eq!(res.tag_name, expected, "{version}");
 		}
 		// python releases match their lane but publish no archive
 		for version in ["python-1", "python-0.6"] {
-			let error = backend.resolve(&_identity("google/magika", version)).await.err().unwrap();
+			let error = backend.resolve(&gh_identity("google/magika", version)).await.err().unwrap();
 			assert!(matches!(error, GithubError::NoAsset { .. }), "{version}:\n{error}");
 		}
 
 		for version in ["cli/9", "lib/1", "1"] {
-			let error = backend.resolve(&_identity("google/magika", version)).await.err().unwrap();
+			let error = backend.resolve(&gh_identity("google/magika", version)).await.err().unwrap();
 			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{version}:\n{error}");
 		}
 	}
@@ -618,7 +603,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("cli/cli", "=2.102.1")).await.unwrap();
+		let res = backend.resolve(&gh_identity("cli/cli", "=2.102.1")).await.unwrap();
 		let release: GithubRelease = serde_json::from_str(&body).unwrap();
 		let asset = release.assets.iter().find(|asset| asset.name == "gh_2.102.1_linux_amd64.tar.gz").unwrap();
 		let locked = res.assets.iter().find(|locked| locked.targets.contains(&LockTarget::X86_64LinuxGnu)).unwrap();
@@ -644,7 +629,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("google/magika", "=cli/1.0.2")).await.unwrap();
+		let res = backend.resolve(&gh_identity("google/magika", "=cli/1.0.2")).await.unwrap();
 		assert_eq!(res.tag_name, "cli/v1.0.2");
 	}
 }

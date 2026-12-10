@@ -311,28 +311,8 @@ mod tests {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
+	use crate::backend::_fixtures::{gh_identity, gh_request};
 	use crate::config::loader::Config;
-	use crate::tools::version::Version;
-
-	fn _request(full_name: &str, lane: &str, version: Version) -> ToolRequest {
-		ToolRequest {
-			config_path: PathBuf::from("outpost.toml"),
-			scope: ConfigScope::Project,
-			lock_path: PathBuf::from("outpost.lock"),
-			env: Default::default(),
-			tool: RequestedTool::Github(GithubRequest {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: full_name.to_owned(),
-					lane: lane.to_owned(),
-					requested: version,
-				},
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		}
-	}
 
 	pub(super) fn _config(path: &str, body: &str) -> ConfigFile {
 		ConfigFile {
@@ -357,7 +337,7 @@ mod tests {
 		"github:owner/repo" = "latest"
 		"#};
 		let config = _config("outpost.toml", body);
-		assert_eq!(requests(&[config]).unwrap(), vec![_request("owner/repo", "", Version::Latest)]);
+		assert_eq!(requests(&[config]).unwrap(), vec![gh_request(gh_identity("owner/repo", "latest"))]);
 	}
 
 	#[test]
@@ -367,7 +347,7 @@ mod tests {
 		"github:owner/repo" = "=0.26.0"
 		"#};
 		let config = _config("outpost.toml", body);
-		assert_eq!(requests(&[config]).unwrap(), vec![_request("owner/repo", "", Version::Exact("0.26.0".to_owned()))]);
+		assert_eq!(requests(&[config]).unwrap(), vec![gh_request(gh_identity("owner/repo", "=0.26.0"))]);
 	}
 
 	#[test]
@@ -377,17 +357,13 @@ mod tests {
 		"github:owner/repo" = "=cli/1.2.3"
 		"#};
 		let config = _config("outpost.toml", body);
-		assert_eq!(requests(&[config]).unwrap(), vec![_request(
-			"owner/repo",
-			"cli/",
-			Version::Exact("1.2.3".to_owned())
-		)]);
+		assert_eq!(requests(&[config]).unwrap(), vec![gh_request(gh_identity("owner/repo", "=cli/1.2.3"))]);
 		let body = indoc! {r#"
 		[tools]
 		"github:owner/repo" = "tool-10"
 		"#};
 		let config = _config("outpost.toml", body);
-		assert_eq!(requests(&[config]).unwrap(), vec![_request("owner/repo", "tool-", Version::parse("10"))]);
+		assert_eq!(requests(&[config]).unwrap(), vec![gh_request(gh_identity("owner/repo", "tool-10"))]);
 	}
 
 	#[test]
@@ -397,7 +373,7 @@ mod tests {
 		"github:owner/repo.js" = "latest"
 		"#};
 		let config = _config("outpost.toml", body);
-		assert_eq!(requests(&[config]).unwrap(), vec![_request("owner/repo.js", "", Version::Latest)]);
+		assert_eq!(requests(&[config]).unwrap(), vec![gh_request(gh_identity("owner/repo.js", "latest"))]);
 	}
 
 	#[test]
@@ -408,17 +384,14 @@ mod tests {
 		"github:owner/other" = { version = "=0.26.0", api_url = "http://127.0.0.1:8080", exposed = ["tool", "bin/*"], rename_shims = { "tool_*" = "tool" } }
 		"#};
 		let config = _config("outpost.toml", body);
-		let mut other = _request("owner/other", "", Version::Exact("0.26.0".to_owned()));
+		let mut other = gh_request(gh_identity("owner/other", "=0.26.0"));
 		let RequestedTool::Github(req) = &mut other.tool else {
 			panic!("expected a github request");
 		};
 		req.identity.api_url = "http://127.0.0.1:8080".to_owned();
 		req.exposed = Some(vec!["tool".to_owned(), "bin/*".to_owned()]);
 		req.rename_shims = Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())]));
-		assert_eq!(requests(&[config]).unwrap(), vec![
-			other,
-			_request("owner/repo", "", Version::Exact("0.26.0".to_owned()))
-		]);
+		assert_eq!(requests(&[config]).unwrap(), vec![other, gh_request(gh_identity("owner/repo", "=0.26.0"))]);
 	}
 
 	#[test]
@@ -438,21 +411,15 @@ mod tests {
 		"github:owner/repo" = "1"
 		"#};
 		let nested = _config("project/nested/outpost.toml", nested_body);
-		assert_eq!(requests(&[system, project, nested]).unwrap(), vec![
-			ToolRequest {
-				config_path: PathBuf::from("system/outpost.toml"),
-				.._request("owner/repo", "", Version::parse("1"))
-			},
-			ToolRequest {
-				config_path: PathBuf::from("project/outpost.toml"),
-				.._request("owner/repo", "", Version::parse("2"))
-			},
-			// the same request from another file is still a separate request
-			ToolRequest {
-				config_path: PathBuf::from("project/nested/outpost.toml"),
-				.._request("owner/repo", "", Version::parse("1"))
-			},
-		]);
+		let mut system_request = gh_request(gh_identity("owner/repo", "1"));
+		system_request.config_path = PathBuf::from("system/outpost.toml");
+		let mut project_request = gh_request(gh_identity("owner/repo", "2"));
+		project_request.config_path = PathBuf::from("project/outpost.toml");
+		// the same request from another file is still a separate request
+		let mut nested_request = gh_request(gh_identity("owner/repo", "1"));
+		nested_request.config_path = PathBuf::from("project/nested/outpost.toml");
+		let expected = vec![system_request, project_request, nested_request];
+		assert_eq!(requests(&[system, project, nested]).unwrap(), expected);
 	}
 
 	#[test]

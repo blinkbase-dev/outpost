@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use reqwest::Client;
 use tokio::fs;
 
 use crate::config::loader::ConfigScope;
@@ -35,12 +36,27 @@ where
 	}
 }
 
-pub(crate) fn gh_identity(full_name: &str, requested: &str) -> GithubIdentity {
+pub(crate) fn http() -> Client {
+	Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn progress_events<T: Send + 'static>() -> (Arc<dyn Fn(T) + Send + Sync>, Arc<Mutex<Vec<T>>>) {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let progress: Arc<dyn Fn(T) + Send + Sync> = {
+		let events = Arc::clone(&events);
+		Arc::new(move |event| events.lock().unwrap().push(event))
+	};
+	(progress, events)
+}
+
+pub(crate) fn gh_identity(full_name: &str, version: &str) -> GithubIdentity {
+	let (lane, version) = Version::parse_with_lane(version);
 	GithubIdentity {
 		api_url: String::new(),
 		full_name: full_name.to_owned(),
-		lane: String::new(),
-		requested: Version::parse(requested),
+		lane: lane.to_owned(),
+		requested: version.unwrap(),
 	}
 }
 

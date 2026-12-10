@@ -464,13 +464,9 @@ mod tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::read_or_record;
+	use crate::backend::_fixtures::{http, read_or_record};
 
 	const RELEASES_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download";
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
 
 	async fn _metadata() -> String {
 		read_or_record("python_download_metadata.json", || async {

@@ -227,15 +227,8 @@ mod screen_tests {
 	use std::time::{Duration, Instant};
 
 	use super::*;
+	use crate::ui::_fixtures::list_event;
 	use crate::ui::_screen::FakeScreen;
-
-	fn _event(index: usize, done: bool) -> ProgressEvent {
-		ProgressEvent {
-			index,
-			stage: Stage::Resolve,
-			done,
-		}
-	}
 
 	// the ticker draws on its own schedule, so poll until the screen matches or a second passes
 	fn _wait_for(screen: &FakeScreen, expected: impl Fn(&[String]) -> bool) {
@@ -252,13 +245,13 @@ mod screen_tests {
 		let labels = vec!["github:owner/zero latest".to_owned(), "github:owner/one latest".to_owned()];
 		let list = ProgressList::with_screen(labels, Some(screen.clone()), Duration::from_millis(1));
 		// start both tools
-		list.record(_event(0, false));
-		list.record(_event(1, false));
+		list.record(list_event(0, false));
+		list.record(list_event(1, false));
 		_wait_for(&screen, |lines| {
 			lines.len() == 3 && lines[0].starts_with("0/2") && lines[1].starts_with("github:owner/zero latest") && lines[2].starts_with("github:owner/one latest")
 		});
 		// finishing tool 0 shrinks the frame so a stale row means the clear count was wrong
-		list.record(_event(0, true));
+		list.record(list_event(0, true));
 		_wait_for(&screen, |lines| {
 			lines.len() == 2 && lines[0].starts_with("1/2") && lines[1].starts_with("github:owner/one latest")
 		});
@@ -270,7 +263,7 @@ mod screen_tests {
 		let labels = vec!["github:owner/zero latest".to_owned()];
 		let list = ProgressList::with_screen(labels, Some(screen.clone()), Duration::from_secs(60));
 		// record wakes the ticker so the row draws without waiting out the interval
-		list.record(_event(0, false));
+		list.record(list_event(0, false));
 		_wait_for(&screen, |lines| {
 			lines.len() == 2 && lines[0].starts_with("0/1") && lines[1].starts_with("github:owner/zero latest")
 		});
@@ -289,14 +282,7 @@ mod draw_tests {
 	use std::time::{Duration, Instant};
 
 	use super::*;
-
-	fn _event(index: usize, done: bool) -> ProgressEvent {
-		ProgressEvent {
-			index,
-			stage: Stage::Resolve,
-			done,
-		}
-	}
+	use crate::ui::_fixtures::list_event;
 
 	#[test]
 	fn draws_at_exact_width_boundaries() {
@@ -321,7 +307,7 @@ mod draw_tests {
 		let mut state = State::new((0..5).map(|index| format!("github:owner/{index} v1")).collect(), t0);
 		// start all five tools
 		for index in 0..5 {
-			state.update(_event(index, false), t0);
+			state.update(list_event(index, false), t0);
 		}
 		// a height of five draws four lines: the header, two rows, and the count
 		let lines = draw(&state, t0, 80, 5);
@@ -340,42 +326,35 @@ mod state_tests {
 	use std::time::{Duration, Instant};
 
 	use super::*;
-
-	fn _event(index: usize, done: bool) -> ProgressEvent {
-		ProgressEvent {
-			index,
-			stage: Stage::Resolve,
-			done,
-		}
-	}
+	use crate::ui::_fixtures::list_event;
 
 	#[test]
 	fn tracks_one_tool_from_start_to_finish() {
 		let t0 = Instant::now();
 		let mut state = State::new(vec!["github:owner/zero latest".to_owned(), "github:owner/one latest".to_owned()], t0);
 		// create the row
-		state.update(_event(0, false), t0);
+		state.update(list_event(0, false), t0);
 		let row = state.rows().next().unwrap();
 		assert_eq!(row.label, "github:owner/zero latest");
 		assert_eq!(row.stage, Stage::Resolve);
 		assert_eq!(row.started, t0);
 		assert_eq!(state.header(t0).done, 0);
 		// a repeated start keeps the start time
-		state.update(_event(0, false), t0 + Duration::from_secs(3));
+		state.update(list_event(0, false), t0 + Duration::from_secs(3));
 		assert_eq!(state.rows().count(), 1);
 		assert_eq!(state.rows().next().unwrap().started, t0);
 		// finishing removes the row and counts it
-		state.update(_event(0, true), t0 + Duration::from_secs(4));
+		state.update(list_event(0, true), t0 + Duration::from_secs(4));
 		assert!(state.rows().next().is_none());
 		assert_eq!(state.header(t0).done, 1);
 		// a repeated finish counts once
-		state.update(_event(0, true), t0 + Duration::from_secs(4));
+		state.update(list_event(0, true), t0 + Duration::from_secs(4));
 		assert_eq!(state.header(t0).done, 1);
 		// a finish without a start is not counted
-		state.update(_event(1, true), t0 + Duration::from_secs(4));
+		state.update(list_event(1, true), t0 + Duration::from_secs(4));
 		assert_eq!(state.header(t0).done, 1);
 		// an out-of-range index is ignored
-		state.update(_event(5, false), t0 + Duration::from_secs(4));
+		state.update(list_event(5, false), t0 + Duration::from_secs(4));
 		assert!(state.rows().next().is_none());
 		// the header elapsed time runs from the state's creation
 		let header = state.header(t0 + Duration::from_secs(5));

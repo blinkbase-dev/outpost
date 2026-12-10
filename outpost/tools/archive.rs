@@ -280,7 +280,7 @@ pub(crate) enum ArchiveStage {
 
 #[cfg(test)]
 mod install_parallel_tests {
-	use std::sync::{Arc, LazyLock, Mutex};
+	use std::sync::{Arc, LazyLock};
 	use std::time::Duration;
 
 	use wiremock::matchers::{method, path};
@@ -288,46 +288,26 @@ mod install_parallel_tests {
 
 	use super::extract_tests::{tar_gz, tar_xz, tar_zst, zip_bytes};
 	use super::*;
-	use crate::tools::lock::{GithubAsset, GithubLock};
-	use crate::tools::tool_spec::GithubIdentity;
-	use crate::tools::version::Version;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::{gh_identity, gh_lock, http, progress_events};
+	use crate::tools::lock::GithubAsset;
 
 	fn _locked(full_name: &str, url: String, size: u64, format: ArchiveFormat, integrity: &str) -> LockedTool {
-		LockedTool::Github(GithubLock {
-			identity: GithubIdentity {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1.0.0"),
-			},
-			tag_name: "v1.0.0".to_owned(),
-			assets: vec![GithubAsset {
-				targets: vec![LockTarget::X86_64LinuxGnu],
-				url,
-				size,
-				format,
-				integrity: integrity.to_owned(),
-			}],
-		})
+		let asset = GithubAsset {
+			targets: vec![LockTarget::X86_64LinuxGnu],
+			url,
+			size,
+			format,
+			integrity: integrity.to_owned(),
+		};
+		let mut locked = gh_lock(gh_identity(full_name, "1.0.0"), "v1.0.0");
+		locked.assets = vec![asset];
+		locked.into()
 	}
 
 	// install_parallel ignores the lock path so every entry shares one
 	fn _tools(locked: &[LockedTool]) -> Vec<(&'static PathBuf, &LockedTool)> {
 		static LOCK_PATH: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("outpost.lock"));
 		locked.iter().map(|tool| (&*LOCK_PATH, tool)).collect()
-	}
-
-	fn _progress_events() -> (ArchiveProgressFn, Arc<Mutex<Vec<ArchiveProgress>>>) {
-		let events = Arc::new(Mutex::new(Vec::new()));
-		let progress: ArchiveProgressFn = {
-			let events = Arc::clone(&events);
-			Arc::new(move |event| events.lock().unwrap().push(event))
-		};
-		(progress, events)
 	}
 
 	#[tokio::test]
@@ -357,7 +337,7 @@ mod install_parallel_tests {
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
-		let (progress, events) = _progress_events();
+		let (progress, events) = progress_events();
 		let installs = install_parallel(
 			&_tools(&locked),
 			LockTarget::X86_64LinuxGnu,
@@ -535,7 +515,7 @@ mod install_parallel_tests {
 		let tools = dir.path().join("tools");
 		std::fs::create_dir_all(&downloads).unwrap();
 		std::fs::create_dir_all(&tools).unwrap();
-		let (progress, events) = _progress_events();
+		let (progress, events) = progress_events();
 		let installs = install_parallel(
 			&_tools(&locked),
 			LockTarget::X86_64LinuxGnu,
@@ -589,10 +569,7 @@ mod download_tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::http;
 
 	async fn serve(body: Vec<u8>, status: u16) -> MockServer {
 		let server = MockServer::start().await;

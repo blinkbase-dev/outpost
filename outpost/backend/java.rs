@@ -377,11 +377,7 @@ mod temurin_tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::read_or_record;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::{http, read_or_record};
 
 	fn _backend(server: &MockServer) -> JavaBackend {
 		JavaBackend::new(http(), TemurinOptions { api_url: server.uri() })
