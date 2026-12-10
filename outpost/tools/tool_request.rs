@@ -505,10 +505,8 @@ mod env_tests {
 		[env]
 		LEAK = "yes"
 		"#};
-		let registered = ConfigFile {
-			scope: ConfigScope::Registered,
-			.._config("registered/outpost.toml", registered_body)
-		};
+		let mut registered = _config("registered/outpost.toml", registered_body);
+		registered.scope = ConfigScope::Registered;
 		let requests = requests(&[project, system, registered]).unwrap();
 		let home_dir = format!("{}/a", std::env::home_dir().unwrap().display());
 		// entries read the ones above them and a variable reading itself gets the farther value

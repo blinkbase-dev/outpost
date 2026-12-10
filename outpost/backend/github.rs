@@ -638,248 +638,101 @@ mod tests {
 mod unit_tests {
 	use super::*;
 
+	fn _release(tag_name: &str) -> GithubRelease {
+		GithubRelease {
+			tag_name: tag_name.to_owned(),
+			draft: false,
+			prerelease: false,
+			assets: Vec::new(),
+		}
+	}
+
+	fn _prefix(version: &str) -> Prefix {
+		let Version::Prefix(prefix) = Version::parse(version) else {
+			panic!("not a prefix");
+		};
+		prefix
+	}
+
 	#[test]
 	fn selects_newest_in_lane() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.9.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/2.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "lib/9.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
+		let releases = vec![_release("cli/1.9.1"), _release("cli/2.0.0"), _release("lib/9.0.0")];
 		let selected = _pick_latest_release(releases, "cli/").unwrap();
 		assert_eq!(selected.tag_name, "cli/1.9.1");
 	}
 
 	#[test]
 	fn skips_prerelease_in_lane() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.9.2".to_owned(),
-				draft: false,
-				prerelease: true,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/1.9.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
+		let mut prerelease = _release("cli/1.9.2");
+		prerelease.prerelease = true;
+		let releases = vec![prerelease, _release("cli/1.9.1")];
 		let selected = _pick_latest_release(releases, "cli/").unwrap();
 		assert_eq!(selected.tag_name, "cli/1.9.1");
 	}
 
 	#[test]
 	fn selects_highest_stable_prefix_match() {
+		let mut prerelease = _release("v2.20.1");
+		prerelease.prerelease = true;
 		let releases = vec![
-			GithubRelease {
-				tag_name: "v2.19.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.1".to_owned(),
-				draft: false,
-				prerelease: true,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.2-rc.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v3.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
+			_release("v2.19.9"),
+			_release("v2.20.0"),
+			prerelease,
+			_release("v2.20.2-rc.1"),
+			_release("v3.0.0"),
 		];
-		let Version::Prefix(prefix) = Version::parse("2.20") else {
-			panic!("not a prefix");
-		};
+		let prefix = _prefix("2.20");
 		let selected = _pick_release_from_prefix(releases, "", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "v2.20.0");
 	}
 
 	#[test]
 	fn selects_highest_across_components() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "v2.9.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("2") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("v2.9.9"), _release("v2.20.0"), _release("v2.20.1")];
+		let prefix = _prefix("2");
 		let selected = _pick_release_from_prefix(releases, "", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "v2.20.1");
 	}
 
 	#[test]
 	fn selects_from_requested_lane() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/1.1.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "lib/9.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "1.2.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("1") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("cli/1.0.0"), _release("cli/1.1.0"), _release("lib/9.0.0"), _release("1.2.0")];
+		let prefix = _prefix("1");
 		let selected = _pick_release_from_prefix(releases, "cli/", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "cli/1.1.0");
 	}
 
 	#[test]
 	fn selects_from_bare_tags() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.1.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "1.2.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("1") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("cli/1.1.0"), _release("1.2.0")];
+		let prefix = _prefix("1");
 		let selected = _pick_release_from_prefix(releases, "", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "1.2.0");
 	}
 
 	#[test]
 	fn selects_two_component_latest_tags() {
-		let bare = vec![GithubRelease {
-			tag_name: "2.21".to_owned(),
-			draft: false,
-			prerelease: false,
-			assets: Vec::new(),
-		}];
+		let bare = vec![_release("2.21")];
 		assert_eq!(_pick_latest_release(bare, "").unwrap().tag_name, "2.21");
 
-		let laned = vec![GithubRelease {
-			tag_name: "cli/2.20".to_owned(),
-			draft: false,
-			prerelease: false,
-			assets: Vec::new(),
-		}];
+		let laned = vec![_release("cli/2.20")];
 		assert_eq!(_pick_latest_release(laned, "cli/").unwrap().tag_name, "cli/2.20");
 	}
 
 	#[test]
 	fn selects_two_component_tags() {
-		let bare = vec![
-			GithubRelease {
-				tag_name: "2.19.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "2.20".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("2") else {
-			panic!("not a prefix");
-		};
+		let bare = vec![_release("2.19.9"), _release("2.20")];
+		let prefix = _prefix("2");
 		assert_eq!(_pick_release_from_prefix(bare, "", &prefix).unwrap().tag_name, "2.20");
 
-		let laned = vec![
-			GithubRelease {
-				tag_name: "cli/2.19.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/2.20".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
+		let laned = vec![_release("cli/2.19.9"), _release("cli/2.20")];
 		assert_eq!(_pick_release_from_prefix(laned, "cli/", &prefix).unwrap().tag_name, "cli/2.20");
 	}
 
 	#[test]
 	fn ignores_unrelated_prefix() {
-		let releases = vec![GithubRelease {
-			tag_name: "v2.20.1".to_owned(),
-			draft: false,
-			prerelease: false,
-			assets: Vec::new(),
-		}];
-		let Version::Prefix(prefix) = Version::parse("3") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("v2.20.1")];
+		let prefix = _prefix("3");
 		assert!(_pick_release_from_prefix(releases, "", &prefix).is_none());
 	}
 }
