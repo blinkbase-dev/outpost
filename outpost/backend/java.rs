@@ -284,6 +284,62 @@ impl TemurinClient {
 	}
 }
 
+#[cfg(test)]
+mod client_fixtures {
+	use wiremock::matchers::{method, path, query_param};
+	use wiremock::{Mock, ResponseTemplate};
+
+	use super::*;
+	use crate::backend::_fixtures::{http, read_or_record};
+
+	impl TemurinClient {
+		pub(super) fn client() -> Self {
+			Self::new(http(), TemurinOptions::default())
+		}
+
+		pub(super) async fn snapshot_available_releases(&self) -> String {
+			let name = "temurin_available_releases.json";
+			read_or_record(name, || self.available_releases()).await
+		}
+
+		pub(super) fn mock_available_releases(&self, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET")).and(path(Self::available_releases_path())).respond_with(response)
+		}
+
+		pub(super) async fn snapshot_feature_releases(&self, major: u64, page: usize, page_size: usize) -> String {
+			let name = format!("temurin_feature_releases_{major}_{page}_{page_size}.json");
+			read_or_record(&name, || async {
+				let body = self.feature_releases(major, page, page_size).await?;
+				body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
+			})
+			.await
+		}
+
+		pub(super) fn mock_feature_releases(&self, major: u64, page: usize, page_size: usize, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET"))
+				.and(path(Self::feature_releases_path(major)))
+				.and(query_param("page", page.to_string()))
+				.and(query_param("page_size", page_size.to_string()))
+				.respond_with(response)
+		}
+
+		pub(super) async fn snapshot_release_name(&self, release_name: &str) -> String {
+			let name = format!("temurin_{release_name}.json");
+			read_or_record(&name, || async {
+				let body = self.release_name(release_name).await?;
+				body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
+			})
+			.await
+		}
+
+		pub(super) fn mock_release_name(&self, release_name: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET"))
+				.and(path(Self::release_name_path(release_name)))
+				.respond_with(response)
+		}
+	}
+}
+
 #[derive(Deserialize)]
 struct TemurinAvailableReleases {
 	most_recent_feature_release: u64,
@@ -373,11 +429,10 @@ impl std::error::Error for JavaError {
 
 #[cfg(test)]
 mod temurin_tests {
-	use wiremock::matchers::{method, path, query_param};
-	use wiremock::{Mock, MockServer, ResponseTemplate};
+	use wiremock::{MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::{http, read_or_record};
+	use crate::backend::_fixtures::http;
 
 	fn _backend(server: &MockServer) -> JavaBackend {
 		JavaBackend::new(http(), TemurinOptions { api_url: server.uri() })
@@ -390,62 +445,20 @@ mod temurin_tests {
 		}
 	}
 
-	async fn _available_releases() -> String {
-		read_or_record("temurin_available_releases.json", || async {
-			TemurinClient::new(http(), TemurinOptions::default()).available_releases().await
-		})
-		.await
-	}
-
-	async fn _latest_releases() -> String {
-		read_or_record("temurin_latest.json", || async {
-			let client = TemurinClient::new(http(), TemurinOptions::default());
-			let available: TemurinAvailableReleases = serde_json::from_str(&client.available_releases().await?)?;
-			let body = client.feature_releases(available.most_recent_feature_release, 0, 1).await?;
-			body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
-		})
-		.await
-	}
-
-	async fn _feature_releases() -> String {
-		read_or_record("temurin_feature_releases_21.json", || async {
-			let client = TemurinClient::new(http(), TemurinOptions::default());
-			let body = client.feature_releases(21, 0, 20).await?;
-			body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
-		})
-		.await
-	}
-
-	async fn _release_by_name() -> String {
-		read_or_record("temurin_jdk-21.0.13.1+2.json", || async {
-			let client = TemurinClient::new(http(), TemurinOptions::default());
-			let body = client.release_name("jdk-21.0.13.1+2").await?;
-			body.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
-		})
-		.await
-	}
-
 	#[tokio::test]
 	async fn resolves_latest_from_snapshot() {
-		let available = _available_releases().await;
-		let latest = _latest_releases().await;
+		let server = MockServer::start().await;
+		let temurin = TemurinClient::client();
+		let available = temurin.snapshot_available_releases().await;
 		let major = serde_json::from_str::<TemurinAvailableReleases>(&available)
 			.unwrap()
 			.most_recent_feature_release;
-		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path(TemurinClient::available_releases_path()))
-			.respond_with(ResponseTemplate::new(200).set_body_string(available))
-			.mount(&server)
-			.await;
+		let response = ResponseTemplate::new(200).set_body_string(available);
+		temurin.mock_available_releases(response).mount(&server).await;
 		// only the newest release of the most recent feature release is fetched
-		Mock::given(method("GET"))
-			.and(path(TemurinClient::feature_releases_path(major)))
-			.and(query_param("page", "0"))
-			.and(query_param("page_size", "1"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(latest.clone()))
-			.mount(&server)
-			.await;
+		let latest = temurin.snapshot_feature_releases(major, 0, 1).await;
+		let response = ResponseTemplate::new(200).set_body_string(&latest);
+		temurin.mock_feature_releases(major, 0, 1, response).mount(&server).await;
 		let res = _backend(&server).resolve(&_identity("latest")).await.unwrap();
 		let releases: Vec<TemurinRelease> = serde_json::from_str(&latest).unwrap();
 		assert_eq!(res.version, "27.0.1.1+4");
@@ -476,15 +489,11 @@ mod temurin_tests {
 
 	#[tokio::test]
 	async fn resolves_prefixes_from_snapshot() {
-		let releases = _feature_releases().await;
 		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path(TemurinClient::feature_releases_path(21)))
-			.and(query_param("page", "0"))
-			.and(query_param("page_size", "20"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(releases))
-			.mount(&server)
-			.await;
+		let temurin = TemurinClient::client();
+		let releases = temurin.snapshot_feature_releases(21, 0, 20).await;
+		let response = ResponseTemplate::new(200).set_body_string(releases);
+		temurin.mock_feature_releases(21, 0, 20, response).mount(&server).await;
 		let backend = _backend(&server);
 		let expected = [
 			("21", "21.0.13.1+2"),
@@ -506,13 +515,11 @@ mod temurin_tests {
 
 	#[tokio::test]
 	async fn resolves_exact_from_snapshot() {
-		let release = _release_by_name().await;
 		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path(TemurinClient::release_name_path("jdk-21.0.13.1+2")))
-			.respond_with(ResponseTemplate::new(200).set_body_string(release))
-			.mount(&server)
-			.await;
+		let temurin = TemurinClient::client();
+		let release = temurin.snapshot_release_name("jdk-21.0.13.1+2").await;
+		let response = ResponseTemplate::new(200).set_body_string(release);
+		temurin.mock_release_name("jdk-21.0.13.1+2", response).mount(&server).await;
 		let backend = _backend(&server);
 		let res = backend.resolve(&_identity("=21.0.13.1+2")).await.unwrap();
 		let url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz";
@@ -529,21 +536,18 @@ mod temurin_tests {
 
 	#[tokio::test]
 	async fn fetches_available_releases_once() {
-		let available = _available_releases().await;
-		let latest = _latest_releases().await;
 		let server = MockServer::start().await;
+		let temurin = TemurinClient::client();
+		let available = temurin.snapshot_available_releases().await;
+		let major = serde_json::from_str::<TemurinAvailableReleases>(&available)
+			.unwrap()
+			.most_recent_feature_release;
 		// the server fails the test on drop unless the release list was fetched exactly once
-		Mock::given(method("GET"))
-			.and(path(TemurinClient::available_releases_path()))
-			.respond_with(ResponseTemplate::new(200).set_body_string(available))
-			.expect(1)
-			.mount(&server)
-			.await;
-		Mock::given(method("GET"))
-			.and(query_param("page_size", "1"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(latest))
-			.mount(&server)
-			.await;
+		let response = ResponseTemplate::new(200).set_body_string(available);
+		temurin.mock_available_releases(response).expect(1).mount(&server).await;
+		let latest = temurin.snapshot_feature_releases(major, 0, 1).await;
+		let response = ResponseTemplate::new(200).set_body_string(latest);
+		temurin.mock_feature_releases(major, 0, 1, response).mount(&server).await;
 		let backend = _backend(&server);
 		let identity = _identity("latest");
 		// install resolves requests concurrently so both wait on one download

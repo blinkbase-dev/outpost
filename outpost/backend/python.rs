@@ -370,6 +370,34 @@ impl PythonClient {
 	}
 }
 
+#[cfg(test)]
+mod client_fixtures {
+	use wiremock::matchers::{method, path};
+	use wiremock::{Mock, ResponseTemplate};
+
+	use super::*;
+	use crate::backend::_fixtures::{http, read_or_record};
+
+	impl PythonClient {
+		pub(super) fn client() -> Self {
+			Self::new(http(), PythonOptions::default())
+		}
+
+		pub(super) async fn snapshot_metadata(&self) -> String {
+			let name = "python_download_metadata.json";
+			read_or_record(name, || self.metadata()).await
+		}
+
+		pub(super) fn mock_metadata(&self, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET")).and(path("/download-metadata.json")).respond_with(response)
+		}
+
+		pub(super) fn mock_size(&self, response: ResponseTemplate) -> Mock {
+			Mock::given(method("HEAD")).respond_with(response)
+		}
+	}
+}
+
 // one entry of download-metadata.json
 #[derive(Deserialize)]
 struct PythonDownloadMetadata {
@@ -460,11 +488,10 @@ impl std::error::Error for PythonError {
 
 #[cfg(test)]
 mod tests {
-	use wiremock::matchers::{method, path};
-	use wiremock::{Mock, MockServer, ResponseTemplate};
+	use wiremock::{MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::{http, read_or_record};
+	use crate::backend::_fixtures::http;
 
 	const RELEASES_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download";
 
@@ -474,29 +501,17 @@ mod tests {
 		})
 	}
 
-	async fn _metadata() -> String {
-		read_or_record("python_download_metadata.json", || async {
-			let client = PythonClient::new(http(), PythonOptions::default());
-			client.metadata().await
-		})
-		.await
-	}
-
 	#[tokio::test]
 	async fn resolves_archive_from_snapshot() {
-		let metadata = _metadata().await;
-		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let server = MockServer::start().await;
+		let python = PythonClient::client();
+		let metadata = python.snapshot_metadata().await;
+		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		// the archive urls point at the mock server so the size requests stay local
-		Mock::given(method("GET"))
-			.and(path("/download-metadata.json"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
-			.mount(&server)
-			.await;
-		Mock::given(method("HEAD"))
-			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
-			.mount(&server)
-			.await;
+		let response = ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri()));
+		python.mock_metadata(response).mount(&server).await;
+		let response = ResponseTemplate::new(200).insert_header("content-length", "1234");
+		python.mock_size(response).mount(&server).await;
 		let identity = PythonIdentity {
 			variant: PythonVariant::Default,
 			x86_64_level: PythonX86_64Level::V1,
@@ -542,18 +557,14 @@ mod tests {
 
 	#[tokio::test]
 	async fn resolves_variant_from_snapshot() {
-		let metadata = _metadata().await;
-		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path("/download-metadata.json"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
-			.mount(&server)
-			.await;
-		Mock::given(method("HEAD"))
-			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
-			.mount(&server)
-			.await;
+		let python = PythonClient::client();
+		let metadata = python.snapshot_metadata().await;
+		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
+		let response = ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri()));
+		python.mock_metadata(response).mount(&server).await;
+		let response = ResponseTemplate::new(200).insert_header("content-length", "1234");
+		python.mock_size(response).mount(&server).await;
 		// archive paths come from the snapshot entry for each variant
 		let archive_path = |key: &str| downloads[key].url.strip_prefix(RELEASES_URL).unwrap().to_owned();
 		let freethreaded_key = "cpython-3.14.10+freethreaded-linux-x86_64-gnu";
@@ -596,19 +607,14 @@ mod tests {
 
 	#[tokio::test]
 	async fn fetches_metadata_once() {
-		let metadata = _metadata().await;
 		let server = MockServer::start().await;
+		let python = PythonClient::client();
 		// the server fails the test on drop unless the metadata was fetched exactly once
-		Mock::given(method("GET"))
-			.and(path("/download-metadata.json"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri())))
-			.expect(1)
-			.mount(&server)
-			.await;
-		Mock::given(method("HEAD"))
-			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
-			.mount(&server)
-			.await;
+		let metadata = python.snapshot_metadata().await;
+		let response = ResponseTemplate::new(200).set_body_string(metadata.replace(RELEASES_URL, &server.uri()));
+		python.mock_metadata(response).expect(1).mount(&server).await;
+		let response = ResponseTemplate::new(200).insert_header("content-length", "1234");
+		python.mock_size(response).mount(&server).await;
 		let backend = _backend(&server);
 		let identity = |version| PythonIdentity {
 			variant: PythonVariant::Default,
@@ -624,7 +630,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn picks_release_from_snapshot() {
-		let metadata = _metadata().await;
+		let metadata = PythonClient::client().snapshot_metadata().await;
 		let downloads: BTreeMap<String, PythonDownloadMetadata> = serde_json::from_str(&metadata).unwrap();
 		let releases: Vec<&PythonDownloadMetadata> = downloads
 			.values()
