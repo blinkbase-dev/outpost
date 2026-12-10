@@ -236,10 +236,19 @@ fn _run_toolchain_install(
 	if !lock.identity.targets.is_empty() {
 		command.args(["--target", &lock.identity.targets.join(",")]);
 	}
-	// rustup redraws every bar on each frame so only the ones that changed are sent
+	// rustup redraws every bar on each frame so only changed ones are sent, and the bytes in a bar's
+	// current cell are estimated from rustup's rate since it last moved
 	let mut last_event = BTreeMap::new();
+	let mut last_move = BTreeMap::new();
 	_run_rustup(&mut command, install_dir, |frame| {
-		for event in _parse_rustup_frame(index, frame) {
+		let now = Instant::now();
+		for (mut event, rate) in _parse_rustup_frame(index, frame) {
+			let moved = last_move.entry(event.component.clone()).or_insert((event.stage, event.done, now));
+			if (moved.0, moved.1) != (event.stage, event.done) {
+				*moved = (event.stage, event.done, now);
+			}
+			let estimated = (rate as f64 * now.duration_since(moved.2).as_secs_f64()) as u64;
+			event.done += estimated.min(event.total / 15);
 			if last_event.get(&event.component) != Some(&event) {
 				last_event.insert(event.component.clone(), event.clone());
 				progress(event);
@@ -280,37 +289,40 @@ fn _run_rustup(command: &mut Command, install_dir: &Path, mut on_frame: impl FnM
 	Ok(())
 }
 
-fn _parse_rustup_frame(index: usize, frame: &str) -> Vec<RustProgress> {
+fn _parse_rustup_frame(index: usize, frame: &str) -> Vec<(RustProgress, u64)> {
 	let pattern = regex!(
 		r"(?x)
 		(?<component>\S+)\s+
 		(?<state>downloading|pending\sinstallation|unpacking|installing|installed)\s+
 		(?:\[(?<bar>[^\]]*)\]\s+)?
 		(?:[-/\\|]\s+)?
-		(?<size>[\d.]+\s\w*B)"
+		(?<size>[\d.]+\s\w*B)
+		(?:\s+\((?<rate>[\d.]+\s\w*B)/s)?"
 	);
 	frame
 		.lines()
 		.flat_map(|line| pattern.captures_iter(line))
 		.filter_map(|captures| {
-			// the bar has 15 cells so the filled ones estimate the bytes done
+			// the bar has 15 cells and the last filled one is the cell in progress
 			let filled = captures.name("bar").map_or(0, |bar| bar.as_str().matches('#').count() as u64);
 			let total = _parse_size(&captures["size"])?;
+			let done = filled.saturating_sub(1) * total / 15;
+			let rate = captures.name("rate").and_then(|rate| _parse_size(rate.as_str())).unwrap_or(0);
 			let (stage, done, finished) = match &captures["state"] {
-				"downloading" => (RustStage::Download, filled * total / 15, false),
-				"pending installation" => (RustStage::Extract, 0, false),
-				"unpacking" => (RustStage::Extract, filled * total / 15, false),
+				"downloading" => (RustStage::Download, done, false),
+				"pending installation" | "unpacking" => (RustStage::Extract, done, false),
 				"installing" => (RustStage::Install, total, false),
 				_ => (RustStage::Install, total, true),
 			};
-			Some(RustProgress {
+			let event = RustProgress {
 				index,
 				stage,
 				component: Some(captures["component"].to_owned()),
 				done,
 				total,
 				finished,
-			})
+			};
+			Some((event, rate))
 		})
 		.collect()
 }
@@ -549,7 +561,7 @@ pub(crate) struct RustProgress {
 	pub(crate) finished: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RustStage {
 	Download,
 	Extract,
@@ -931,14 +943,14 @@ mod unit_tests {
 		"};
 		let events: Vec<_> = _parse_rustup_frame(0, frame)
 			.into_iter()
-			.map(|event| (event.component, event.stage, event.done, event.total, event.finished))
+			.map(|(event, rate)| (event.component, event.stage, event.done, event.total, event.finished, rate))
 			.collect();
 		let expected = [
-			(Some("cargo".to_owned()), RustStage::Download, 3 * MIB, 15 * MIB, false),
-			(Some("rust-src".to_owned()), RustStage::Extract, 0, 3 * MIB, false),
-			(Some("rust-std".to_owned()), RustStage::Extract, 20 * MIB, 30 * MIB, false),
-			(Some("rust-std-wasm32-unknown-unknown".to_owned()), RustStage::Install, 20 * MIB, 20 * MIB, false),
-			(Some("rustc".to_owned()), RustStage::Install, 60 * MIB, 60 * MIB, true),
+			(Some("cargo".to_owned()), RustStage::Download, 2 * MIB, 15 * MIB, false, (4.21 * MIB as f64) as u64),
+			(Some("rust-src".to_owned()), RustStage::Extract, 0, 3 * MIB, false, 0),
+			(Some("rust-std".to_owned()), RustStage::Extract, 18 * MIB, 30 * MIB, false, 12 * MIB),
+			(Some("rust-std-wasm32-unknown-unknown".to_owned()), RustStage::Install, 20 * MIB, 20 * MIB, false, 0),
+			(Some("rustc".to_owned()), RustStage::Install, 60 * MIB, 60 * MIB, true, 0),
 		];
 		assert_eq!(events, expected);
 	}
