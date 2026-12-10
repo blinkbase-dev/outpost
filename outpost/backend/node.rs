@@ -198,6 +198,43 @@ impl NodeClient {
 	}
 }
 
+#[cfg(test)]
+mod client_fixtures {
+	use wiremock::matchers::{method, path};
+	use wiremock::{Mock, ResponseTemplate};
+
+	use super::*;
+	use crate::backend::_fixtures::{http, read_or_record};
+
+	impl NodeClient {
+		pub(super) fn client() -> Self {
+			Self::new(http(), NodeOptions::default())
+		}
+
+		pub(super) async fn snapshot_index(&self) -> String {
+			let name = "node_index.json";
+			read_or_record(name, || self.index()).await
+		}
+
+		pub(super) fn mock_index(&self, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET")).and(path(Self::index_path())).respond_with(response)
+		}
+
+		pub(super) async fn snapshot_shasums(&self, version: &str) -> String {
+			let name = format!("node_{version}_shasums256.txt");
+			read_or_record(&name, || self.shasums(version)).await
+		}
+
+		pub(super) fn mock_shasums(&self, version: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET")).and(path(Self::shasums_path(version))).respond_with(response)
+		}
+
+		pub(super) fn mock_size(&self, version: &str, name: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("HEAD")).and(path(Self::archive_path(version, name))).respond_with(response)
+		}
+	}
+}
+
 // one entry of index.json
 #[derive(Deserialize)]
 pub(crate) struct NodeRelease {
@@ -254,44 +291,27 @@ impl std::error::Error for NodeError {
 
 #[cfg(test)]
 mod tests {
-	use wiremock::matchers::{method, path};
+	use wiremock::matchers::method;
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
-	use crate::backend::_fixtures::{http, read_or_record};
+	use crate::backend::_fixtures::http;
 
-	async fn _index() -> String {
-		read_or_record("node_index.json", || async {
-			let client = NodeClient::new(http(), NodeOptions::default());
-			client.index().await
-		})
-		.await
-	}
-
-	async fn _shasums() -> String {
-		read_or_record("node_v26.13.1_shasums256.txt", || async {
-			let client = NodeClient::new(http(), NodeOptions::default());
-			client.shasums("v26.13.1").await
-		})
-		.await
+	fn _backend(server: &MockServer) -> NodeBackend {
+		NodeBackend::new(http(), NodeOptions { dist_url: server.uri() })
 	}
 
 	#[tokio::test]
 	async fn resolves_archive_from_snapshot() {
-		let index = _index().await;
-		let shasums = _shasums().await;
 		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path(NodeClient::index_path()))
-			.respond_with(ResponseTemplate::new(200).set_body_string(index))
-			.mount(&server)
-			.await;
-		Mock::given(method("GET"))
-			.and(path(NodeClient::shasums_path("v26.13.1")))
-			.respond_with(ResponseTemplate::new(200).set_body_string(shasums.clone()))
-			.mount(&server)
-			.await;
+		let node = NodeClient::client();
+		let index = node.snapshot_index().await;
+		let response = ResponseTemplate::new(200).set_body_string(index);
+		node.mock_index(response).mount(&server).await;
+		let shasums = node.snapshot_shasums("v26.13.1").await;
+		let response = ResponseTemplate::new(200).set_body_string(&shasums);
+		node.mock_shasums("v26.13.1", response).mount(&server).await;
 		let identity = NodeIdentity {
 			requested: Version::parse("26.13.1"),
 		};
@@ -308,11 +328,8 @@ mod tests {
 		];
 		for (name, target, format) in archives {
 			// the size request must reach the selected archive
-			Mock::given(method("HEAD"))
-				.and(path(NodeClient::archive_path("v26.13.1", name)))
-				.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
-				.mount(&server)
-				.await;
+			let response = ResponseTemplate::new(200).insert_header("content-length", "1234");
+			node.mock_size("v26.13.1", name, response).mount(&server).await;
 			// the checksum comes from the line that names the selected archive
 			let checksum = shasums.lines().find_map(|line| {
 				let mut parts = line.split_whitespace();
@@ -327,7 +344,7 @@ mod tests {
 				integrity: format!("sha256:{}", checksum.unwrap()),
 			});
 		}
-		let backend = NodeBackend::new(http(), NodeOptions { dist_url: server.uri() });
+		let backend = _backend(&server);
 		let res = backend.resolve(&identity).await.unwrap();
 		assert_eq!(res.version, "v26.13.1");
 		assert_eq!(res.assets, expected);
@@ -335,27 +352,21 @@ mod tests {
 
 	#[tokio::test]
 	async fn fetches_index_once() {
-		let index = _index().await;
-		let shasums = _shasums().await;
 		let server = MockServer::start().await;
+		let node = NodeClient::client();
 		// the server fails the test on drop unless the index was fetched exactly once
-		Mock::given(method("GET"))
-			.and(path(NodeClient::index_path()))
-			.respond_with(ResponseTemplate::new(200).set_body_string(index))
-			.expect(1)
-			.mount(&server)
-			.await;
+		let index = node.snapshot_index().await;
+		let response = ResponseTemplate::new(200).set_body_string(index);
+		node.mock_index(response).expect(1).mount(&server).await;
 		// shasums are fetched per version so they are not counted
-		Mock::given(method("GET"))
-			.and(path(NodeClient::shasums_path("v26.13.1")))
-			.respond_with(ResponseTemplate::new(200).set_body_string(shasums))
-			.mount(&server)
-			.await;
+		let shasums = node.snapshot_shasums("v26.13.1").await;
+		let response = ResponseTemplate::new(200).set_body_string(shasums);
+		node.mock_shasums("v26.13.1", response).mount(&server).await;
 		Mock::given(method("HEAD"))
 			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
 			.mount(&server)
 			.await;
-		let backend = NodeBackend::new(http(), NodeOptions { dist_url: server.uri() });
+		let backend = _backend(&server);
 		let (exact, prefix) = (
 			NodeIdentity {
 				requested: Version::parse("26.13.1"),
@@ -372,7 +383,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn picks_release_from_snapshot() {
-		let index = _index().await;
+		let index = NodeClient::client().snapshot_index().await;
 		let pick = |version: &str| {
 			let releases: Vec<NodeRelease> = serde_json::from_str(&index).unwrap();
 			_pick_release(releases, &Version::parse(version)).map(|release| release.version)

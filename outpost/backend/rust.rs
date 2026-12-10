@@ -527,6 +527,52 @@ impl RustClient {
 	}
 }
 
+#[cfg(test)]
+mod client_fixtures {
+	use wiremock::matchers::{method, path};
+	use wiremock::{Mock, ResponseTemplate};
+
+	use super::*;
+	use crate::backend::_fixtures::{http, read_or_record};
+
+	impl RustClient {
+		pub(super) fn client() -> Self {
+			Self::new(http(), RustOptions::default())
+		}
+
+		pub(super) async fn snapshot_manifest(&self, requested: &str) -> String {
+			let name = format!("rust_channel_{requested}.toml");
+			read_or_record(&name, || async { self.manifest(&Version::parse(requested)).await }).await
+		}
+
+		pub(super) async fn snapshot_rustup_release(&self) -> String {
+			let name = "rustup_release_stable.toml";
+			read_or_record(name, || self.rustup_release()).await
+		}
+
+		pub(super) fn mock_rustup_release(&self, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET")).and(path(Self::rustup_release_path())).respond_with(response)
+		}
+
+		pub(super) async fn snapshot_rustup_init_digest(&self, version: &str, triple: &str) -> String {
+			let name = format!("rustup_init_{version}_{triple}.sha256");
+			read_or_record(&name, || self.rustup_init_digest(version, triple)).await
+		}
+
+		pub(super) fn mock_rustup_init_digest(&self, version: &str, triple: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET"))
+				.and(path(format!("{}.sha256", Self::rustup_init_path(version, triple))))
+				.respond_with(response)
+		}
+
+		pub(super) fn mock_rustup_init(&self, version: &str, triple: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET"))
+				.and(path(Self::rustup_init_path(version, triple)))
+				.respond_with(response)
+		}
+	}
+}
+
 // only the parts of the channel manifest that name the toolchain
 #[derive(Deserialize)]
 struct RustChannelManifest {
@@ -641,30 +687,10 @@ mod tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::{http, read_or_record};
+	use crate::backend::_fixtures::http;
 
-	async fn _manifest(requested: &str) -> String {
-		read_or_record(&format!("rust_channel_{requested}.toml"), || async {
-			let client = RustClient::new(http(), RustOptions::default());
-			client.manifest(&Version::parse(requested)).await
-		})
-		.await
-	}
-
-	async fn _rustup_release() -> String {
-		read_or_record("rustup_release_stable.toml", || async {
-			let client = RustClient::new(http(), RustOptions::default());
-			client.rustup_release().await
-		})
-		.await
-	}
-
-	async fn _rustup_init_digest(version: &str, triple: &str) -> String {
-		read_or_record(&format!("rustup_init_{version}_{triple}.sha256"), || async {
-			let client = RustClient::new(http(), RustOptions::default());
-			client.rustup_init_digest(version, triple).await
-		})
-		.await
+	fn _backend(server: &MockServer) -> RustBackend {
+		RustBackend::new(http(), RustOptions { dist_url: server.uri() })
 	}
 
 	fn _identity(requested: &str) -> RustIdentity {
@@ -676,32 +702,13 @@ mod tests {
 		}
 	}
 
-	async fn _mock_rustup_init(release: &str, version: &str, triple: &str, digest: &str, binary: &[u8]) -> MockServer {
-		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path(RustClient::rustup_release_path()))
-			.respond_with(ResponseTemplate::new(200).set_body_string(release))
-			.mount(&server)
-			.await;
-		let rustup_init_path = RustClient::rustup_init_path(version, triple);
-		Mock::given(method("GET"))
-			.and(path(format!("{rustup_init_path}.sha256")))
-			.respond_with(ResponseTemplate::new(200).set_body_string(digest))
-			.mount(&server)
-			.await;
-		Mock::given(method("GET"))
-			.and(path(rustup_init_path))
-			.respond_with(ResponseTemplate::new(200).set_body_bytes(binary))
-			.mount(&server)
-			.await;
-		server
-	}
-
 	#[tokio::test]
 	async fn resolves_lock_version_per_channel() {
-		let stable = _manifest("1.100.1").await;
-		let beta = _manifest("1.101.0-beta.5").await;
-		let nightly = _manifest("nightly-2026-12-08").await;
+		let server = MockServer::start().await;
+		let rust = RustClient::client();
+		let stable = rust.snapshot_manifest("1.100.1").await;
+		let beta = rust.snapshot_manifest("1.101.0-beta.5").await;
+		let nightly = rust.snapshot_manifest("nightly-2026-12-08").await;
 		// the moving channels serve the pinned manifests so the expected versions never change
 		let manifests = [
 			("/dist/channel-rust-stable.toml", &stable),
@@ -714,7 +721,6 @@ mod tests {
 			("/dist/channel-rust-nightly.toml", &nightly),
 			("/dist/2026-12-08/channel-rust-nightly.toml", &nightly),
 		];
-		let server = MockServer::start().await;
 		for (manifest_path, manifest) in manifests {
 			Mock::given(method("GET"))
 				.and(path(manifest_path))
@@ -735,7 +741,7 @@ mod tests {
 			.expect(0)
 			.mount(&server)
 			.await;
-		let backend = RustBackend::new(http(), RustOptions { dist_url: server.uri() });
+		let backend = _backend(&server);
 		let cases = [
 			("latest", "1.100.1"),
 			("1.100", "1.100.1"),
@@ -761,11 +767,12 @@ mod tests {
 
 	#[tokio::test]
 	async fn verifies_rustup_init_checksum() {
-		let release = _rustup_release().await;
+		let rust = RustClient::client();
+		let release = rust.snapshot_rustup_release().await;
 		let version = toml::from_str::<RustupRelease>(&release).unwrap().version;
 		let target = LockTarget::X86_64WindowsMsvc;
 		let triple = RustPlatform::from_lock_target(target).triple;
-		let digest = _rustup_init_digest(&version, triple).await;
+		let digest = rust.snapshot_rustup_init_digest(&version, triple).await;
 		let checksum = digest.split_whitespace().next().unwrap().to_owned();
 		let binary = b"rustup-init";
 		let dir = tempfile::tempdir().unwrap();
@@ -776,7 +783,13 @@ mod tests {
 			Arc::new(move |event: RustProgress| events.lock().unwrap().push((event.done, event.total)))
 		};
 		// a mismatched checksum removes the download
-		let server = _mock_rustup_init(&release, &version, triple, &digest, binary).await;
+		let server = MockServer::start().await;
+		let response = ResponseTemplate::new(200).set_body_string(&release);
+		rust.mock_rustup_release(response).mount(&server).await;
+		let response = ResponseTemplate::new(200).set_body_string(&digest);
+		rust.mock_rustup_init_digest(&version, triple, response).mount(&server).await;
+		let response = ResponseTemplate::new(200).set_body_bytes(binary);
+		rust.mock_rustup_init(&version, triple, response).mount(&server).await;
 		let client = RustClient::new(http(), RustOptions { dist_url: server.uri() });
 		let error = _download_rustup_init(&client, target, &rustup_init_path, &progress).await.unwrap_err();
 		let mismatched = matches!(&error, RustError::ChecksumMismatch { checksum: expected, .. } if *expected == checksum);
@@ -785,7 +798,13 @@ mod tests {
 		// a matching checksum keeps the download
 		let hash: String = Sha256::digest(binary).iter().map(|byte| format!("{byte:02x}")).collect();
 		let digest = digest.replace(&checksum, &hash);
-		let server = _mock_rustup_init(&release, &version, triple, &digest, binary).await;
+		let server = MockServer::start().await;
+		let response = ResponseTemplate::new(200).set_body_string(&release);
+		rust.mock_rustup_release(response).mount(&server).await;
+		let response = ResponseTemplate::new(200).set_body_string(&digest);
+		rust.mock_rustup_init_digest(&version, triple, response).mount(&server).await;
+		let response = ResponseTemplate::new(200).set_body_bytes(binary);
+		rust.mock_rustup_init(&version, triple, response).mount(&server).await;
 		let client = RustClient::new(http(), RustOptions { dist_url: server.uri() });
 		events.lock().unwrap().clear();
 		_download_rustup_init(&client, target, &rustup_init_path, &progress).await.unwrap();
@@ -800,12 +819,8 @@ mod tests {
 	async fn fails_every_tool_when_rustup_install_fails() {
 		// the release is fetched once and its error is shared by every tool
 		let server = MockServer::start().await;
-		Mock::given(method("GET"))
-			.and(path(RustClient::rustup_release_path()))
-			.respond_with(ResponseTemplate::new(500))
-			.expect(1)
-			.mount(&server)
-			.await;
+		let rust = RustClient::client();
+		rust.mock_rustup_release(ResponseTemplate::new(500)).expect(1).mount(&server).await;
 		let tools = ["1.100.1", "1.101.0-beta.5", "nightly-2026-12-08"].map(|version| {
 			LockedTool::Rust(RustLock {
 				identity: _identity(version),
@@ -820,7 +835,7 @@ mod tests {
 			Arc::new(move |event: RustProgress| events.lock().unwrap().push((event.index, event.finished)))
 		};
 		let dir = tempfile::tempdir().unwrap();
-		let backend = RustBackend::new(http(), RustOptions { dist_url: server.uri() });
+		let backend = _backend(&server);
 		let results = backend
 			.install_toolchains(
 				&entries,
