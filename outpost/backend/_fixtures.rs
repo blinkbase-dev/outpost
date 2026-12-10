@@ -1,10 +1,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tokio::fs;
+
+use crate::config::loader::ConfigScope;
+use crate::tools::lock::{GithubLock, Lock, LockedTool, Locks};
+use crate::tools::tool_request::{GithubRequest, RequestedTool, ToolRequest};
+use crate::tools::tool_spec::GithubIdentity;
+use crate::tools::version::Version;
 
 // tests run in parallel so each file gets a lock to keep a reader from seeing a partial write
 static FILE_LOCKS: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
@@ -27,4 +33,46 @@ where
 			body
 		}
 	}
+}
+
+pub(crate) fn gh_identity(full_name: &str, requested: &str) -> GithubIdentity {
+	GithubIdentity {
+		api_url: String::new(),
+		full_name: full_name.to_owned(),
+		lane: String::new(),
+		requested: Version::parse(requested),
+	}
+}
+
+pub(crate) fn gh_request(identity: GithubIdentity) -> ToolRequest {
+	ToolRequest {
+		config_path: PathBuf::from("outpost.toml"),
+		scope: ConfigScope::Project,
+		lock_path: PathBuf::from("outpost.lock"),
+		env: Default::default(),
+		tool: RequestedTool::Github(GithubRequest {
+			identity,
+			search_paths: vec![PathBuf::new()],
+			exposed: None,
+			rename_shims: None,
+		}),
+	}
+}
+
+pub(crate) fn gh_lock(identity: GithubIdentity, tag_name: &str) -> GithubLock {
+	GithubLock {
+		identity,
+		tag_name: tag_name.to_owned(),
+		assets: Vec::new(),
+	}
+}
+
+impl From<GithubLock> for LockedTool {
+	fn from(lock: GithubLock) -> Self {
+		LockedTool::Github(lock)
+	}
+}
+
+pub(crate) fn locks(tools: Vec<LockedTool>) -> Locks {
+	Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), Lock { version: 1, tools })]))
 }
