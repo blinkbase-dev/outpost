@@ -82,68 +82,34 @@ pub(crate) struct PinnedInstall<'a> {
 
 #[cfg(test)]
 mod tests {
-	use std::path::{Path, PathBuf};
+	use std::path::Path;
 
 	use super::*;
-	use crate::config::loader::ConfigScope;
-	use crate::tools::lock::{GithubLock, Lock};
-	use crate::tools::tool_request::{GithubRequest, RequestedTool};
-	use crate::tools::tool_spec::GithubIdentity;
-	use crate::tools::version::Version;
-
-	fn _request(version: &str) -> ToolRequest {
-		ToolRequest {
-			config_path: PathBuf::from("outpost.toml"),
-			scope: ConfigScope::Project,
-			lock_path: PathBuf::from("outpost.lock"),
-			env: Default::default(),
-			tool: RequestedTool::Github(GithubRequest {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse(version),
-				},
-				search_paths: vec![PathBuf::new()],
-				exposed: None,
-				rename_shims: None,
-			}),
-		}
-	}
-
-	fn _locks(tools: Vec<LockedTool>) -> Locks {
-		Locks::new(BTreeMap::from([(PathBuf::from("outpost.lock"), Lock { version: 1, tools })]))
-	}
-
-	fn _locked(requested: &str, installed_version: &str) -> LockedTool {
-		LockedTool::Github(GithubLock {
-			identity: GithubIdentity {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse(requested),
-			},
-			tag_name: installed_version.to_owned(),
-			assets: Vec::new(),
-		})
-	}
+	use crate::backend::_fixtures::{gh_identity, gh_lock, gh_request, locks};
 
 	#[test]
 	fn looks_up_requests_and_lock_rows_by_identity() {
-		let request = _request("1.0.0");
-		let locks = _locks(vec![_locked("1.0.0", "v1.0.0")]);
+		let identity = gh_identity("owner/repo", "1.0.0");
+		let request = gh_request(identity.clone());
+		let locks = locks(vec![gh_lock(identity, "v1.0.0").into()]);
 		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, std::slice::from_ref(&request));
 		assert_eq!(catalog.requests_for(&request.lock_path, request.tool.identity()).len(), 1);
 		assert!(catalog.lock_for(&request.lock_path, request.tool.identity()).is_some());
-		let missing = _request("2.0.0");
+		let missing = gh_request(gh_identity("owner/repo", "2.0.0"));
 		assert!(catalog.requests_for(&missing.lock_path, missing.tool.identity()).is_empty());
 		assert!(catalog.lock_for(&missing.lock_path, missing.tool.identity()).is_none());
 	}
 
 	#[test]
 	fn groups_lock_entries_by_install_path() {
-		let locks = _locks(vec![_locked("latest", "v1.0.0"), _locked("1.0.0", "v1.0.0"), _locked("2.0.0", "v2.0.0")]);
-		let requests = [_request("latest"), _request("1.0.0")];
+		let latest = gh_identity("owner/repo", "latest");
+		let pinned = gh_identity("owner/repo", "1.0.0");
+		let locks = locks(vec![
+			gh_lock(latest.clone(), "v1.0.0").into(),
+			gh_lock(pinned.clone(), "v1.0.0").into(),
+			gh_lock(gh_identity("owner/repo", "2.0.0"), "v2.0.0").into(),
+		]);
+		let requests = [gh_request(latest), gh_request(pinned)];
 		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &requests);
 		let pinned_installs = catalog.pinned_installs();
 		assert_eq!(pinned_installs.len(), 2);
