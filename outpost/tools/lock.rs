@@ -743,9 +743,9 @@ mod locks_tests {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
+	use crate::backend::_fixtures::{gh_identity, gh_lock, locks};
 	use crate::config::loader::{Config, ConfigScope};
 	use crate::tools::tool_request::{self, ToolRequest};
-	use crate::tools::version::Version;
 
 	fn _write_lock(path: &Path, tag_name: &str) {
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -785,19 +785,6 @@ mod locks_tests {
 		}
 	}
 
-	fn _locked(full_name: &str, tag_name: &str) -> LockedTool {
-		LockedTool::Github(GithubLock {
-			identity: GithubIdentity {
-				api_url: String::new(),
-				full_name: full_name.to_owned(),
-				lane: String::new(),
-				requested: Version::parse("latest"),
-			},
-			tag_name: tag_name.to_owned(),
-			assets: Vec::new(),
-		})
-	}
-
 	#[test]
 	fn finds_lock_by_request_lock_path() {
 		let tmp = tempfile::tempdir().unwrap();
@@ -815,11 +802,10 @@ mod locks_tests {
 	#[test]
 	fn reindexes_rows_after_retain() {
 		let path = PathBuf::from("outpost.lock");
-		let first = _locked("owner/first", "v1.0.0");
-		let second = _locked("owner/second", "v2.0.0");
-		let third = _locked("owner/third", "v3.0.0");
-		let tools = vec![first.clone(), second.clone(), third.clone()];
-		let mut locks = Locks::new(BTreeMap::from([(path.clone(), Lock { version: 1, tools })]));
+		let first: LockedTool = gh_lock(gh_identity("owner/first", "latest"), "v1.0.0").into();
+		let second: LockedTool = gh_lock(gh_identity("owner/second", "latest"), "v2.0.0").into();
+		let third: LockedTool = gh_lock(gh_identity("owner/third", "latest"), "v3.0.0").into();
+		let mut locks = locks(vec![first.clone(), second.clone(), third.clone()]);
 		locks.retain(|_, tool| *tool != first);
 		// the entries after the dropped one moved up so they are found at their new positions
 		assert_eq!(locks.tool(&path, &first.identity()), None);
@@ -833,7 +819,7 @@ mod locks_tests {
 		let untouched = tmp.path().join("untouched.lock");
 		let changed = tmp.path().join("changed.lock");
 		let registered = tmp.path().join("registered.lock");
-		let lock = _locked("owner/repo", "v1.0.0");
+		let lock: LockedTool = gh_lock(gh_identity("owner/repo", "latest"), "v1.0.0").into();
 		let mut locks = Locks::new(BTreeMap::from([
 			(untouched.clone(), Lock {
 				version: 1,
@@ -1035,6 +1021,7 @@ mod tests {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
+	use crate::backend::_fixtures::{gh_identity, gh_lock};
 	use crate::tools::version::Version;
 
 	pub(super) fn _asset(target: LockTarget) -> GithubAsset {
@@ -1097,18 +1084,11 @@ mod tests {
 	#[test]
 	fn round_trips_entries() {
 		let dir = tempfile::tempdir().unwrap();
+		let mut locked = gh_lock(gh_identity("owner/repo", "2.20"), "2.20");
+		locked.assets = vec![_asset(LockTarget::X86_64LinuxGnu), _asset(LockTarget::Aarch64Macos)];
 		let lock = Lock {
 			version: 1,
-			tools: vec![LockedTool::Github(GithubLock {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("2.20"),
-				},
-				tag_name: "2.20".to_owned(),
-				assets: vec![_asset(LockTarget::X86_64LinuxGnu), _asset(LockTarget::Aarch64Macos)],
-			})],
+			tools: vec![locked.into()],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
 		assert_eq!(read_unverified(&dir.path().join("outpost.lock")).unwrap().tools, lock.tools);
@@ -1117,81 +1097,31 @@ mod tests {
 	#[test]
 	fn writes_sorted_entries() {
 		let dir = tempfile::tempdir().unwrap();
+		let z_repo = gh_identity("z/repo", "1");
+		let a_cli = gh_identity("a/repo", "cli/1");
+		let a_repo = gh_identity("a/repo", "2");
 		let lock = Lock {
 			version: 1,
 			tools: vec![
-				LockedTool::Github(GithubLock {
-					identity: GithubIdentity {
-						api_url: String::new(),
-						full_name: "z/repo".to_owned(),
-						lane: String::new(),
-						requested: Version::parse("1"),
-					},
-					tag_name: "1".to_owned(),
-					assets: Vec::new(),
-				}),
-				LockedTool::Github(GithubLock {
-					identity: GithubIdentity {
-						api_url: String::new(),
-						full_name: "a/repo".to_owned(),
-						lane: "cli/".to_owned(),
-						requested: Version::parse("1"),
-					},
-					tag_name: "1".to_owned(),
-					assets: Vec::new(),
-				}),
-				LockedTool::Github(GithubLock {
-					identity: GithubIdentity {
-						api_url: String::new(),
-						full_name: "a/repo".to_owned(),
-						lane: String::new(),
-						requested: Version::parse("2"),
-					},
-					tag_name: "2".to_owned(),
-					assets: Vec::new(),
-				}),
+				gh_lock(z_repo.clone(), "1").into(),
+				gh_lock(a_cli.clone(), "1").into(),
+				gh_lock(a_repo.clone(), "2").into(),
 			],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
 		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
 		let order: Vec<Identity> = lock.tools.iter().map(LockedTool::identity).collect();
-		assert_eq!(order, vec![
-			Identity::Github(GithubIdentity {
-				api_url: String::new(),
-				full_name: "a/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("2"),
-			}),
-			Identity::Github(GithubIdentity {
-				api_url: String::new(),
-				full_name: "a/repo".to_owned(),
-				lane: "cli/".to_owned(),
-				requested: Version::parse("1"),
-			}),
-			Identity::Github(GithubIdentity {
-				api_url: String::new(),
-				full_name: "z/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("1"),
-			}),
-		]);
+		assert_eq!(order, vec![Identity::Github(a_repo), Identity::Github(a_cli), Identity::Github(z_repo)]);
 	}
 
 	#[test]
 	fn writes_array_of_tables() {
 		let dir = tempfile::tempdir().unwrap();
+		let mut locked = gh_lock(gh_identity("owner/repo", "2.20"), "2.20");
+		locked.assets = vec![_asset(LockTarget::X86_64WindowsMsvc)];
 		let lock = Lock {
 			version: 1,
-			tools: vec![LockedTool::Github(GithubLock {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("2.20"),
-				},
-				tag_name: "2.20".to_owned(),
-				assets: vec![_asset(LockTarget::X86_64WindowsMsvc)],
-			})],
+			tools: vec![locked.into()],
 		};
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
 		let text = std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap();
@@ -1262,7 +1192,7 @@ mod asset_tests {
 
 	use super::tests::_asset;
 	use super::*;
-	use crate::tools::version::Version;
+	use crate::backend::_fixtures::{gh_identity, gh_lock};
 
 	#[test]
 	fn rejects_invalid_integrity() {
@@ -1373,16 +1303,9 @@ mod asset_tests {
 
 	#[test]
 	fn selects_asset_for_target() {
-		let tool = LockedTool::Github(GithubLock {
-			identity: GithubIdentity {
-				api_url: String::new(),
-				full_name: "owner/repo".to_owned(),
-				lane: String::new(),
-				requested: Version::parse("2.20"),
-			},
-			tag_name: "2.20".to_owned(),
-			assets: vec![_asset(LockTarget::Aarch64Macos)],
-		});
+		let mut locked = gh_lock(gh_identity("owner/repo", "2.20"), "2.20");
+		locked.assets = vec![_asset(LockTarget::Aarch64Macos)];
+		let tool: LockedTool = locked.into();
 		let asset = tool.asset_for(LockTarget::Aarch64Macos).unwrap();
 		let expected = ResolvedAsset {
 			url: "https://example.com/tool.tar.gz".to_owned(),

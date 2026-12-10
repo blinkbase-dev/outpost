@@ -259,11 +259,7 @@ mod tests {
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
-	use crate::backend::_fixtures::read_or_record;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::{http, read_or_record};
 
 	async fn _index() -> String {
 		read_or_record("node_index.json", || async {

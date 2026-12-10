@@ -131,10 +131,8 @@ mod unit_tests {
 	#[test]
 	fn round_trips_through_toml() {
 		// a multiline string keeps its leading spaces
-		let document = Document {
-			text: "a\n    b".to_owned(),
-			.._document()
-		};
+		let mut document = _document();
+		document.text = "a\n    b".to_owned();
 		let text = to_toml_string(&document).unwrap();
 		assert_eq!(::toml::from_str::<Document>(&text).unwrap(), document, "{text}");
 

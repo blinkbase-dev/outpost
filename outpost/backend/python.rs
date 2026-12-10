@@ -464,12 +464,14 @@ mod tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::read_or_record;
+	use crate::backend::_fixtures::{http, read_or_record};
 
 	const RELEASES_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download";
 
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
+	fn _backend(server: &MockServer) -> PythonBackend {
+		PythonBackend::new(http(), PythonOptions {
+			metadata_url: format!("{}/download-metadata.json", server.uri()),
+		})
 	}
 
 	async fn _metadata() -> String {
@@ -500,9 +502,7 @@ mod tests {
 			x86_64_level: PythonX86_64Level::V1,
 			requested: Version::parse("3.14.10"),
 		};
-		let backend = PythonBackend::new(http(), PythonOptions {
-			metadata_url: format!("{}/download-metadata.json", server.uri()),
-		});
+		let backend = _backend(&server);
 		let res = backend.resolve(&identity).await.unwrap();
 		let platforms = [
 			(LockTarget::X86_64LinuxGnu, "linux-x86_64-gnu"),
@@ -558,9 +558,7 @@ mod tests {
 		let archive_path = |key: &str| downloads[key].url.strip_prefix(RELEASES_URL).unwrap().to_owned();
 		let freethreaded_key = "cpython-3.14.10+freethreaded-linux-x86_64-gnu";
 		let freethreaded_path = archive_path(freethreaded_key);
-		let backend = PythonBackend::new(http(), PythonOptions {
-			metadata_url: format!("{}/download-metadata.json", server.uri()),
-		});
+		let backend = _backend(&server);
 		let identity = |variant| PythonIdentity {
 			variant,
 			x86_64_level: PythonX86_64Level::V1,
@@ -611,9 +609,7 @@ mod tests {
 			.respond_with(ResponseTemplate::new(200).insert_header("content-length", "1234"))
 			.mount(&server)
 			.await;
-		let backend = PythonBackend::new(http(), PythonOptions {
-			metadata_url: format!("{}/download-metadata.json", server.uri()),
-		});
+		let backend = _backend(&server);
 		let identity = |version| PythonIdentity {
 			variant: PythonVariant::Default,
 			x86_64_level: PythonX86_64Level::V1,

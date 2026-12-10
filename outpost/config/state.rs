@@ -240,7 +240,7 @@ mod tests {
 	use std::path::PathBuf;
 
 	use super::*;
-	use crate::tools::version::Version;
+	use crate::backend::_fixtures::gh_identity;
 
 	#[test]
 	fn round_trips_binaries_and_shims() {
@@ -254,12 +254,7 @@ mod tests {
 				binaries: vec![PathBuf::from("rg"), PathBuf::from("doc/rg")],
 			})]),
 			shims: BTreeMap::from([("rg".to_owned(), vec![ShimEntry::Github(GithubShim {
-				identity: GithubIdentity {
-					api_url: String::new(),
-					full_name: "owner/repo".to_owned(),
-					lane: String::new(),
-					requested: Version::parse("1.2.3"),
-				},
+				identity: gh_identity("owner/repo", "1.2.3"),
 				install_path: PathBuf::from("github_owner_repo/1.2.3"),
 				binary: PathBuf::from("rg"),
 			})])]),

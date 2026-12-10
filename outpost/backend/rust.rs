@@ -641,11 +641,7 @@ mod tests {
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
-	use crate::backend::_fixtures::read_or_record;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::{http, read_or_record};
 
 	async fn _manifest(requested: &str) -> String {
 		read_or_record(&format!("rust_channel_{requested}.toml"), || async {

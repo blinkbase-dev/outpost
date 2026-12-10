@@ -382,28 +382,13 @@ mod tests {
 
 	use super::*;
 	use crate::backend::_backend::ArchiveFormat;
-	use crate::backend::_fixtures::read_or_record;
-
-	fn http() -> Client {
-		Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build().unwrap()
-	}
+	use crate::backend::_fixtures::{gh_identity, http, read_or_record};
 
 	fn _backend(server: &MockServer) -> GithubBackend {
 		GithubBackend::new(http(), GithubOptions {
 			api_url: server.uri(),
 			..GithubOptions::default()
 		})
-	}
-
-	// the version carries the lane as in a spec, such as cli/1.0
-	fn _identity(full_name: &str, version: &str) -> GithubIdentity {
-		let (lane, version) = Version::parse_with_lane(version);
-		GithubIdentity {
-			api_url: String::new(),
-			full_name: full_name.to_owned(),
-			lane: lane.to_owned(),
-			requested: version.unwrap(),
-		}
 	}
 
 	async fn _cli_latest() -> String {
@@ -466,7 +451,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("cli/cli", "latest")).await.unwrap();
+		let res = backend.resolve(&gh_identity("cli/cli", "latest")).await.unwrap();
 		let release: GithubRelease = serde_json::from_str(&body).unwrap();
 		let locked = |name: &str, targets: &[LockTarget], format: ArchiveFormat| {
 			let asset = release.assets.iter().find(|asset| asset.name == name).unwrap();
@@ -502,7 +487,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("google/magika", "cli-latest")).await.unwrap();
+		let res = backend.resolve(&gh_identity("google/magika", "cli-latest")).await.unwrap();
 		assert_eq!(res.tag_name, "cli-latest");
 	}
 
@@ -524,7 +509,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("google/magika", "cli/latest")).await.unwrap();
+		let res = backend.resolve(&gh_identity("google/magika", "cli/latest")).await.unwrap();
 		assert_eq!(res.tag_name, "cli/v1.1.0");
 		server.verify().await;
 	}
@@ -565,12 +550,12 @@ mod tests {
 			("0.6", "v0.6.4"),
 			("0", "v0.12.0"),
 		] {
-			let res = backend.resolve(&_identity("cli/cli", prefix)).await.unwrap();
+			let res = backend.resolve(&gh_identity("cli/cli", prefix)).await.unwrap();
 			assert_eq!(res.tag_name, expected, "{prefix}");
 		}
 
 		for prefix in ["3", "2.999"] {
-			let error = backend.resolve(&_identity("cli/cli", prefix)).await.err().unwrap();
+			let error = backend.resolve(&gh_identity("cli/cli", prefix)).await.err().unwrap();
 			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{prefix}:\n{error}");
 		}
 	}
@@ -588,17 +573,17 @@ mod tests {
 			.await;
 		let backend = _backend(&server);
 		for (version, expected) in [("cli/1", "cli/v1.1.0"), ("cli/1.0", "cli/v1.0.2"), ("cli/0.1", "cli/v0.1.4")] {
-			let res = backend.resolve(&_identity("google/magika", version)).await.unwrap();
+			let res = backend.resolve(&gh_identity("google/magika", version)).await.unwrap();
 			assert_eq!(res.tag_name, expected, "{version}");
 		}
 		// python releases match their lane but publish no archive
 		for version in ["python-1", "python-0.6"] {
-			let error = backend.resolve(&_identity("google/magika", version)).await.err().unwrap();
+			let error = backend.resolve(&gh_identity("google/magika", version)).await.err().unwrap();
 			assert!(matches!(error, GithubError::NoAsset { .. }), "{version}:\n{error}");
 		}
 
 		for version in ["cli/9", "lib/1", "1"] {
-			let error = backend.resolve(&_identity("google/magika", version)).await.err().unwrap();
+			let error = backend.resolve(&gh_identity("google/magika", version)).await.err().unwrap();
 			assert!(matches!(error, GithubError::NoMatchingVersion { .. }), "{version}:\n{error}");
 		}
 	}
@@ -618,7 +603,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("cli/cli", "=2.102.1")).await.unwrap();
+		let res = backend.resolve(&gh_identity("cli/cli", "=2.102.1")).await.unwrap();
 		let release: GithubRelease = serde_json::from_str(&body).unwrap();
 		let asset = release.assets.iter().find(|asset| asset.name == "gh_2.102.1_linux_amd64.tar.gz").unwrap();
 		let locked = res.assets.iter().find(|locked| locked.targets.contains(&LockTarget::X86_64LinuxGnu)).unwrap();
@@ -644,7 +629,7 @@ mod tests {
 			.mount(&server)
 			.await;
 		let backend = _backend(&server);
-		let res = backend.resolve(&_identity("google/magika", "=cli/1.0.2")).await.unwrap();
+		let res = backend.resolve(&gh_identity("google/magika", "=cli/1.0.2")).await.unwrap();
 		assert_eq!(res.tag_name, "cli/v1.0.2");
 	}
 }
@@ -653,248 +638,101 @@ mod tests {
 mod unit_tests {
 	use super::*;
 
+	fn _release(tag_name: &str) -> GithubRelease {
+		GithubRelease {
+			tag_name: tag_name.to_owned(),
+			draft: false,
+			prerelease: false,
+			assets: Vec::new(),
+		}
+	}
+
+	fn _prefix(version: &str) -> Prefix {
+		let Version::Prefix(prefix) = Version::parse(version) else {
+			panic!("not a prefix");
+		};
+		prefix
+	}
+
 	#[test]
 	fn selects_newest_in_lane() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.9.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/2.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "lib/9.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
+		let releases = vec![_release("cli/1.9.1"), _release("cli/2.0.0"), _release("lib/9.0.0")];
 		let selected = _pick_latest_release(releases, "cli/").unwrap();
 		assert_eq!(selected.tag_name, "cli/1.9.1");
 	}
 
 	#[test]
 	fn skips_prerelease_in_lane() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.9.2".to_owned(),
-				draft: false,
-				prerelease: true,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/1.9.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
+		let mut prerelease = _release("cli/1.9.2");
+		prerelease.prerelease = true;
+		let releases = vec![prerelease, _release("cli/1.9.1")];
 		let selected = _pick_latest_release(releases, "cli/").unwrap();
 		assert_eq!(selected.tag_name, "cli/1.9.1");
 	}
 
 	#[test]
 	fn selects_highest_stable_prefix_match() {
+		let mut prerelease = _release("v2.20.1");
+		prerelease.prerelease = true;
 		let releases = vec![
-			GithubRelease {
-				tag_name: "v2.19.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.1".to_owned(),
-				draft: false,
-				prerelease: true,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.2-rc.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v3.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
+			_release("v2.19.9"),
+			_release("v2.20.0"),
+			prerelease,
+			_release("v2.20.2-rc.1"),
+			_release("v3.0.0"),
 		];
-		let Version::Prefix(prefix) = Version::parse("2.20") else {
-			panic!("not a prefix");
-		};
+		let prefix = _prefix("2.20");
 		let selected = _pick_release_from_prefix(releases, "", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "v2.20.0");
 	}
 
 	#[test]
 	fn selects_highest_across_components() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "v2.9.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "v2.20.1".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("2") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("v2.9.9"), _release("v2.20.0"), _release("v2.20.1")];
+		let prefix = _prefix("2");
 		let selected = _pick_release_from_prefix(releases, "", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "v2.20.1");
 	}
 
 	#[test]
 	fn selects_from_requested_lane() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/1.1.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "lib/9.0.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "1.2.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("1") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("cli/1.0.0"), _release("cli/1.1.0"), _release("lib/9.0.0"), _release("1.2.0")];
+		let prefix = _prefix("1");
 		let selected = _pick_release_from_prefix(releases, "cli/", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "cli/1.1.0");
 	}
 
 	#[test]
 	fn selects_from_bare_tags() {
-		let releases = vec![
-			GithubRelease {
-				tag_name: "cli/1.1.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "1.2.0".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("1") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("cli/1.1.0"), _release("1.2.0")];
+		let prefix = _prefix("1");
 		let selected = _pick_release_from_prefix(releases, "", &prefix).unwrap();
 		assert_eq!(selected.tag_name, "1.2.0");
 	}
 
 	#[test]
 	fn selects_two_component_latest_tags() {
-		let bare = vec![GithubRelease {
-			tag_name: "2.21".to_owned(),
-			draft: false,
-			prerelease: false,
-			assets: Vec::new(),
-		}];
+		let bare = vec![_release("2.21")];
 		assert_eq!(_pick_latest_release(bare, "").unwrap().tag_name, "2.21");
 
-		let laned = vec![GithubRelease {
-			tag_name: "cli/2.20".to_owned(),
-			draft: false,
-			prerelease: false,
-			assets: Vec::new(),
-		}];
+		let laned = vec![_release("cli/2.20")];
 		assert_eq!(_pick_latest_release(laned, "cli/").unwrap().tag_name, "cli/2.20");
 	}
 
 	#[test]
 	fn selects_two_component_tags() {
-		let bare = vec![
-			GithubRelease {
-				tag_name: "2.19.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "2.20".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
-		let Version::Prefix(prefix) = Version::parse("2") else {
-			panic!("not a prefix");
-		};
+		let bare = vec![_release("2.19.9"), _release("2.20")];
+		let prefix = _prefix("2");
 		assert_eq!(_pick_release_from_prefix(bare, "", &prefix).unwrap().tag_name, "2.20");
 
-		let laned = vec![
-			GithubRelease {
-				tag_name: "cli/2.19.9".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-			GithubRelease {
-				tag_name: "cli/2.20".to_owned(),
-				draft: false,
-				prerelease: false,
-				assets: Vec::new(),
-			},
-		];
+		let laned = vec![_release("cli/2.19.9"), _release("cli/2.20")];
 		assert_eq!(_pick_release_from_prefix(laned, "cli/", &prefix).unwrap().tag_name, "cli/2.20");
 	}
 
 	#[test]
 	fn ignores_unrelated_prefix() {
-		let releases = vec![GithubRelease {
-			tag_name: "v2.20.1".to_owned(),
-			draft: false,
-			prerelease: false,
-			assets: Vec::new(),
-		}];
-		let Version::Prefix(prefix) = Version::parse("3") else {
-			panic!("not a prefix");
-		};
+		let releases = vec![_release("v2.20.1")];
+		let prefix = _prefix("3");
 		assert!(_pick_release_from_prefix(releases, "", &prefix).is_none());
 	}
 }
