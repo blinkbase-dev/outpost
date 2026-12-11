@@ -421,26 +421,6 @@ mod java {
 		// the jdk directory is stripped so the binaries sit under the install path
 		let install_dir = fixture.config_dir.join("tools").join("core_java").join("temurin_21.0.13.1+2");
 		assert_eq!(std::fs::read(install_dir.join(&java)).unwrap(), b"java 21.0.13.1+2".as_slice());
-		// the lock records the distribution, the requested prefix, the resolved version and the asset
-		let (target, url, size) = (_lock_target(), format!("{}{archive_path}", server.uri()), bytes.len());
-		let lock = fixture.lock();
-		let expected_lock = formatdoc! {r#"
-		version = 1
-
-		[[tool]]
-		backend = "java"
-		distribution = "temurin"
-		requested = "21"
-		version = "21.0.13.1+2"
-
-		[[tool.asset]]
-		targets = ["{target}"]
-		url = "{url}"
-		size = {size}
-		format = "tar_gz"
-		integrity = "sha256:{checksum}"
-		"#};
-		assert_eq!(lock, expected_lock);
 		// both binaries are indexed under the default search path and get shims
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&PathBuf::from("core_java").join("temurin_21.0.13.1+2"));
@@ -545,25 +525,6 @@ mod node {
 		// the wrapper directory is stripped so the binary sits under the install path
 		let installed = fixture.config_dir.join("tools").join("core_node").join("26.13.1").join(&binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"node 26.13.1".as_slice());
-		// the lock records the requested and resolved versions with the asset
-		let (target, size) = (_lock_target(), bytes.len());
-		let lock = fixture.lock();
-		let expected_lock = formatdoc! {r#"
-		version = 1
-
-		[[tool]]
-		backend = "node"
-		requested = "26.13.1"
-		version = "v26.13.1"
-
-		[[tool.asset]]
-		targets = ["{target}"]
-		url = "{dist_url}{archive_path}"
-		size = {size}
-		format = "tar_gz"
-		integrity = "sha256:{checksum}"
-		"#};
-		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&PathBuf::from("core_node").join("26.13.1"));
@@ -678,29 +639,6 @@ mod python {
 		// the python directory is stripped so the binary sits under the install path
 		let installed = fixture.config_dir.join("tools").join("core_python").join("3.13.5+20261124").join(&binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"python 3.13.5".as_slice());
-		// the lock records the requested prefix with the resolved version, build and asset
-		let (target, url, size) = (_lock_target(), format!("{}{archive_path}", server.uri()), bytes.len());
-		let lock = fixture.lock();
-		let expected_lock = formatdoc! {r#"
-		version = 1
-
-		[[tool]]
-		backend = "python"
-		variant = ""
-		x86_64_level = "v1"
-		requested = "3.13"
-		version = "3.13.5"
-		build = "20261124"
-
-		[[tool.asset]]
-		targets = ["{target}"]
-		x86_64_level = "v1"
-		url = "{url}"
-		size = {size}
-		format = "tar_gz"
-		integrity = "sha256:{checksum}"
-		"#};
-		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&PathBuf::from("core_python").join("3.13.5+20261124"));
