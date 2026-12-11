@@ -13,22 +13,21 @@ use crate::tools::tool_spec::{Identity, ToolSpec};
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) fn exec(args: ExecArgs) -> Result<i32, Error> {
-	if args.shim {
+	let Some(tool) = args.tool else {
 		let mut command = args.command.into_iter();
-		let shim = command.next().ok_or("missing shim name")?;
+		let shim = command.next().ok_or("missing binary name after '--'")?;
 		let args: Vec<_> = command.collect();
 		return exec_shim(shim.as_os_str(), &args);
-	}
-	exec_tool(args)
+	};
+	exec_tool(&tool, args.command)
 }
 
-fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
+fn exec_tool(tool: &OsStr, command: Vec<OsString>) -> Result<i32, Error> {
 	let cwd = std::env::current_dir()?;
 	let paths = locate::locate(&cwd)?;
 	let data_dir = paths.data_dir.as_deref().ok_or("no data directory")?;
 	let tools_dir = paths.tools_dir.as_deref().ok_or("no tools directory")?;
 	let requests = candidates::requests(&paths)?;
-	let tool = args.tool.ok_or("missing tool")?;
 	let tool_spec = tool.to_str().ok_or("tool must be valid utf-8")?;
 	let spec = ToolSpec::parse(tool_spec)?;
 	let Some(request) = requests.iter().find(|req| spec.matches_loosely(&req.tool.identity())) else {
@@ -46,7 +45,7 @@ fn exec_tool(args: ExecArgs) -> Result<i32, Error> {
 			.into(),
 		);
 	};
-	let mut command = args.command.into_iter();
+	let mut command = command.into_iter();
 	let binary = command.next().ok_or("missing binary name after '--'")?;
 	let binary = binary.to_str().ok_or("binary name must be valid utf-8")?;
 	let install_path = locked.install_path(LockTarget::current()?);
@@ -171,8 +170,6 @@ fn _shim_name(shim: &OsStr) -> Result<String, Error> {
 
 #[derive(Args)]
 pub(crate) struct ExecArgs {
-	#[arg(long, hide = true, conflicts_with = "tool")]
-	shim: bool,
 	tool: Option<OsString>,
 	#[arg(last = true)]
 	command: Vec<OsString>,

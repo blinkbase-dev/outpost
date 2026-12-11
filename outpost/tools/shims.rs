@@ -223,7 +223,7 @@ pub(crate) fn generate(state: &State, shims_dir: &Path) -> Result<(), ShimError>
 #[cfg(not(windows))]
 pub(crate) fn generate(state: &State, shims_dir: &Path) -> Result<(), ShimError> {
 	std::fs::create_dir_all(shims_dir)?;
-	const SCRIPT: &str = "#!/bin/sh\nexec op exec --shim -- \"${0##*/}\" \"$@\"\n";
+	const SCRIPT: &str = "#!/bin/sh\nexec op exec -- \"${0##*/}\" \"$@\"\n";
 	for name in state.shims.keys() {
 		if !_is_plain_file_name(name) {
 			continue;
