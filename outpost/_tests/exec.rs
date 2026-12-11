@@ -176,7 +176,7 @@ binary = "{name}"
 	);
 	let fixture = Fixture::new(config).with_lock(lock).with_state(&state);
 	fixture.script("github_owner_repo/1.2.3", name, 7);
-	let output = fixture.run(OP, &["exec", "--shim", "--", "tool", "shimmed"], &[]);
+	let output = fixture.run(OP, &["exec", "--", "tool", "shimmed"], &[]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert_eq!(output.status.code(), Some(7), "{stderr}");
@@ -223,28 +223,28 @@ binary = "{name}"
 		.with_lock(lock)
 		.with_state(&state.replace("[[shims.tool]]", "[[shims.other]]"));
 	fixture.script("github_owner_repo/1.2.3", name, 7);
-	let output = fixture.run(OP, &["exec", "--shim", "--", "tool"], &[]);
+	let output = fixture.run(OP, &["exec", "--", "tool"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("no installed tool provides 'tool'"), "{stderr}");
 	// indexed, but the config asks for another version
 	let fixture = Fixture::new(other).with_lock(lock).with_state(&state);
 	fixture.script("github_owner_repo/1.2.3", name, 7);
-	let output = fixture.run(OP, &["exec", "--shim", "--", "tool"], &[]);
+	let output = fixture.run(OP, &["exec", "--", "tool"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("'tool' is not installed for 'github:owner/repo@2.0.0'"), "{stderr}");
 	// indexed, but the config requests a different tool
 	let fixture = Fixture::new(unrelated).with_lock(lock).with_state(&state);
 	fixture.script("github_owner_repo/1.2.3", name, 7);
-	let output = fixture.run(OP, &["exec", "--shim", "--", "tool"], &[]);
+	let output = fixture.run(OP, &["exec", "--", "tool"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("'tool' is provided by tools that the current config does not request:"), "{stderr}");
 	assert!(stderr.contains("github:owner/repo@1.2.3"), "{stderr}");
 	// indexed and requested, but the binary is gone
 	let fixture = Fixture::new(requested).with_lock(lock).with_state(&state);
-	let output = fixture.run(OP, &["exec", "--shim", "--", "tool"], &[]);
+	let output = fixture.run(OP, &["exec", "--", "tool"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("'tool' was not found in"), "{stderr}");
@@ -292,7 +292,7 @@ mod env {
 		fixture.script_env("github_owner_repo/1.2.3", name, &["SHARED", "OWN"]);
 		// OWN falls back to a variable the fixture passes to op
 		let expected = format!("shared {}/own", fixture.config_dir.display());
-		for args in [&["exec", "github:owner/repo", "--", "tool"][..], &["exec", "--shim", "--", "tool"]] {
+		for args in [&["exec", "github:owner/repo", "--", "tool"][..], &["exec", "--", "tool"]] {
 			let output = fixture.run(OP, args, &[]);
 			let stdout = String::from_utf8(output.stdout).unwrap();
 			let stderr = String::from_utf8(output.stderr).unwrap();
@@ -464,7 +464,7 @@ mod github_shims {
 		let fixture = Fixture::new(&base).with_lock(&lock).with_env("dev", &dev).with_state(&state);
 		fixture.script(&path_one, &nested, 7);
 		fixture.script(&path_two, name, 8);
-		let output = fixture.run(OP, &["exec", "--shim", "--", "tool"], &[DEV]);
+		let output = fixture.run(OP, &["exec", "--", "tool"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert_eq!(output.status.code(), Some(8), "{stderr}");
 	}
@@ -528,7 +528,7 @@ mod github_shims {
 		let fixture = Fixture::new(&base).with_lock(&lock).with_env("dev", &dev).with_state(&state);
 		fixture.script(&path_a, name, 7);
 		fixture.script(&path_b, name, 8);
-		let output = fixture.run(OP, &["exec", "--shim", "--", "tool-two"], &[DEV]);
+		let output = fixture.run(OP, &["exec", "--", "tool-two"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert_eq!(output.status.code(), Some(8), "{stderr}");
 	}
@@ -592,7 +592,7 @@ mod github_shims {
 		let fixture = Fixture::new(&base).with_lock(&lock).with_env("dev", &dev).with_state(&state);
 		// the winning dev origin has an entry, but its binary is gone
 		fixture.script(&path_a, name, 7);
-		let output = fixture.run(OP, &["exec", "--shim", "--", "tool"], &[DEV]);
+		let output = fixture.run(OP, &["exec", "--", "tool"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		let missing = fixture.config_dir.join("tools").join(&path_b);
 		assert!(!output.status.success(), "{stderr}");
@@ -667,11 +667,11 @@ mod python_shims {
 		fixture.script(freethreaded_path, &python3, 8);
 		fixture.script(freethreaded_path, &python3t, 9);
 		// the default build comes first in the config
-		let output = fixture.run(OP, &["exec", "--shim", "--", "python3"], &[]);
+		let output = fixture.run(OP, &["exec", "--", "python3"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert_eq!(output.status.code(), Some(7), "{stderr}");
 		// the default build lacks this name, so the freethreaded build provides it
-		let output = fixture.run(OP, &["exec", "--shim", "--", "python3.14t"], &[]);
+		let output = fixture.run(OP, &["exec", "--", "python3.14t"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert_eq!(output.status.code(), Some(9), "{stderr}");
 		let output = fixture.run(OP, &["exec", "core:python+freethreaded@3.14", "--", "python3"], &[]);
@@ -710,7 +710,7 @@ mod python_shims {
 		"#};
 		let fixture = Fixture::new(config).with_lock(&lock).with_state(&state);
 		fixture.script(install_path, &python3, 7);
-		let output = fixture.run(OP, &["exec", "--shim", "--", "python3"], &[]);
+		let output = fixture.run(OP, &["exec", "--", "python3"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
 		assert_ne!(output.status.code(), Some(7), "{stderr}");

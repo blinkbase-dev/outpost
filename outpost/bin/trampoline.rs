@@ -87,8 +87,8 @@ pub extern "C" fn main() -> i32 {
 		if found == 0 || found >= MAX_TEXT {
 			ExitProcess(127);
 		}
-		// build op.exe exec --shim -- <original command line>
-		let prefix = crate::wide!("op.exe exec --shim -- ");
+		// build op.exe exec -- <original command line>
+		let prefix = crate::wide!("op.exe exec -- ");
 		let mut command_line = [0u16; MAX_TEXT as usize];
 		let mut index = 0;
 		for unit in prefix {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::_fixtures::{_toml_path, Fixture, OP};
 
 #[cfg(not(windows))]
-const SHIM_SCRIPT: &str = "#!/bin/sh\nexec op exec --shim -- \"${0##*/}\" \"$@\"\n";
+const SHIM_SCRIPT: &str = "#!/bin/sh\nexec op exec -- \"${0##*/}\" \"$@\"\n";
 
 #[test]
 fn rejects_binaries_duplicated_within_and_across_tools() {
