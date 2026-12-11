@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -9,44 +8,7 @@ use sha2::{Digest, Sha256};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-struct Fixture {
-	_dir: tempfile::TempDir, // keeps the temp tree alive until the fixture drops
-	config_dir: PathBuf,
-}
-
-impl Fixture {
-	fn new(config: &str, env: Option<&str>) -> Self {
-		let dir = tempfile::tempdir().unwrap();
-		let config_dir = dir.path().join("config");
-		std::fs::create_dir_all(&config_dir).unwrap();
-		std::fs::write(config_dir.join("outpost.toml"), config).unwrap();
-		if let Some(env) = env {
-			std::fs::write(config_dir.join("outpost.dev.toml"), env).unwrap();
-		}
-		Self { _dir: dir, config_dir }
-	}
-
-	fn run(&self, vars: Option<&[(&str, &str)]>) -> Output {
-		let mut command = Command::new(env!("CARGO_BIN_EXE_op"));
-		command.arg("install").current_dir(&self.config_dir).env_clear();
-		#[cfg(windows)]
-		if let Some(value) = std::env::var_os("SystemRoot") {
-			command.env("SystemRoot", value);
-		}
-		// coverage runs write profiles to the path this names
-		if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
-			command.env("LLVM_PROFILE_FILE", value);
-		}
-		command
-			.env("OUTPOST_CONFIG_DIR", &self.config_dir)
-			.env("OUTPOST_DATA_DIR", &self.config_dir)
-			.env("OUTPOST_ENV", "dev");
-		if let Some(vars) = vars {
-			command.envs(vars.iter().copied());
-		}
-		command.output().unwrap()
-	}
-}
+use crate::_fixtures::{_install_path, _toml_path, DEV, Fixture, OP};
 
 fn _tarball(files: &[(&Path, &[u8])]) -> Vec<u8> {
 	let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
@@ -109,17 +71,6 @@ async fn _mock_release(server: &MockServer, version: &str) -> (String, &'static 
 	(asset, binary)
 }
 
-fn _install_path(api_url: &str, repo: &str, version: &str) -> PathBuf {
-	let suffix = if api_url.is_empty() {
-		String::new()
-	} else {
-		let digest = Sha256::digest(api_url.as_bytes());
-		let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-		format!("_{hash}")
-	};
-	PathBuf::from(format!("github_{repo}{suffix}")).join(version)
-}
-
 // names this host the way the lock does
 fn _lock_target() -> String {
 	let libc = if cfg!(target_env = "gnu") {
@@ -138,16 +89,6 @@ fn _sha256(bytes: &[u8]) -> String {
 	Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-// quotes the path the way toml writes it
-fn _toml_path(path: &Path) -> String {
-	toml_edit::Value::from(path.display().to_string()).to_string()
-}
-
-fn _resolution_cache_path(api_url: &str, repo: &str) -> PathBuf {
-	let install_path = _install_path(api_url, repo, "_");
-	install_path.parent().unwrap().with_extension("toml")
-}
-
 #[test]
 fn skips_installed_tools() {
 	let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -158,10 +99,10 @@ fn skips_installed_tools() {
 	[tools]
 	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 	"#};
-	let fixture = Fixture::new(&config, None);
-	let first = fixture.run(None);
+	let fixture = Fixture::new(&config);
+	let first = fixture.run(OP, &["install"], &[DEV]);
 	assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-	let second = fixture.run(None);
+	let second = fixture.run(OP, &["install"], &[DEV]);
 	assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 	// the lock entry and installed dir make the second run a no-op
 	assert!(second.stdout.is_empty(), "{}", String::from_utf8_lossy(&second.stdout));
@@ -184,8 +125,8 @@ mod github {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -197,7 +138,7 @@ mod github {
 		// the lock records the origin, the resolved tag and the downloaded asset with its digest
 		let (_, bytes, _, _) = _release_data(&server, "1.0.0");
 		let (target, size, sha256) = (_lock_target(), bytes.len(), _sha256(&bytes));
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let lock = fixture.lock();
 		let expected_lock = formatdoc! {r#"
 		version = 1
 
@@ -218,7 +159,7 @@ mod github {
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
 		let helper_toml = _toml_path(&Path::new("bin").join(if cfg!(windows) { "helper.exe" } else { "helper" }));
 		let expected_state = formatdoc! {r#"
@@ -274,9 +215,8 @@ mod github {
 		[tools]
 		"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&one, None);
-		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&one).with_env("dev", &two);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -294,7 +234,7 @@ mod github {
 		let target = _lock_target();
 		let (one_size, one_sha256) = (one_bytes.len(), _sha256(&one_bytes));
 		let (two_size, two_sha256) = (two_bytes.len(), _sha256(&two_bytes));
-		let one_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let one_lock = fixture.lock();
 		let expected_one_lock = formatdoc! {r#"
 		version = 1
 
@@ -314,7 +254,7 @@ mod github {
 		integrity = "sha256:{one_sha256}"
 		"#};
 		assert_eq!(one_lock, expected_one_lock);
-		let two_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap();
+		let two_lock = fixture.env_lock("dev");
 		let expected_two_lock = formatdoc! {r#"
 		version = 1
 
@@ -359,9 +299,8 @@ mod github {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&config, None);
-		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), config).unwrap();
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&config).with_env("dev", &config);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
 		assert!(stderr.contains(&format!("github:owner/repo@=1.0.0 ({api_url}): no release found")), "{stderr}");
@@ -430,7 +369,7 @@ mod java {
 			(&wrapper.join(&javac), b"javac 21.0.13.1+2".as_slice()),
 			(&wrapper.join(&extra), b"".as_slice()),
 		]);
-		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+		let checksum = _sha256(&bytes);
 		// the binary names this host the way temurin does
 		let os = match std::env::consts::OS {
 			"linux" if cfg!(target_env = "musl") => "alpine-linux",
@@ -473,8 +412,8 @@ mod java {
 		[tools]
 		"core:java" = "temurin-21"
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let output = fixture.run(Some(&[("OUTPOST_TEMURIN_API_URL", api_url.as_str())]));
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV, ("OUTPOST_TEMURIN_API_URL", api_url.as_str())]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -484,7 +423,7 @@ mod java {
 		assert_eq!(std::fs::read(install_dir.join(&java)).unwrap(), b"java 21.0.13.1+2".as_slice());
 		// the lock records the distribution, the requested prefix, the resolved version and the asset
 		let (target, url, size) = (_lock_target(), format!("{}{archive_path}", server.uri()), bytes.len());
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let lock = fixture.lock();
 		let expected_lock = formatdoc! {r#"
 		version = 1
 
@@ -503,7 +442,7 @@ mod java {
 		"#};
 		assert_eq!(lock, expected_lock);
 		// both binaries are indexed under the default search path and get shims
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&PathBuf::from("core_java").join("temurin_21.0.13.1+2"));
 		let search_path = if cfg!(target_os = "macos") { "Home" } else { "" };
 		let expected_state = formatdoc! {r#"
@@ -569,7 +508,7 @@ mod node {
 			(&Path::new(&wrapper).join(&binary), b"node 26.13.1".as_slice()),
 			(&Path::new(&wrapper).join(&extra), b"{}".as_slice()),
 		]);
-		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+		let checksum = _sha256(&bytes);
 		let archive_path = format!("/v26.13.1/{name}");
 		runtime.block_on(async {
 			Mock::given(method("GET"))
@@ -597,8 +536,8 @@ mod node {
 		[tools]
 		"core:node" = "26.13.1"
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let output = fixture.run(Some(&[("OUTPOST_NODE_DIST_URL", dist_url.as_str())]));
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV, ("OUTPOST_NODE_DIST_URL", dist_url.as_str())]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -608,7 +547,7 @@ mod node {
 		assert_eq!(std::fs::read(&installed).unwrap(), b"node 26.13.1".as_slice());
 		// the lock records the requested and resolved versions with the asset
 		let (target, size) = (_lock_target(), bytes.len());
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let lock = fixture.lock();
 		let expected_lock = formatdoc! {r#"
 		version = 1
 
@@ -626,7 +565,7 @@ mod node {
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&PathBuf::from("core_node").join("26.13.1"));
 		let expected_state = formatdoc! {r#"
 		version = 1
@@ -675,7 +614,7 @@ mod python {
 		let binary_toml = _toml_path(&binary);
 		let python = Path::new("python");
 		let bytes = _tarball(&[(&python.join(&binary), b"python 3.13.5".as_slice()), (&python.join(&extra), b"".as_slice())]);
-		let checksum: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+		let checksum = _sha256(&bytes);
 		let archive_path = "/cpython-3.13.5-install_only_stripped.tar.gz";
 		// the entry names this host the way python-build-standalone does
 		let os = match std::env::consts::OS {
@@ -730,8 +669,8 @@ mod python {
 		[tools]
 		"core:python" = "3.13"
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let output = fixture.run(Some(&[("OUTPOST_PYTHON_METADATA_URL", metadata_url.as_str())]));
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV, ("OUTPOST_PYTHON_METADATA_URL", metadata_url.as_str())]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -741,7 +680,7 @@ mod python {
 		assert_eq!(std::fs::read(&installed).unwrap(), b"python 3.13.5".as_slice());
 		// the lock records the requested prefix with the resolved version, build and asset
 		let (target, url, size) = (_lock_target(), format!("{}{archive_path}", server.uri()), bytes.len());
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let lock = fixture.lock();
 		let expected_lock = formatdoc! {r#"
 		version = 1
 
@@ -763,7 +702,7 @@ mod python {
 		"#};
 		assert_eq!(lock, expected_lock);
 		// the binary is indexed and a shim is generated for it
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&PathBuf::from("core_python").join("3.13.5+20261124"));
 		let shim_name = shim.trim_end_matches(".exe");
 		let expected_state = formatdoc! {r#"
@@ -809,14 +748,14 @@ mod lock {
 		[tools]
 		"github:owner/repo" = {{ version = "latest", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let first = fixture.run(None);
+		let fixture = Fixture::new(&config);
+		let first = fixture.run(OP, &["install"], &[DEV]);
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
 		let installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
 		std::fs::remove_dir_all(&installed).unwrap();
 		// without the cache only the lock knows the release
 		std::fs::remove_dir_all(fixture.config_dir.join("resolutions")).unwrap();
-		let second = fixture.run(None);
+		let second = fixture.run(OP, &["install"], &[DEV]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		let requests = runtime.block_on(server.received_requests()).unwrap();
@@ -839,18 +778,17 @@ mod lock {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let first = fixture.run(None);
+		let fixture = Fixture::new(&config);
+		let first = fixture.run(OP, &["install"], &[DEV]);
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
 		let installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
 		std::fs::remove_dir_all(&installed).unwrap();
 		let (_, bytes, _, _) = _release_data(&server, "1.0.0");
 		let (sha256, other) = (_sha256(&bytes), "0".repeat(64));
-		let lock_path = fixture.config_dir.join("outpost.lock");
-		let lock = std::fs::read_to_string(&lock_path).unwrap().replace(&sha256, &other);
-		std::fs::write(&lock_path, lock).unwrap();
+		let lock = fixture.lock().replace(&sha256, &other);
+		let fixture = fixture.with_lock(&lock);
 		// the download no longer matches the lock, so nothing is installed
-		let second = fixture.run(None);
+		let second = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(second.stderr).unwrap();
 		assert!(!second.status.success(), "{stderr}");
 		assert!(stderr.contains(&format!("expected {other}, got {sha256}")), "{stderr}");
@@ -867,17 +805,17 @@ mod lock {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&config, Some(&config));
-		let first = fixture.run(None);
+		let fixture = Fixture::new(&config).with_env("dev", &config);
+		let first = fixture.run(OP, &["install"], &[DEV]);
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-		let dev_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap();
+		let dev_lock = fixture.env_lock("dev");
 		std::fs::write(fixture.config_dir.join("outpost.toml"), "").unwrap();
 		// nothing is installed so this also checks that a run without installs still prunes
-		let second = fixture.run(None);
+		let second = fixture.run(OP, &["install"], &[DEV]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-		let lock = std::fs::read_to_string(fixture.config_dir.join("outpost.lock")).unwrap();
+		let lock = fixture.lock();
 		assert!(!lock.contains("[[tool]]"), "{lock}");
-		assert_eq!(std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap(), dev_lock);
+		assert_eq!(fixture.env_lock("dev"), dev_lock);
 	}
 
 	#[test]
@@ -890,14 +828,14 @@ mod lock {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new("", Some(&config));
-		let first = fixture.run(None);
+		let fixture = Fixture::new("").with_env("dev", &config);
+		let first = fixture.run(OP, &["install"], &[DEV]);
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-		let dev_lock = std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap();
+		let dev_lock = fixture.env_lock("dev");
 		// the prod run does not load the dev config so it never prunes the dev lock
-		let second = fixture.run(Some(&[("OUTPOST_ENV", "prod")]));
+		let second = fixture.run(OP, &["install"], &[("OUTPOST_ENV", "prod")]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-		assert_eq!(std::fs::read_to_string(fixture.config_dir.join("outpost.dev.lock")).unwrap(), dev_lock);
+		assert_eq!(fixture.env_lock("dev"), dev_lock);
 	}
 
 	#[test]
@@ -927,14 +865,14 @@ mod lock {
 		requested = "1.0.0"
 		tag_name = "v1.0.0"
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let project = fixture._dir.path().join("registered");
+		let fixture = Fixture::new(&config);
+		let project = fixture.dir.path().join("registered");
 		std::fs::create_dir_all(&project).unwrap();
 		std::fs::write(project.join("outpost.toml"), registered_config).unwrap();
 		std::fs::write(project.join("outpost.lock"), registered_lock).unwrap();
 		let registered = std::fs::canonicalize(project.join("outpost.toml")).unwrap();
-		std::fs::write(fixture.config_dir.join("state.toml"), format!("version = 1\nregistered_paths = [{registered:?}]\n")).unwrap();
-		let output = fixture.run(None);
+		let fixture = fixture.with_state(&format!("version = 1\nregistered_paths = [{registered:?}]\n"));
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		// only the system config's tool is resolved and downloaded
 		let requests = runtime.block_on(server.received_requests()).unwrap();
@@ -946,20 +884,9 @@ mod lock {
 }
 
 mod resolution_cache {
-	use std::path::Path;
-
 	use regex::regex;
 
 	use super::*;
-
-	// a locked asset skips resolution, so without the lock the next install resolves via the cache
-	fn _forget_lock(fixture: &Fixture) {
-		std::fs::remove_file(fixture.config_dir.join("outpost.lock")).unwrap();
-		let dev_lock = fixture.config_dir.join("outpost.dev.lock");
-		if dev_lock.exists() {
-			std::fs::remove_file(dev_lock).unwrap();
-		}
-	}
 
 	fn _expire_resolution_cache(path: &Path) {
 		let cache = std::fs::read_to_string(path).unwrap();
@@ -982,16 +909,16 @@ mod resolution_cache {
 			[tools]
 			"github:owner/repo" = {{ version = "{requested}", api_url = "{api_url}" }}
 			"#};
-			let fixture = Fixture::new(&config, None);
+			let fixture = Fixture::new(&config);
 			// the first install resolves and downloads
-			let first = fixture.run(None);
+			let first = fixture.run(OP, &["install"], &[DEV]);
 			assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
 			let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 			let installed = fixture.config_dir.join("tools").join(&install_path);
 			std::fs::remove_dir_all(&installed).unwrap();
-			_forget_lock(&fixture);
+			fixture.forget_lock();
 			// the second install reuses the cached resolution and downloads again
-			let second = fixture.run(None);
+			let second = fixture.run(OP, &["install"], &[DEV]);
 			assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 			assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 			let requests = runtime.block_on(server.received_requests()).unwrap();
@@ -1024,25 +951,28 @@ mod resolution_cache {
 			[tools]
 			"github:owner/repo" = {{ version = "{requested}", api_url = "{api_url}" }}
 			"#};
-			let fixture = Fixture::new(&config, None);
+			let fixture = Fixture::new(&config);
 			// the first install writes the cache
-			let first = fixture.run(None);
+			let first = fixture.run(OP, &["install"], &[DEV]);
 			assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-			let cache_path = fixture.config_dir.join("resolutions").join(_resolution_cache_path(&api_url, "owner_repo"));
+			let cache_path = fixture
+				.config_dir
+				.join("resolutions")
+				.join(_install_path(&api_url, "owner_repo", "").with_extension("toml"));
 			_expire_resolution_cache(&cache_path);
 			assert!(std::fs::read_to_string(&cache_path).unwrap().contains("resolved_at = 0"));
 			let installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
 			std::fs::remove_dir_all(&installed).unwrap();
-			_forget_lock(&fixture);
+			fixture.forget_lock();
 			// the expired entry forces a new resolution
-			let second = fixture.run(None);
+			let second = fixture.run(OP, &["install"], &[DEV]);
 			assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 			assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 			assert!(!std::fs::read_to_string(&cache_path).unwrap().contains("resolved_at = 0"));
 			std::fs::remove_dir_all(&installed).unwrap();
-			_forget_lock(&fixture);
+			fixture.forget_lock();
 			// the refreshed entry serves the third install
-			let third = fixture.run(None);
+			let third = fixture.run(OP, &["install"], &[DEV]);
 			assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
 			assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 			let requests = runtime.block_on(server.received_requests()).unwrap();
@@ -1074,16 +1004,16 @@ mod resolution_cache {
 		[tools]
 		"github:owner/repo" = {{ version = "=2.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&one, None);
+		let fixture = Fixture::new(&one);
 		// the first install caches 1.0.0
-		let first = fixture.run(None);
+		let first = fixture.run(OP, &["install"], &[DEV]);
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
 		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
 		let one_installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
 		std::fs::remove_dir_all(&one_installed).unwrap();
-		_forget_lock(&fixture);
+		fixture.forget_lock();
 		// the second install reuses 1.0.0 and resolves 2.0.0
-		let second = fixture.run(None);
+		let second = fixture.run(OP, &["install"], &[DEV]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 		let tools = fixture.config_dir.join("tools");
 		let one_installed = tools.join(_install_path(&api_url, "owner_repo", "1.0.0"));
@@ -1092,9 +1022,9 @@ mod resolution_cache {
 		assert_eq!(std::fs::read(two_installed.join(binary)).unwrap(), b"binary 2.0.0".as_slice());
 		std::fs::remove_dir_all(&one_installed).unwrap();
 		std::fs::remove_dir_all(&two_installed).unwrap();
-		_forget_lock(&fixture);
+		fixture.forget_lock();
 		// the third install reuses both entries from one cache file
-		let third = fixture.run(None);
+		let third = fixture.run(OP, &["install"], &[DEV]);
 		assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
 		assert_eq!(std::fs::read(one_installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		assert_eq!(std::fs::read(two_installed.join(binary)).unwrap(), b"binary 2.0.0".as_slice());
@@ -1123,24 +1053,27 @@ mod resolution_cache {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&config, None);
+		let fixture = Fixture::new(&config);
 		// the first install writes the cache
-		let first = fixture.run(None);
+		let first = fixture.run(OP, &["install"], &[DEV]);
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-		let cache_path = fixture.config_dir.join("resolutions").join(_resolution_cache_path(&api_url, "owner_repo"));
+		let cache_path = fixture
+			.config_dir
+			.join("resolutions")
+			.join(_install_path(&api_url, "owner_repo", "").with_extension("toml"));
 		assert!(cache_path.is_file());
 		std::fs::write(&cache_path, "not toml").unwrap();
 		let installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
 		std::fs::remove_dir_all(&installed).unwrap();
-		_forget_lock(&fixture);
+		fixture.forget_lock();
 		// corruption forces a new resolution and rewrites the cache
-		let second = fixture.run(None);
+		let second = fixture.run(OP, &["install"], &[DEV]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		std::fs::remove_dir_all(&installed).unwrap();
-		_forget_lock(&fixture);
+		fixture.forget_lock();
 		// the repaired cache serves the third install
-		let third = fixture.run(None);
+		let third = fixture.run(OP, &["install"], &[DEV]);
 		assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
 		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		let requests = runtime.block_on(server.received_requests()).unwrap();
@@ -1172,12 +1105,12 @@ mod exposed {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["*"] }}
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// `*` does not cross `/`, so the nested helper stays hidden
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
 		let expected = formatdoc! {r#"
 		version = 1
@@ -1214,12 +1147,12 @@ mod exposed {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["**/{helper}"] }}
 		"#};
-		let fixture = Fixture::new(&config, None);
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// '**' crosses '/', so the nested helper is exposed and the tool is not
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
 		let nested_binary = _toml_path(&Path::new("bin").join(helper));
 		let expected = formatdoc! {r#"
@@ -1262,12 +1195,12 @@ mod exposed {
 		[tools]
 		"github:owner/repo" = {{ version = "v1.0.0", api_url = "{api_url}", exposed = ["bin/{helper}"] }}
 		"#};
-		let fixture = Fixture::new(&config, Some(&env));
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&config).with_env("dev", &env);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// both allowlists apply to the shared artifact
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
 		let nested_binary = _toml_path(&Path::new("bin").join(helper));
 		let expected = formatdoc! {r#"
@@ -1337,8 +1270,8 @@ mod exposed {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&initial, None);
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&initial);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// narrowing the list reindexes the installed tool without installing it again
@@ -1347,10 +1280,10 @@ mod exposed {
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["{binary}"] }}
 		"#};
 		std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
-		let output = fixture.run(None);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
 		let expected = formatdoc! {r#"
 		version = 1
@@ -1394,9 +1327,8 @@ mod rename_shims {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{two_url}", rename_shims = {{ "tool*" = "tool-two", "**/helper*" = "helper-two" }} }}
 		"#};
-		let fixture = Fixture::new(&one, None);
-		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&one).with_env("dev", &two);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// origins do not merge, so both artifacts are installed
@@ -1409,8 +1341,7 @@ mod rename_shims {
 		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
 		// each config locks its own origin in its own lock
-		for (lock_file, api_url) in [("outpost.lock", &one_url), ("outpost.dev.lock", &two_url)] {
-			let lock = std::fs::read_to_string(fixture.config_dir.join(lock_file)).unwrap();
+		for (lock, api_url) in [(fixture.lock(), &one_url), (fixture.env_lock("dev"), &two_url)] {
 			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
 			let entry = formatdoc! {r#"
 			api_url = "{api_url}"
@@ -1421,7 +1352,7 @@ mod rename_shims {
 			"#};
 			assert!(lock.contains(&entry), "{lock}");
 		}
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let (first_path, second_path) = if one_path < two_path {
 			(&one_path, &two_path)
 		} else {
@@ -1529,9 +1460,8 @@ mod rename_shims {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{two_url}" }}
 		"#};
-		let fixture = Fixture::new(&one, None);
-		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), two).unwrap();
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&one).with_env("dev", &two);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
 		assert!(stderr.contains("conflicting binaries, cannot generate shims:"), "{stderr}");
@@ -1555,8 +1485,8 @@ mod rename_shims {
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
 		"#};
-		let fixture = Fixture::new(&initial, None);
-		let output = fixture.run(None);
+		let fixture = Fixture::new(&initial);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// renaming applies to the installed tool without installing it again
@@ -1565,10 +1495,10 @@ mod rename_shims {
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", rename_shims = {{ "tool*" = "renamed" }} }}
 		"#};
 		std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
-		let output = fixture.run(None);
+		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
 		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
 		let nested_binary = _toml_path(&Path::new("bin").join(helper));
