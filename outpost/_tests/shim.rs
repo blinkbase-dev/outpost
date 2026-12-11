@@ -1,73 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+
+use crate::_fixtures::{_toml_path, Fixture, OP};
 
 #[cfg(not(windows))]
 const SHIM_SCRIPT: &str = "#!/bin/sh\nexec op exec --shim -- \"${0##*/}\" \"$@\"\n";
-
-struct Fixture {
-	_dir: tempfile::TempDir,
-	config_dir: PathBuf,
-}
-
-impl Fixture {
-	fn new(config: &str, lock: &str) -> Self {
-		let dir = tempfile::tempdir().unwrap();
-		let config_dir = dir.path().join("config");
-		std::fs::create_dir_all(&config_dir).unwrap();
-		std::fs::write(config_dir.join("outpost.toml"), config).unwrap();
-		std::fs::write(config_dir.join("outpost.lock"), lock).unwrap();
-		Self { _dir: dir, config_dir }
-	}
-
-	fn script(&self, install_path: &str, binary: &str) {
-		let path = self.config_dir.join("tools").join(install_path).join(binary);
-		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			std::fs::write(&path, "#!/bin/sh\necho \"$@\"\nexit 7\n").unwrap();
-			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-		}
-		#[cfg(windows)]
-		std::fs::write(&path, "@echo off\r\necho %*\r\nexit /b 7\r\n").unwrap();
-	}
-
-	fn run(&self, cwd: &Path, args: &[&str]) -> Output {
-		let mut command = Command::new(env!("CARGO_BIN_EXE_op"));
-		command.arg("shim").args(args).current_dir(cwd).env_clear();
-		#[cfg(windows)]
-		if let Some(value) = std::env::var_os("SystemRoot") {
-			command.env("SystemRoot", value);
-		}
-		// coverage runs write profiles to the path this names
-		if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
-			command.env("LLVM_PROFILE_FILE", value);
-		}
-		command.env("OUTPOST_CONFIG_DIR", &self.config_dir).env("OUTPOST_DATA_DIR", &self.config_dir);
-		command.output().unwrap()
-	}
-
-	fn run_shim(&self, cwd: &Path, shim: &Path, args: &[&str]) -> Output {
-		let mut command = Command::new(shim);
-		command.args(args).current_dir(cwd).env_clear();
-		#[cfg(windows)]
-		if let Some(value) = std::env::var_os("SystemRoot") {
-			command.env("SystemRoot", value);
-		}
-		// coverage runs write profiles to the path this names
-		if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
-			command.env("LLVM_PROFILE_FILE", value);
-		}
-		command.env("OUTPOST_CONFIG_DIR", &self.config_dir).env("OUTPOST_DATA_DIR", &self.config_dir);
-		command.env("PATH", Path::new(env!("CARGO_BIN_EXE_op")).parent().unwrap());
-		command.output().unwrap()
-	}
-}
-
-// quotes the path the way toml writes it
-fn _toml_path(path: &Path) -> String {
-	toml_edit::Value::from(path.display().to_string()).to_string()
-}
 
 #[test]
 fn rejects_binaries_duplicated_within_and_across_tools() {
@@ -103,10 +39,10 @@ requested = "1"
 tag_name = "v1.0.0"
 "#;
 	// two binaries for one name in a single tool
-	let fixture = Fixture::new("", single);
-	fixture.script("github_a_repo/1.0.0", name);
-	fixture.script("github_a_repo/1.0.0", &format!("nested/{name}"));
-	let output = fixture.run(&fixture.config_dir, &[]);
+	let fixture = Fixture::new("").with_lock(single);
+	fixture.script("github_a_repo/1.0.0", name, 7);
+	fixture.script("github_a_repo/1.0.0", &format!("nested/{name}"), 7);
+	let output = fixture.run(OP, &["shim"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("conflicting binaries, cannot generate shims:"), "{stderr}");
@@ -114,13 +50,13 @@ tag_name = "v1.0.0"
 	assert!(normalized.contains(&format!("github_a_repo/1.0.0/{name}")), "{stderr}");
 	assert!(normalized.contains(&format!("github_a_repo/1.0.0/nested/{name}")), "{stderr}");
 	assert!(!fixture.config_dir.join("shims").join(name).exists());
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+	let state = fixture.state();
 	assert!(!state.contains("shims"), "{state}");
 	// the same name from two tools
-	let fixture = Fixture::new("", pair);
-	fixture.script("github_a_repo/1.0.0", name);
-	fixture.script("github_b_repo/1.0.0", name);
-	let output = fixture.run(&fixture.config_dir, &[]);
+	let fixture = Fixture::new("").with_lock(pair);
+	fixture.script("github_a_repo/1.0.0", name, 7);
+	fixture.script("github_b_repo/1.0.0", name, 7);
+	let output = fixture.run(OP, &["shim"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("conflicting binaries, cannot generate shims:"), "{stderr}");
@@ -128,14 +64,14 @@ tag_name = "v1.0.0"
 	assert!(normalized.contains(&format!("github_a_repo/1.0.0/{name}")), "{stderr}");
 	assert!(normalized.contains(&format!("github_b_repo/1.0.0/{name}")), "{stderr}");
 	assert!(!fixture.config_dir.join("shims").join(name).exists());
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+	let state = fixture.state();
 	assert!(!state.contains("shims"), "{state}");
 	// a duplicate within one tool plus another tool providing the same name
-	let fixture = Fixture::new("", pair);
-	fixture.script("github_a_repo/1.0.0", name);
-	fixture.script("github_a_repo/1.0.0", &format!("nested/{name}"));
-	fixture.script("github_b_repo/1.0.0", name);
-	let output = fixture.run(&fixture.config_dir, &[]);
+	let fixture = Fixture::new("").with_lock(pair);
+	fixture.script("github_a_repo/1.0.0", name, 7);
+	fixture.script("github_a_repo/1.0.0", &format!("nested/{name}"), 7);
+	fixture.script("github_b_repo/1.0.0", name, 7);
+	let output = fixture.run(OP, &["shim"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(!output.status.success(), "{stderr}");
 	assert!(stderr.contains("conflicting binaries, cannot generate shims:"), "{stderr}");
@@ -144,7 +80,7 @@ tag_name = "v1.0.0"
 	assert!(normalized.contains(&format!("github_a_repo/1.0.0/nested/{name}")), "{stderr}");
 	assert!(normalized.contains(&format!("github_b_repo/1.0.0/{name}")), "{stderr}");
 	assert!(!fixture.config_dir.join("shims").join(name).exists());
-	let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+	let state = fixture.state();
 	assert!(!state.contains("shims"), "{state}");
 }
 
@@ -186,15 +122,15 @@ mod index_binaries {
 		requested = "1"
 		tag_name = "cli/v1.0.0"
 		"#};
-		let fixture = Fixture::new("", lock);
+		let fixture = Fixture::new("").with_lock(lock);
 		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
 		let other = if cfg!(windows) { "other.exe" } else { "other" };
-		fixture.script("github_a_repo/1.0.0", name);
-		fixture.script("github_a_repo/cli_v1.0.0", other);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		fixture.script("github_a_repo/cli_v1.0.0", other, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let cli_install_path = _toml_path(&PathBuf::from("github_a_repo").join("cli_v1.0.0"));
 		let expected = formatdoc! {r#"
@@ -262,13 +198,13 @@ mod index_binaries {
 		requested = "1"
 		tag_name = "v1.0.0"
 		"#};
-		let fixture = Fixture::new("", lock);
+		let fixture = Fixture::new("").with_lock(lock);
 		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		fixture.script("github_a_repo/1.0.0", name);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
@@ -299,9 +235,6 @@ mod index_binaries {
 
 	#[test]
 	fn keeps_stale_binary_indexes() {
-		let fixture = Fixture::new("", LOCK);
-		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		fixture.script("github_a_repo/1.0.0", name);
 		let initial = indoc! {r#"
 		version = 1
 
@@ -309,11 +242,13 @@ mod index_binaries {
 		search_paths = [""]
 		binaries = ["old"]
 		"#};
-		std::fs::write(fixture.config_dir.join("state.toml"), initial).unwrap();
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new("").with_lock(LOCK).with_state(initial);
+		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
@@ -349,16 +284,14 @@ mod index_binaries {
 
 	#[test]
 	fn indexes_tools_pinned_by_several_locks_once() {
-		let fixture = Fixture::new("", LOCK);
 		// the dev lock pins the same tool as the base lock
-		std::fs::write(fixture.config_dir.join("outpost.dev.toml"), "").unwrap();
-		std::fs::write(fixture.config_dir.join("outpost.dev.lock"), LOCK).unwrap();
+		let fixture = Fixture::new("").with_lock(LOCK).with_env("dev", "").with_env_lock("dev", LOCK);
 		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		fixture.script("github_a_repo/1.0.0", name);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
@@ -400,22 +333,22 @@ mod force {
 
 	#[test]
 	fn recreates_all_shims() {
-		let fixture = Fixture::new("", LOCK);
+		let fixture = Fixture::new("").with_lock(LOCK);
 		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		fixture.script("github_a_repo/1.0.0", name);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// without --force, files not in the lock are not touched
 		let shims = fixture.config_dir.join("shims");
 		let extra = shims.join(if cfg!(windows) { "extra.exe" } else { "extra" });
 		std::fs::write(&extra, b"junk").unwrap();
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		assert!(extra.exists());
 		// --force clears the directory before regenerating
-		let output = fixture.run(&fixture.config_dir, &["--force"]);
+		let output = fixture.run(OP, &["shim", "--force"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		assert!(!extra.exists());
@@ -427,9 +360,9 @@ mod force {
 	fn rejects_in_use_shims() {
 		use std::os::windows::fs::OpenOptionsExt;
 
-		let fixture = Fixture::new("", LOCK);
-		fixture.script("github_a_repo/1.0.0", "tool.exe");
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new("").with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", "tool.exe", 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		// hold the shim open so purge sees it as in use
@@ -438,7 +371,7 @@ mod force {
 		let extra = shims.join("extra.exe");
 		std::fs::write(&extra, b"junk").unwrap();
 		let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&shim).unwrap();
-		let output = fixture.run(&fixture.config_dir, &["--force"]);
+		let output = fixture.run(OP, &["shim", "--force"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success());
 		assert!(stderr.contains("cannot regenerate shims, in use:"), "{stderr}");
@@ -472,16 +405,16 @@ mod search_paths {
 		[tools]
 		"github:a/repo" = { version = "1", search_paths = ["app/bin"] }
 		"#};
-		let fixture = Fixture::new(config, LOCK);
-		fixture.script("github_a_repo/1.0.0", hidden);
-		fixture.script("github_a_repo/1.0.0", &format!("app/bin/{binary}"));
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", hidden, 7);
+		fixture.script("github_a_repo/1.0.0", &format!("app/bin/{binary}"), 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let shims = fixture.config_dir.join("shims");
 		assert!(shims.join(tool_shim).exists());
 		assert!(!shims.join(hidden_shim).exists());
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let search_path_toml = _toml_path(&Path::new("app").join("bin"));
 		let binary_toml = _toml_path(&Path::new("app").join("bin").join(binary));
@@ -504,7 +437,8 @@ mod search_paths {
 		"#};
 		assert_eq!(state, expected);
 		// the shim runs the binary found under the search path
-		let output = fixture.run_shim(&fixture.config_dir, &shims.join(tool_shim), &["one", "two"]);
+		let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
+		let output = fixture.run(shims.join(tool_shim), &["one", "two"], &[("PATH", op_dir)]);
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert_eq!(output.status.code(), Some(7), "{stderr}");
@@ -519,16 +453,16 @@ mod search_paths {
 		[tools]
 		"github:a/repo" = { version = "1", search_paths = [".", "app/bin"] }
 		"#};
-		let fixture = Fixture::new(config, LOCK);
-		fixture.script("github_a_repo/1.0.0", hidden);
-		fixture.script("github_a_repo/1.0.0", &format!("app/bin/{binary}"));
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", hidden, 7);
+		fixture.script("github_a_repo/1.0.0", &format!("app/bin/{binary}"), 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let shims = fixture.config_dir.join("shims");
 		assert!(shims.join(tool_shim).exists());
 		assert!(shims.join(hidden_shim).exists());
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let search_path_toml = _toml_path(&Path::new("app").join("bin"));
 		let binary_toml = _toml_path(&Path::new("app").join("bin").join(binary));
@@ -633,13 +567,13 @@ mod exposed {
 		"github:a/repo" = { version = "1", exposed = ["{name}"] }
 		"#}
 		.replace("{name}", name);
-		let fixture = Fixture::new(&config, LOCK);
-		fixture.script("github_a_repo/1.0.0", name);
-		fixture.script("github_a_repo/1.0.0", hidden);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(&config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		fixture.script("github_a_repo/1.0.0", hidden, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		assert_eq!(state, INDEXED_STATE);
 		let shims = fixture.config_dir.join("shims");
 		assert!(shims.join(name).exists());
@@ -652,12 +586,12 @@ mod exposed {
 		[tools]
 		"github:a/repo" = "1"
 		"#};
-		let fixture = Fixture::new(initial, LOCK);
+		let fixture = Fixture::new(initial).with_lock(LOCK);
 		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
 		let hidden = if cfg!(windows) { "hidden.exe" } else { "hidden" };
-		fixture.script("github_a_repo/1.0.0", name);
-		fixture.script("github_a_repo/1.0.0", hidden);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		fixture.script("github_a_repo/1.0.0", hidden, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let shims = fixture.config_dir.join("shims");
@@ -670,10 +604,10 @@ mod exposed {
 		"#}
 		.replace("{name}", name);
 		std::fs::write(fixture.config_dir.join("outpost.toml"), &config).unwrap();
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		assert_eq!(state, INDEXED_STATE);
 		assert!(shims.join(name).exists());
 	}
@@ -685,9 +619,9 @@ mod exposed {
 		[tools]
 		"github:a/repo" = {{ version = "1", exposed = ["{name}", "missing*"] }}
 		"#};
-		let fixture = Fixture::new(&config, LOCK);
-		fixture.script("github_a_repo/1.0.0", name);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(&config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		assert!(stderr.contains("warning: no binary matches 'missing*' in github:a/repo@1"), "{stderr}");
@@ -723,9 +657,9 @@ mod rename_shims {
 		[tools]
 		"github:a/repo" = {{ version = "1", rename_shims = {{ "{binary}" = "renamed" }} }}
 		"#};
-		let fixture = Fixture::new(&config, LOCK);
-		fixture.script("github_a_repo/1.0.0", binary);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(&config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", binary, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let shims = fixture.config_dir.join("shims");
@@ -734,12 +668,13 @@ mod rename_shims {
 		// the shim resolves the binary from the invoked name
 		#[cfg(not(windows))]
 		assert_eq!(std::fs::read_to_string(shims.join(renamed)).unwrap(), SHIM_SCRIPT);
-		let output = fixture.run_shim(&fixture.config_dir, &shims.join(renamed), &["one", "two"]);
+		let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
+		let output = fixture.run(shims.join(renamed), &["one", "two"], &[("PATH", op_dir)]);
 		let stdout = String::from_utf8(output.stdout).unwrap();
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert_eq!(output.status.code(), Some(7), "{stderr}");
 		assert!(stdout.contains("one two"), "{stdout}");
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let expected = formatdoc! {r#"
 		version = 1
@@ -769,17 +704,17 @@ mod rename_shims {
 		[tools]
 		"github:a/repo" = {{ version = "1", rename_shims = {{ "{binary}" = "top", "{nested}" = "deep" }} }}
 		"#};
-		let fixture = Fixture::new(&config, LOCK);
-		fixture.script("github_a_repo/1.0.0", binary);
-		fixture.script("github_a_repo/1.0.0", &nested);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(&config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", binary, 7);
+		fixture.script("github_a_repo/1.0.0", &nested, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let shims = fixture.config_dir.join("shims");
 		let (top, deep) = if cfg!(windows) { ("top.exe", "deep.exe") } else { ("top", "deep") };
 		assert!(shims.join(top).exists());
 		assert!(shims.join(deep).exists());
-		let state = std::fs::read_to_string(fixture.config_dir.join("state.toml")).unwrap();
+		let state = fixture.state();
 		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
 		let nested_toml = _toml_path(&Path::new("nested").join(binary));
 		let expected = formatdoc! {r#"
@@ -818,8 +753,9 @@ mod rename_shims {
 			assert_eq!(std::fs::read_to_string(shims.join(top)).unwrap(), SHIM_SCRIPT);
 			assert_eq!(std::fs::read_to_string(shims.join(deep)).unwrap(), SHIM_SCRIPT);
 		}
+		let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 		for shim in [top, deep] {
-			let output = fixture.run_shim(&fixture.config_dir, &shims.join(shim), &["nested", "args"]);
+			let output = fixture.run(shims.join(shim), &["nested", "args"], &[("PATH", op_dir)]);
 			let stdout = String::from_utf8(output.stdout).unwrap();
 			let stderr = String::from_utf8(output.stderr).unwrap();
 			assert_eq!(output.status.code(), Some(7), "{shim}:\n{stderr}");
@@ -834,9 +770,9 @@ mod rename_shims {
 		[tools]
 		"github:a/repo" = {{ version = "1", rename_shims = {{ "{name}" = "one", "**" = "two" }} }}
 		"#};
-		let fixture = Fixture::new(&config, LOCK);
-		fixture.script("github_a_repo/1.0.0", name);
-		let output = fixture.run(&fixture.config_dir, &[]);
+		let fixture = Fixture::new(&config).with_lock(LOCK);
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
 		assert!(stderr.contains("conflicting rename for '"), "{stderr}");
