@@ -1,4 +1,8 @@
-use serde::Serialize;
+use std::fmt::Display;
+use std::str::FromStr;
+
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use toml_edit::visit_mut::{self, VisitMut};
 use toml_edit::{Array, Item, Table, Value};
 
@@ -6,6 +10,34 @@ pub(crate) fn to_toml_string<T: Serialize>(value: &T) -> Result<String, toml_edi
 	let mut document = toml_edit::ser::to_document(value)?;
 	PrettyLayout::default().visit_document_mut(&mut document);
 	Ok(document.to_string())
+}
+
+// toml has no null so an empty string stands for none
+pub(crate) mod empty_as_none {
+	use super::*;
+
+	pub(crate) fn serialize<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+		T: Display,
+	{
+		match value {
+			Some(value) => serializer.collect_str(value),
+			None => serializer.serialize_str(""),
+		}
+	}
+
+	pub(crate) fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+	where
+		D: Deserializer<'de>,
+		T: FromStr<Err: Display>,
+	{
+		let text = String::deserialize(deserializer)?;
+		if text.trim().is_empty() {
+			return Ok(None);
+		}
+		text.parse().map(Some).map_err(D::Error::custom)
+	}
 }
 
 #[derive(Default)]

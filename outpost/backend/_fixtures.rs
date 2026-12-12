@@ -53,7 +53,7 @@ pub(crate) fn progress_events<T: Send + 'static>() -> (Arc<dyn Fn(T) + Send + Sy
 pub(crate) fn gh_identity(full_name: &str, version: &str) -> GithubIdentity {
 	let (lane, version) = Version::parse_with_lane(version);
 	GithubIdentity {
-		api_url: String::new(),
+		api_url: None,
 		full_name: full_name.to_owned(),
 		lane: lane.to_owned(),
 		requested: version.unwrap(),

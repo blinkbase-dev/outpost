@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use reqwest::Url;
 use sha2::{Digest, Sha256};
 
 pub const OP: &str = env!("CARGO_BIN_EXE_op");
@@ -118,7 +119,7 @@ pub fn _install_path(api_url: &str, repo: &str, version: &str) -> PathBuf {
 	let suffix = if api_url.is_empty() {
 		String::new()
 	} else {
-		let digest = Sha256::digest(api_url.as_bytes());
+		let digest = Sha256::digest(Url::parse(api_url).unwrap().as_str());
 		let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
 		format!("_{hash}")
 	};

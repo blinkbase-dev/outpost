@@ -5,7 +5,7 @@ use std::{env, fmt};
 
 use futures_util::future::try_join_all;
 use reqwest::header::CONTENT_LENGTH;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
@@ -310,19 +310,36 @@ impl PythonPlatform {
 
 #[derive(Clone)]
 pub(crate) struct PythonOptions {
-	metadata_url: String,
+	metadata_url: Url,
+	download_url: Url,
 }
 
 impl PythonOptions {
-	pub(crate) fn from_process() -> Self {
-		let metadata_url = env::var("OUTPOST_PYTHON_METADATA_URL")
-			.map(|url| url.trim().to_owned())
-			.ok()
-			.filter(|url| !url.is_empty());
-		match metadata_url {
-			Some(metadata_url) => Self { metadata_url },
-			None => Self::default(),
+	pub(crate) fn from_process() -> Result<Self, PythonError> {
+		let mut options = Self::default();
+		for (key, option) in [
+			("OUTPOST_PYTHON_METADATA_URL", &mut options.metadata_url),
+			("OUTPOST_PYTHON_DOWNLOAD_URL", &mut options.download_url),
+		] {
+			let Some(url) = env::var(key).ok().filter(|url| !url.trim().is_empty()) else {
+				continue;
+			};
+			*option = Url::parse(&url)
+				.ok()
+				.filter(|url| !url.cannot_be_a_base())
+				.ok_or(PythonError::InvalidUrl { key, url })?;
 		}
+		Ok(options)
+	}
+
+	pub(crate) fn asset_url_prefix(&self, version: &str, build: &str) -> Url {
+		let mut url = self.download_url.clone();
+		url
+			.path_segments_mut()
+			.expect("download_url allows a path")
+			.pop_if_empty()
+			.extend([build, &format!("cpython-{version}")]);
+		url
 	}
 }
 
@@ -330,7 +347,9 @@ impl Default for PythonOptions {
 	fn default() -> Self {
 		Self {
 			// uv keeps the list of python-build-standalone downloads here
-			metadata_url: "https://raw.githubusercontent.com/astral-sh/uv/main/crates/uv-python-managed/download-metadata.json".to_owned(),
+			metadata_url: Url::parse("https://raw.githubusercontent.com/astral-sh/uv/main/crates/uv-python-managed/download-metadata.json")
+				.expect("default url is valid"),
+			download_url: Url::parse("https://github.com/astral-sh/python-build-standalone/releases/download").expect("default url is valid"),
 		}
 	}
 }
@@ -346,7 +365,7 @@ impl PythonClient {
 	}
 
 	async fn metadata(&self) -> Result<String, PythonError> {
-		let response = self.http.get(&self.options.metadata_url).send().await?;
+		let response = self.http.get(self.options.metadata_url.clone()).send().await?;
 		let status = response.status();
 		if !status.is_success() {
 			return Err(PythonError::Status(status));
@@ -436,6 +455,7 @@ pub(crate) enum PythonError {
 	Http(reqwest::Error),
 	Parse(serde_json::Error),
 	Status(StatusCode),
+	InvalidUrl { key: &'static str, url: String },
 	UnsupportedCpu(PythonX86_64Level),
 	NoMatchingVersion(String),
 	NoAsset { version: String, x86_64_level: PythonX86_64Level },
@@ -460,6 +480,7 @@ impl fmt::Display for PythonError {
 			Self::Http(error) => write!(f, "python request failed:\n{error}"),
 			Self::Parse(error) => write!(f, "python metadata parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "python request returned {status}"),
+			Self::InvalidUrl { key, url } => write!(f, "invalid url '{url}' in {key}"),
 			Self::UnsupportedCpu(x86_64_level) => write!(f, "this cpu does not support x86_64 {x86_64_level} builds of python"),
 			Self::NoMatchingVersion(version) => write!(f, "no python release found matching version '{version}'"),
 			Self::NoAsset {
@@ -478,6 +499,7 @@ impl std::error::Error for PythonError {
 			Self::Http(error) => Some(error),
 			Self::Parse(error) => Some(error),
 			Self::Status(_) => None,
+			Self::InvalidUrl { .. } => None,
 			Self::UnsupportedCpu(_) => None,
 			Self::NoMatchingVersion(_) => None,
 			Self::NoAsset { .. } => None,
@@ -497,7 +519,8 @@ mod tests {
 
 	fn _backend(server: &MockServer) -> PythonBackend {
 		PythonBackend::new(http(), PythonOptions {
-			metadata_url: format!("{}/download-metadata.json", server.uri()),
+			metadata_url: format!("{}/download-metadata.json", server.uri()).parse().unwrap(),
+			..PythonOptions::default()
 		})
 	}
 

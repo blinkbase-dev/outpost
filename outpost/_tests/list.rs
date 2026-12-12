@@ -83,11 +83,11 @@ fn lists_requested_and_unrequested_tools() {
 	let dash_padding = " ".repeat(source_dev.len() - 1);
 	let expected = formatdoc! {r#"
 	TOOL                REQUESTED  VERSION           SOURCE{source_padding}  ORIGIN
-	github:owner/repo   1.2.3      v1.2.3            {source_dev}  {origin_b}
-	github:owner/new    3.0.0      missing           {source_base}      {origin_a}
-	github:owner/other  2.0.0      v2.0.0 (missing)  {source_base}      {origin_a}
-	github:owner/repo   1.2.3      v1.2.3            {source_base}      {origin_a}
-	github:owner/old    -          v9.0.0            -{dash_padding}  {origin_a}
+	github:owner/repo   1.2.3      v1.2.3            {source_dev}  {origin_b}/
+	github:owner/new    3.0.0      missing           {source_base}      {origin_a}/
+	github:owner/other  2.0.0      v2.0.0 (missing)  {source_base}      {origin_a}/
+	github:owner/repo   1.2.3      v1.2.3            {source_base}      {origin_a}/
+	github:owner/old    -          v9.0.0            -{dash_padding}  {origin_a}/
 	github:owner/gone   -          v8.0.0 (missing)  -
 	"#};
 	assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);

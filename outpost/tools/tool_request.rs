@@ -388,7 +388,7 @@ mod tests {
 		let RequestedTool::Github(req) = &mut other.tool else {
 			panic!("expected a github request");
 		};
-		req.identity.api_url = "http://127.0.0.1:8080".to_owned();
+		req.identity.api_url = Some("http://127.0.0.1:8080".parse().unwrap());
 		req.exposed = Some(vec!["tool".to_owned(), "bin/*".to_owned()]);
 		req.rename_shims = Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())]));
 		assert_eq!(requests(&[config]).unwrap(), vec![other, gh_request(gh_identity("owner/repo", "=0.26.0"))]);

@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use indexmap::IndexMap;
+use reqwest::Url;
 use serde::Deserialize;
+use serde::de::Error as _;
 
 use super::locate::{self, ConfigPaths};
+use super::toml::empty_as_none;
 use crate::backend::python::PythonX86_64Level;
 use crate::backend::rust::RustProfile;
 use crate::tools::tool_spec::{ToolKey, ToolKeyError};
@@ -93,8 +96,10 @@ impl Config {
 						toml::Value::String(version) => GithubOptionsTable { version, ..Default::default() },
 						table => table.try_into().map_err(invalid)?,
 					};
-					// trim so the url can be concatenated with paths
-					options.api_url = options.api_url.trim().trim_end_matches('/').to_owned();
+					if let Some(url) = &mut options.api_url {
+						let error = toml::de::Error::custom("api_url needs a scheme such as https://");
+						url.path_segments_mut().map_err(|()| invalid(error))?.pop_if_empty();
+					}
 					ToolOptions::Github(options)
 				}
 				ToolKey::Java => ToolOptions::Java(match value {
@@ -160,8 +165,8 @@ impl ToolOptions {
 #[serde(deny_unknown_fields)]
 pub(crate) struct GithubOptionsTable {
 	pub(crate) version: String,
-	#[serde(default)]
-	pub(crate) api_url: String,
+	#[serde(default, with = "empty_as_none")]
+	pub(crate) api_url: Option<Url>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
@@ -341,7 +346,7 @@ mod tests {
 	#[test]
 	fn loads_table_form() {
 		let tools = indoc! {r#"
-		"github:owner/repo" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/ ", search_paths = ["bin"], exposed = ["tool"], rename_shims = { "tool_*" = "tool" } }
+		"github:owner/repo" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/api/v3/ ", search_paths = ["bin"], exposed = ["tool"], rename_shims = { "tool_*" = "tool" } }
 		"core:java" = { version = "temurin-21", search_paths = ["home"] }
 		"core:node" = { version = "26", search_paths = ["bin"] }
 		"core:python+freethreaded+debug" = { version = "3.14", x86_64_level = "v3", search_paths = ["install"] }
@@ -353,7 +358,7 @@ mod tests {
 				},
 				options: ToolOptions::Github(GithubOptionsTable {
 					version: "0.26.0".to_owned(),
-					api_url: "http://127.0.0.1:8080".to_owned(),
+					api_url: Some("http://127.0.0.1:8080/api/v3".parse().unwrap()),
 					search_paths: Some(vec!["bin".to_owned()]),
 					exposed: Some(vec!["tool".to_owned()]),
 					rename_shims: Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())])),
@@ -492,6 +497,7 @@ mod tests {
 	fn rejects_invalid_tool_options() {
 		for tools in [
 			r#""github:owner/repo" = { version = "1", token = "x" }"#,
+			r#""github:owner/repo" = { version = "1", api_url = "localhost:8080" }"#,
 			r#""core:python" = { version = "3.14", variant = "freethreaded" }"#,
 			r#""core:python" = { version = "3.14", x86_64_level = "v5" }"#,
 		] {

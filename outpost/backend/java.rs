@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use std::{env, fmt};
 
 use regex::regex;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
@@ -199,26 +199,43 @@ impl TemurinPlatform {
 
 #[derive(Clone)]
 pub(crate) struct TemurinOptions {
-	api_url: String,
+	api_url: Url,
+	download_url: Url,
 }
 
 impl TemurinOptions {
-	pub(crate) fn from_process() -> Self {
-		let api_url = env::var("OUTPOST_TEMURIN_API_URL")
-			.map(|url| url.trim().trim_end_matches('/').to_owned())
-			.ok()
-			.filter(|url| !url.is_empty());
-		match api_url {
-			Some(api_url) => Self { api_url },
-			None => Self::default(),
+	pub(crate) fn from_process() -> Result<Self, JavaError> {
+		let mut options = Self::default();
+		for (key, option) in [
+			("OUTPOST_TEMURIN_API_URL", &mut options.api_url),
+			("OUTPOST_TEMURIN_DOWNLOAD_URL", &mut options.download_url),
+		] {
+			let Some(url) = env::var(key).ok().filter(|url| !url.trim().is_empty()) else {
+				continue;
+			};
+			*option = Url::parse(&url)
+				.ok()
+				.filter(|url| !url.cannot_be_a_base())
+				.ok_or(JavaError::InvalidUrl { key, url })?;
 		}
+		Ok(options)
+	}
+
+	pub(crate) fn asset_url_prefix(&self, version: &str) -> Url {
+		let major = version.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default();
+		let repo = format!("temurin{major}-binaries");
+		let mut url = self.download_url.clone();
+		let segments = [repo.as_str(), "releases", "download", &_release_name(version), ""];
+		url.path_segments_mut().expect("download_url allows a path").pop_if_empty().extend(segments);
+		url
 	}
 }
 
 impl Default for TemurinOptions {
 	fn default() -> Self {
 		Self {
-			api_url: "https://api.adoptium.net".to_owned(),
+			api_url: Url::parse("https://api.adoptium.net").expect("default url is valid"),
+			download_url: Url::parse("https://github.com/adoptium").expect("default url is valid"),
 		}
 	}
 }
@@ -229,50 +246,63 @@ struct TemurinClient {
 }
 
 impl TemurinClient {
-	fn available_releases_path() -> &'static str {
-		"/v3/info/available_releases"
-	}
-
-	fn feature_releases_path(major: u64) -> String {
-		format!("/v3/assets/feature_releases/{major}/ga")
-	}
-
-	fn release_name_path(release_name: &str) -> String {
-		format!("/v3/assets/release_name/eclipse/{release_name}")
-	}
-
-	// every platform is listed so one release locks all targets
-	fn query() -> &'static str {
-		"image_type=jdk&jvm_impl=hotspot"
-	}
-
 	fn new(http: Client, options: TemurinOptions) -> Self {
 		Self { http, options }
 	}
 
+	fn available_releases_url(&self) -> Url {
+		let mut url = self.options.api_url.clone();
+		url
+			.path_segments_mut()
+			.expect("api_url allows a path")
+			.pop_if_empty()
+			.extend(["v3", "info", "available_releases"]);
+		url
+	}
+
+	// every platform is listed so one release locks all targets
+	fn feature_releases_url(&self, major: u64) -> Url {
+		let mut url = self.options.api_url.clone();
+		url
+			.path_segments_mut()
+			.expect("api_url allows a path")
+			.pop_if_empty()
+			.extend(["v3", "assets", "feature_releases", &major.to_string(), "ga"]);
+		url.query_pairs_mut().append_pair("image_type", "jdk").append_pair("jvm_impl", "hotspot");
+		url
+	}
+
+	fn release_name_url(&self, release_name: &str) -> Url {
+		let mut url = self.options.api_url.clone();
+		url
+			.path_segments_mut()
+			.expect("api_url allows a path")
+			.pop_if_empty()
+			.extend(["v3", "assets", "release_name", "eclipse", release_name]);
+		url.query_pairs_mut().append_pair("image_type", "jdk").append_pair("jvm_impl", "hotspot");
+		url
+	}
+
 	async fn available_releases(&self) -> Result<String, JavaError> {
-		self
-			._get(Self::available_releases_path())
-			.await?
-			.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
+		self._get(self.available_releases_url()).await?.ok_or(JavaError::Status(StatusCode::NOT_FOUND))
 	}
 
 	async fn feature_releases(&self, major: u64, page: usize, page_size: usize) -> Result<Option<String>, JavaError> {
-		let path = Self::feature_releases_path(major);
-		let query = Self::query();
-		self._get(&format!("{path}?{query}&page={page}&page_size={page_size}")).await
+		let mut url = self.feature_releases_url(major);
+		url
+			.query_pairs_mut()
+			.append_pair("page", &page.to_string())
+			.append_pair("page_size", &page_size.to_string());
+		self._get(url).await
 	}
 
 	async fn release_name(&self, release_name: &str) -> Result<Option<String>, JavaError> {
-		let path = Self::release_name_path(release_name);
-		let query = Self::query();
-		self._get(&format!("{path}?{query}")).await
+		self._get(self.release_name_url(release_name)).await
 	}
 
 	// the api answers 404 when no release matches
-	async fn _get(&self, path: &str) -> Result<Option<String>, JavaError> {
-		let url = format!("{}{path}", self.options.api_url);
-		let response = self.http.get(&url).send().await?;
+	async fn _get(&self, url: Url) -> Result<Option<String>, JavaError> {
+		let response = self.http.get(url).send().await?;
 		let status = response.status();
 		if status == StatusCode::NOT_FOUND {
 			return Ok(None);
@@ -303,7 +333,9 @@ mod client_fixtures {
 		}
 
 		pub(super) fn mock_available_releases(&self, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET")).and(path(Self::available_releases_path())).respond_with(response)
+			Mock::given(method("GET"))
+				.and(path(self.available_releases_url().path()))
+				.respond_with(response)
 		}
 
 		pub(super) async fn snapshot_feature_releases(&self, major: u64, page: usize, page_size: usize) -> String {
@@ -317,7 +349,7 @@ mod client_fixtures {
 
 		pub(super) fn mock_feature_releases(&self, major: u64, page: usize, page_size: usize, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
-				.and(path(Self::feature_releases_path(major)))
+				.and(path(self.feature_releases_url(major).path()))
 				.and(query_param("page", page.to_string()))
 				.and(query_param("page_size", page_size.to_string()))
 				.respond_with(response)
@@ -334,7 +366,7 @@ mod client_fixtures {
 
 		pub(super) fn mock_release_name(&self, release_name: &str, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
-				.and(path(Self::release_name_path(release_name)))
+				.and(path(self.release_name_url(release_name).path()))
 				.respond_with(response)
 		}
 	}
@@ -387,6 +419,7 @@ pub(crate) enum JavaError {
 	Http(reqwest::Error),
 	Parse(serde_json::Error),
 	Status(StatusCode),
+	InvalidUrl { key: &'static str, url: String },
 	NoMatchingVersion(String),
 	NoAsset(String),
 }
@@ -409,6 +442,7 @@ impl fmt::Display for JavaError {
 			Self::Http(error) => write!(f, "java request failed:\n{error}"),
 			Self::Parse(error) => write!(f, "java release parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "java api returned {status}"),
+			Self::InvalidUrl { key, url } => write!(f, "invalid url '{url}' in {key}"),
 			Self::NoMatchingVersion(version) => write!(f, "no java release found matching version '{version}'"),
 			Self::NoAsset(version) => write!(f, "no java {version} build for any supported platform"),
 		}
@@ -421,6 +455,7 @@ impl std::error::Error for JavaError {
 			Self::Http(error) => Some(error),
 			Self::Parse(error) => Some(error),
 			Self::Status(_) => None,
+			Self::InvalidUrl { .. } => None,
 			Self::NoMatchingVersion(_) => None,
 			Self::NoAsset(_) => None,
 		}
@@ -435,7 +470,10 @@ mod temurin_tests {
 	use crate::backend::_fixtures::http;
 
 	fn _backend(server: &MockServer) -> JavaBackend {
-		JavaBackend::new(http(), TemurinOptions { api_url: server.uri() })
+		JavaBackend::new(http(), TemurinOptions {
+			api_url: server.uri().parse().unwrap(),
+			..TemurinOptions::default()
+		})
 	}
 
 	fn _identity(version: &str) -> JavaIdentity {

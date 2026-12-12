@@ -66,6 +66,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	// write the lock first so a failed resolve or install keeps the resolved entries
 	_update_lock_entries(&mut locks, &unpinned, &resolved, &requests);
 	locks.check()?;
+	locks.check_urls(&writable_locks)?;
 	locks.write(&writable_locks)?;
 	let resolve_failed = resolved.iter().filter(|result| result.is_err()).count();
 	if resolve_failed > 0 {
@@ -163,10 +164,10 @@ async fn resolve_parallel(
 	let semaphore = Arc::new(Semaphore::new(8));
 	let mut handles = Vec::with_capacity(identities.len());
 	let github_options = Arc::new(GithubOptions::from_process());
-	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()));
-	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()));
-	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()));
-	let rust_backend = Arc::new(RustBackend::new(http.clone(), RustOptions::from_process()));
+	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()?));
+	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()?));
+	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()?));
+	let rust_backend = Arc::new(RustBackend::new(http.clone(), RustOptions::from_process()?));
 	for (index, identity) in identities.into_iter().enumerate() {
 		if let Some(resolution) = cache.get(&identity) {
 			// a cache hit starts and finishes at once
@@ -202,7 +203,7 @@ async fn resolve_parallel(
 			let result = match permit {
 				Ok(_permit) => match &identity {
 					Identity::Github(identity) => {
-						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(&identity.api_url));
+						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(identity.api_url.as_ref()));
 						backend.resolve(identity).await.map(LockedTool::Github).map_err(Error::from)
 					}
 					Identity::Java(identity) => java_backend.resolve(identity).await.map(LockedTool::Java).map_err(Error::from),
@@ -312,6 +313,10 @@ async fn _install<'a>(
 			archive::install_parallel(tools, target, http, semaphore, pool, downloads_dir, tools_dir, progress).await
 		}
 		Installer::Rustup => {
+			let options = match RustOptions::from_process() {
+				Ok(options) => options,
+				Err(error) => return tools.iter().map(|_| Err(error.to_string().into())).collect(),
+			};
 			let progress: rust::RustProgressFn = Arc::new(move |event| {
 				bar.record(progress::ProgressEvent {
 					index: offset + event.index,
@@ -335,7 +340,7 @@ async fn _install<'a>(
 					(tool, requests.first().map_or(&no_env, |request| &request.env))
 				})
 				.collect();
-			RustBackend::new(http.clone(), RustOptions::from_process())
+			RustBackend::new(http.clone(), options)
 				.install_toolchains(&tools, target, semaphore, pool, downloads_dir, tools_dir, progress)
 				.await
 				.into_iter()
@@ -464,7 +469,7 @@ mod resolve_tests {
 
 	fn _identity(api_url: &str, full_name: &str) -> Identity {
 		let mut identity = gh_identity(full_name, "latest");
-		identity.api_url = api_url.to_owned();
+		identity.api_url = Some(api_url.parse().unwrap());
 		Identity::Github(identity)
 	}
 

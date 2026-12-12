@@ -1,24 +1,4 @@
-use percent_encoding::{AsciiSet, CONTROLS};
 use serde::{Deserialize, Serialize};
-
-// only characters that cannot appear literally in a path segment are encoded
-pub(crate) const PATH_SEGMENT: &AsciiSet = &CONTROLS
-	.add(b' ')
-	.add(b'"')
-	.add(b'#')
-	.add(b'%')
-	.add(b'/')
-	.add(b'<')
-	.add(b'>')
-	.add(b'?')
-	.add(b'[')
-	.add(b'\\')
-	.add(b']')
-	.add(b'^')
-	.add(b'`')
-	.add(b'{')
-	.add(b'|')
-	.add(b'}');
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
