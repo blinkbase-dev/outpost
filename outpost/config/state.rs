@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::rust;
 use crate::config::toml::to_toml_string;
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity, RustIdentity};
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) const VERSION: u32 = 1;
 
@@ -105,6 +105,7 @@ pub(crate) enum ShimEntry {
 	Github(GithubShim),
 	Java(JavaShim),
 	Node(NodeShim),
+	Npm(NpmShim),
 	Python(PythonShim),
 	Rust(RustShim),
 }
@@ -115,6 +116,7 @@ impl ShimEntry {
 			Self::Github(shim) => Identity::Github(shim.identity.clone()),
 			Self::Java(shim) => Identity::Java(shim.identity.clone()),
 			Self::Node(shim) => Identity::Node(shim.identity.clone()),
+			Self::Npm(shim) => Identity::Npm(shim.identity.clone()),
 			Self::Python(shim) => Identity::Python(shim.identity.clone()),
 			Self::Rust(shim) => Identity::Rust(shim.identity.clone()),
 		}
@@ -125,6 +127,7 @@ impl ShimEntry {
 			Self::Github(shim) => &shim.install_path,
 			Self::Java(shim) => &shim.install_path,
 			Self::Node(shim) => &shim.install_path,
+			Self::Npm(shim) => &shim.install_path,
 			Self::Python(shim) => &shim.install_path,
 			Self::Rust(shim) => &shim.install_path,
 		}
@@ -135,6 +138,7 @@ impl ShimEntry {
 			Self::Github(shim) => &shim.binary,
 			Self::Java(shim) => &shim.binary,
 			Self::Node(shim) => &shim.binary,
+			Self::Npm(shim) => &shim.binary,
 			Self::Python(shim) => &shim.binary,
 			Self::Rust(shim) => &shim.binary,
 		}
@@ -142,7 +146,7 @@ impl ShimEntry {
 
 	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
 		match self {
-			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => BTreeMap::new(),
+			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) => BTreeMap::new(),
 			Self::Rust(shim) => rust::env(install_dir, &shim.version),
 		}
 	}
@@ -168,6 +172,14 @@ pub(crate) struct JavaShim {
 pub(crate) struct NodeShim {
 	#[serde(flatten)]
 	pub(crate) identity: NodeIdentity,
+	pub(crate) install_path: PathBuf,
+	pub(crate) binary: PathBuf,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct NpmShim {
+	#[serde(flatten)]
+	pub(crate) identity: NpmIdentity,
 	pub(crate) install_path: PathBuf,
 	pub(crate) binary: PathBuf,
 }

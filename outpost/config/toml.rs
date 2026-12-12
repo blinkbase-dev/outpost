@@ -4,7 +4,7 @@ use std::str::FromStr;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use toml_edit::visit_mut::{self, VisitMut};
-use toml_edit::{Array, Item, Table, Value};
+use toml_edit::{Array, Item, KeyMut, Table, Value};
 
 pub(crate) fn to_toml_string<T: Serialize>(value: &T) -> Result<String, toml_edit::ser::Error> {
 	let mut document = toml_edit::ser::to_document(value)?;
@@ -42,6 +42,7 @@ pub(crate) mod empty_as_none {
 
 #[derive(Default)]
 struct PrettyLayout {
+	in_npm_packages: bool,
 	in_value: bool,
 	array_depth: usize,
 }
@@ -57,9 +58,21 @@ impl VisitMut for PrettyLayout {
 		visit_mut::visit_table_mut(self, node);
 	}
 
+	fn visit_table_like_kv_mut(&mut self, key: KeyMut<'_>, node: &mut Item) {
+		if key.get() != "npm_packages" {
+			return visit_mut::visit_table_like_kv_mut(self, key, node);
+		}
+		// npm tools lock many packages so each one stays on a single line
+		let item = std::mem::take(node);
+		*node = item.into_table().map(Item::Table).unwrap_or_else(|item| item);
+		self.in_npm_packages = true;
+		visit_mut::visit_table_like_kv_mut(self, key, node);
+		self.in_npm_packages = false;
+	}
+
 	fn visit_item_mut(&mut self, node: &mut Item) {
 		// write inline tables and arrays of inline tables as sections unless inside a value
-		if !self.in_value {
+		if !self.in_value && !self.in_npm_packages {
 			let item = std::mem::take(node);
 			let item = item.into_table().map(Item::Table).unwrap_or_else(|item| item);
 			*node = item.into_array_of_tables().map(Item::ArrayOfTables).unwrap_or_else(|item| item);
@@ -79,7 +92,7 @@ impl VisitMut for PrettyLayout {
 		self.array_depth += 1;
 		visit_mut::visit_array_mut(self, node);
 		self.array_depth -= 1;
-		if node.len() < 2 {
+		if node.len() < 2 || self.in_npm_packages {
 			node.set_trailing("");
 			node.set_trailing_comma(false);
 		} else {
