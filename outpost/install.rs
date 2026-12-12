@@ -20,7 +20,7 @@ use crate::config::state::{self, State};
 use crate::tools::catalog::Catalog;
 use crate::tools::lock::{self, Installer, LockTarget, LockedTool, Locks};
 use crate::tools::resolution_cache::ResolutionCache;
-use crate::tools::tool_request::{self, ToolRequest};
+use crate::tools::tool_request::{self, RequestedTool, ToolRequest};
 use crate::tools::tool_spec::Identity;
 use crate::tools::{archive, shims};
 use crate::ui::{progress, progress_list};
@@ -35,8 +35,23 @@ pub(crate) fn install() -> Result<(), Error> {
 	// prune entries no longer requested by the config that owns the lock
 	let requested: HashSet<(&PathBuf, Identity)> = requests.iter().map(|request| (&request.lock_path, request.tool.identity())).collect();
 	session.locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
-	session.resolve(&selected)?;
-	session.install(&requests, &selected);
+	// npm tools need node on disk so node goes first
+	let has_npm = selected.iter().any(|request| matches!(request.tool, RequestedTool::Npm(_)));
+	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected
+		.into_iter()
+		.partition(|request| has_npm && matches!(request.tool, RequestedTool::Node(_)));
+	if !first.is_empty() {
+		session.resolve(&first)?;
+		session.install(&requests, &first);
+	}
+	if let Err(error) = session.resolve(&rest) {
+		// the first tools are already installed so they still get their shims
+		if !first.is_empty() {
+			session.finish(&requests)?;
+		}
+		return Err(error);
+	}
+	session.install(&requests, &rest);
 	session.finish(&requests)
 }
 
@@ -611,7 +626,6 @@ mod tests {
 	use crate::backend::_backend::ArchiveFormat;
 	use crate::backend::_fixtures::{gh_identity, gh_lock, gh_request, locks};
 	use crate::tools::lock::GithubAsset;
-	use crate::tools::tool_request::RequestedTool;
 	use crate::tools::tool_spec::GithubIdentity;
 
 	const TARGET: LockTarget = LockTarget::X86_64LinuxGnu;
