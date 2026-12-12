@@ -1,0 +1,14 @@
+flag_management:
+  individual_flags:
+    - name: nightly
+      carryforward: true
+
+coverage:
+  status:
+    project:
+      default:
+        flags: [ci, nightly]
+    patch:
+      default:
+        flags: [ci, nightly]
+        informational: true

@@ -1,5 +1,9 @@
 on:
   workflow_call:
+    inputs:
+      profile:
+        type: string
+        default: ci
     secrets:
       codecov_token:
         required: true
@@ -22,10 +26,22 @@ jobs:
           cache-dir: ${{ runner.temp }}/kache
           pr-comment: false
       - name: coverage
-        run: cargo llvm-cov nextest --workspace --locked --profile ci --lcov --output-path lcov.info
+        run: cargo llvm-cov nextest --workspace --locked --profile ${{ inputs.profile }} --lcov --output-path lcov.info
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: lcov.info
           disable_search: true
+          flags: ${{ inputs.profile }}
+          token: ${{ secrets.codecov_token }}
+      - name: codecov_test_results
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: target/nextest/${{ inputs.profile }}/junit.xml
+          disable_search: true
+          flags: ${{ inputs.profile }}
+          report_type: test_results
           token: ${{ secrets.codecov_token }}

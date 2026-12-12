@@ -4,8 +4,14 @@ default-filter = "not test(#nightly::*)"
 [profile.ci]
 fail-fast = false
 
+[profile.ci.junit]
+path = "junit.xml"
+
 [profile.nightly]
 default-filter = "test(#nightly::*)"
 fail-fast = false
 retries = 2
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.nightly.junit]
+path = "junit.xml"
