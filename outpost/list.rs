@@ -26,7 +26,7 @@ pub(crate) fn list() -> Result<(), Error> {
 			Identity::Github(identity) => (
 				format!("github:{}", identity.full_name),
 				identity.requested.display_with_lane(&identity.lane),
-				identity.api_url,
+				identity.api_url.map(String::from).unwrap_or_default(),
 			),
 			Identity::Java(identity) => (
 				"core:java".to_owned(),
@@ -58,7 +58,11 @@ pub(crate) fn list() -> Result<(), Error> {
 	}
 	for entry in &report.unrequested {
 		let (tool, version, origin) = match entry {
-			LockedTool::Github(lock) => (format!("github:{}", lock.identity.full_name), lock.tag_name.clone(), lock.identity.api_url.clone()),
+			LockedTool::Github(lock) => (
+				format!("github:{}", lock.identity.full_name),
+				lock.tag_name.clone(),
+				lock.identity.api_url.clone().map(String::from).unwrap_or_default(),
+			),
 			LockedTool::Java(lock) => ("core:java".to_owned(), format!("{}-{}", lock.identity.distribution, lock.version), String::new()),
 			LockedTool::Node(lock) => ("core:node".to_owned(), lock.version.clone(), String::new()),
 			LockedTool::Python(lock) => (

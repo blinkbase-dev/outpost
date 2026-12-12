@@ -1,12 +1,14 @@
 use std::fmt;
 
 use regex::regex;
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
 use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
 use crate::backend::rust::RustProfile;
+use crate::config::toml::empty_as_none;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpec {
@@ -134,7 +136,10 @@ impl Identity {
 	// by two families is a conflict
 	pub(crate) fn family_key(&self) -> String {
 		match self {
-			Self::Github(identity) => format!("github:{}:{}@{}", identity.api_url, identity.full_name, identity.lane),
+			Self::Github(identity) => {
+				let api_url = identity.api_url.as_ref().map_or("", Url::as_str);
+				format!("github:{api_url}:{}@{}", identity.full_name, identity.lane)
+			}
 			Self::Java(_) => "core:java".to_owned(),
 			Self::Node(_) => "core:node".to_owned(),
 			Self::Python(_) => "core:python".to_owned(),
@@ -169,8 +174,8 @@ impl fmt::Display for Identity {
 		match self {
 			Self::Github(identity) => {
 				write!(f, "github:{}@{}", identity.full_name, identity.requested.display_with_lane(&identity.lane))?;
-				if !identity.api_url.is_empty() {
-					write!(f, " ({})", identity.api_url)?;
+				if let Some(url) = &identity.api_url {
+					write!(f, " ({url})")?;
 				}
 				Ok(())
 			}
@@ -184,7 +189,8 @@ impl fmt::Display for Identity {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct GithubIdentity {
-	pub(crate) api_url: String,
+	#[serde(with = "empty_as_none")]
+	pub(crate) api_url: Option<Url>,
 	pub(crate) full_name: String,
 	pub(crate) lane: String,
 	pub(crate) requested: Version,
@@ -401,7 +407,7 @@ mod github_tests {
 
 	fn _identity(lane: &str, requested: Version) -> Identity {
 		Identity::Github(GithubIdentity {
-			api_url: String::new(),
+			api_url: None,
 			full_name: "owner/repo".to_owned(),
 			lane: lane.to_owned(),
 			requested,

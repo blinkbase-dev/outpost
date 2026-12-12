@@ -38,7 +38,7 @@ fn _release_data(server: &MockServer, version: &str) -> (serde_json::Value, Vec<
 		"prerelease": false,
 		"assets": [{
 			"name": asset,
-			"browser_download_url": format!("{}/download/{version}/{asset}", server.uri()),
+			"browser_download_url": format!("{}/owner/repo/releases/download/v{version}/{asset}", server.uri()),
 			"size": bytes.len(),
 			"digest": format!("sha256:{}", _sha256(&bytes)),
 		}],
@@ -64,7 +64,7 @@ async fn _mock_release(server: &MockServer, version: &str) -> (String, &'static 
 		.mount(server)
 		.await;
 	Mock::given(method("GET"))
-		.and(path(format!("/download/{version}/{asset}")))
+		.and(path(format!("/owner/repo/releases/download/v{version}/{asset}")))
 		.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
 		.mount(server)
 		.await;
@@ -108,7 +108,10 @@ fn skips_installed_tools() {
 	assert!(second.stdout.is_empty(), "{}", String::from_utf8_lossy(&second.stdout));
 	let requests = runtime.block_on(server.received_requests()).unwrap();
 	let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
-	assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}"),]);
+	assert_eq!(paths, vec![
+		"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+		format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+	]);
 }
 
 mod github {
@@ -144,7 +147,7 @@ mod github {
 
 		[[tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -152,7 +155,7 @@ mod github {
 
 		[[tool.asset]]
 		targets = ["{target}"]
-		url = "{api_url}/download/1.0.0/{asset}"
+		url = "{api_url}/owner/repo/releases/download/v1.0.0/{asset}"
 		size = {size}
 		format = "tar_gz"
 		integrity = "sha256:{sha256}"
@@ -175,7 +178,7 @@ mod github {
 
 		[[shims.helper]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -184,7 +187,7 @@ mod github {
 
 		[[shims.tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -197,7 +200,10 @@ mod github {
 		// the first tag candidate resolves, so the fallback is never requested
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
-		assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}"),]);
+		assert_eq!(paths, vec![
+			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+		]);
 	}
 
 	#[test]
@@ -240,7 +246,7 @@ mod github {
 
 		[[tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -248,7 +254,7 @@ mod github {
 
 		[[tool.asset]]
 		targets = ["{target}"]
-		url = "{api_url}/download/1.0.0/{asset}"
+		url = "{api_url}/owner/repo/releases/download/v1.0.0/{asset}"
 		size = {one_size}
 		format = "tar_gz"
 		integrity = "sha256:{one_sha256}"
@@ -260,7 +266,7 @@ mod github {
 
 		[[tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=2.0.0"
@@ -268,7 +274,7 @@ mod github {
 
 		[[tool.asset]]
 		targets = ["{target}"]
-		url = "{api_url}/download/2.0.0/{asset}"
+		url = "{api_url}/owner/repo/releases/download/v2.0.0/{asset}"
 		size = {two_size}
 		format = "tar_gz"
 		integrity = "sha256:{two_sha256}"
@@ -283,8 +289,8 @@ mod github {
 			.collect();
 		paths.sort();
 		assert_eq!(paths, vec![
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/2.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v2.0.0/{asset}"),
 			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 			"/repos/owner/repo/releases/tags/2.0.0".to_owned(),
 		]);
@@ -303,7 +309,7 @@ mod github {
 		let output = fixture.run(OP, &["install"], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
-		assert!(stderr.contains(&format!("github:owner/repo@=1.0.0 ({api_url}): no release found")), "{stderr}");
+		assert!(stderr.contains(&format!("github:owner/repo@=1.0.0 ({api_url}/): no release found")), "{stderr}");
 		// a failed resolve names every config that requested the tool
 		let system = std::fs::canonicalize(fixture.config_dir.join("outpost.toml")).unwrap().display().to_string();
 		let dev = std::fs::canonicalize(fixture.config_dir.join("outpost.dev.toml"))
@@ -381,7 +387,7 @@ mod java {
 			arch => arch,
 		};
 		let name = format!("OpenJDK21U-jdk_{arch}_{os}_hotspot_21.0.13.1_2.tar.gz");
-		let archive_path = format!("/{name}");
+		let archive_path = format!("/temurin21-binaries/releases/download/jdk-21.0.13.1+2/{name}");
 		let releases = json!([{
 			"release_name": "jdk-21.0.13.1+2",
 			"binaries": [{
@@ -413,7 +419,12 @@ mod java {
 		"core:java" = "temurin-21"
 		"#};
 		let fixture = Fixture::new(&config);
-		let output = fixture.run(OP, &["install"], &[DEV, ("OUTPOST_TEMURIN_API_URL", api_url.as_str())]);
+		let env = [
+			DEV,
+			("OUTPOST_TEMURIN_API_URL", api_url.as_str()),
+			("OUTPOST_TEMURIN_DOWNLOAD_URL", api_url.as_str()),
+		];
+		let output = fixture.run(OP, &["install"], &env);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -576,7 +587,7 @@ mod python {
 		let python = Path::new("python");
 		let bytes = _tarball(&[(&python.join(&binary), b"python 3.13.5".as_slice()), (&python.join(&extra), b"".as_slice())]);
 		let checksum = _sha256(&bytes);
-		let archive_path = "/cpython-3.13.5-install_only_stripped.tar.gz";
+		let archive_path = "/20261124/cpython-3.13.5+20261124-install_only_stripped.tar.gz";
 		// the entry names this host the way python-build-standalone does
 		let os = match std::env::consts::OS {
 			"macos" => "darwin",
@@ -631,7 +642,13 @@ mod python {
 		"core:python" = "3.13"
 		"#};
 		let fixture = Fixture::new(&config);
-		let output = fixture.run(OP, &["install"], &[DEV, ("OUTPOST_PYTHON_METADATA_URL", metadata_url.as_str())]);
+		let download_url = server.uri();
+		let env = [
+			DEV,
+			("OUTPOST_PYTHON_METADATA_URL", metadata_url.as_str()),
+			("OUTPOST_PYTHON_DOWNLOAD_URL", download_url.as_str()),
+		];
+		let output = fixture.run(OP, &["install"], &env);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
 		let stdout = String::from_utf8(output.stdout).unwrap();
@@ -701,8 +718,8 @@ mod lock {
 		// the second install downloads the locked asset without resolving latest again
 		assert_eq!(paths, vec![
 			"/repos/owner/repo/releases/latest".to_owned(),
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
 		]);
 	}
 
@@ -815,7 +832,10 @@ mod lock {
 		// only the system config's tool is resolved and downloaded
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
-		assert_eq!(paths, vec!["/repos/owner/repo/releases/tags/1.0.0".to_owned(), format!("/download/1.0.0/{asset}")]);
+		assert_eq!(paths, vec![
+			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}")
+		]);
 		// the registered lock is neither pinned nor pruned
 		assert_eq!(std::fs::read_to_string(project.join("outpost.lock")).unwrap(), registered_lock);
 	}
@@ -866,8 +886,8 @@ mod resolution_cache {
 				paths,
 				vec![
 					resolution_path.to_owned(),
-					format!("/download/1.0.0/{asset}"),
-					format!("/download/1.0.0/{asset}"),
+					format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+					format!("/owner/repo/releases/download/v1.0.0/{asset}"),
 				],
 				"{requested}"
 			);
@@ -918,9 +938,9 @@ mod resolution_cache {
 			paths.sort();
 			// the stale entry refreshes once and every install downloads
 			assert_eq!(paths, vec![
-				format!("/download/1.0.0/{asset}"),
-				format!("/download/1.0.0/{asset}"),
-				format!("/download/1.0.0/{asset}"),
+				format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+				format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+				format!("/owner/repo/releases/download/v1.0.0/{asset}"),
 				resolution_path.to_owned(),
 				resolution_path.to_owned(),
 			]);
@@ -971,11 +991,11 @@ mod resolution_cache {
 		paths.sort();
 		// each version resolves once and downloads on every install
 		assert_eq!(paths, vec![
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/2.0.0/{asset}"),
-			format!("/download/2.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v2.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v2.0.0/{asset}"),
 			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 			"/repos/owner/repo/releases/tags/2.0.0".to_owned(),
 		]);
@@ -1019,9 +1039,9 @@ mod resolution_cache {
 		paths.sort();
 		// three installs download three times and resolve twice
 		assert_eq!(paths, vec![
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
-			format!("/download/1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
 			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
 		]);
@@ -1061,7 +1081,7 @@ mod exposed {
 
 		[[shims.tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1104,7 +1124,7 @@ mod exposed {
 
 		[[shims.helper]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1158,7 +1178,7 @@ mod exposed {
 
 		[[shims.helper]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "v1.0.0"
@@ -1167,7 +1187,7 @@ mod exposed {
 
 		[[shims.helper]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1176,7 +1196,7 @@ mod exposed {
 
 		[[shims.tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "v1.0.0"
@@ -1185,7 +1205,7 @@ mod exposed {
 
 		[[shims.tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1234,7 +1254,7 @@ mod exposed {
 
 		[[shims.tool]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1282,7 +1302,7 @@ mod rename_shims {
 		for (lock, api_url) in [(fixture.lock(), &one_url), (fixture.env_lock("dev"), &two_url)] {
 			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
 			let entry = formatdoc! {r#"
-			api_url = "{api_url}"
+			api_url = "{api_url}/"
 			full_name = "owner/repo"
 			lane = ""
 			requested = "=1.0.0"
@@ -1322,7 +1342,7 @@ mod rename_shims {
 
 		[[shims.helper]]
 		backend = "github"
-		api_url = "{one_url}"
+		api_url = "{one_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1331,7 +1351,7 @@ mod rename_shims {
 
 		[[shims.helper-two]]
 		backend = "github"
-		api_url = "{two_url}"
+		api_url = "{two_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1340,7 +1360,7 @@ mod rename_shims {
 
 		[[shims.tool]]
 		backend = "github"
-		api_url = "{one_url}"
+		api_url = "{one_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1349,7 +1369,7 @@ mod rename_shims {
 
 		[[shims.tool-two]]
 		backend = "github"
-		api_url = "{two_url}"
+		api_url = "{two_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1370,7 +1390,10 @@ mod rename_shims {
 			.map(|request| request.url.path().to_owned())
 			.collect();
 		paths.sort();
-		assert_eq!(paths, vec![format!("/download/1.0.0/{asset}"), "/repos/owner/repo/releases/tags/1.0.0".to_owned(),]);
+		assert_eq!(paths, vec![
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+		]);
 		let mut paths: Vec<String> = runtime
 			.block_on(two_server.received_requests())
 			.unwrap()
@@ -1378,7 +1401,10 @@ mod rename_shims {
 			.map(|request| request.url.path().to_owned())
 			.collect();
 		paths.sort();
-		assert_eq!(paths, vec![format!("/download/1.0.0/{asset}"), "/repos/owner/repo/releases/tags/1.0.0".to_owned(),]);
+		assert_eq!(paths, vec![
+			format!("/owner/repo/releases/download/v1.0.0/{asset}"),
+			"/repos/owner/repo/releases/tags/1.0.0".to_owned(),
+		]);
 	}
 
 	#[test]
@@ -1453,7 +1479,7 @@ mod rename_shims {
 
 		[[shims.helper]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"
@@ -1462,7 +1488,7 @@ mod rename_shims {
 
 		[[shims.renamed]]
 		backend = "github"
-		api_url = "{api_url}"
+		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
 		requested = "=1.0.0"

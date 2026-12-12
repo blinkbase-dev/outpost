@@ -4,11 +4,16 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+use percent_encoding::percent_decode_str;
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::_asset_selection::Target;
 use crate::backend::_backend::ArchiveFormat;
-use crate::backend::python::{self, PythonError, PythonX86_64Level};
+use crate::backend::github::GithubOptions;
+use crate::backend::java::{JavaError, TemurinOptions};
+use crate::backend::node::{NodeError, NodeOptions};
+use crate::backend::python::{self, PythonError, PythonOptions, PythonX86_64Level};
 use crate::backend::{github, java, node, rust};
 use crate::config::loader::ConfigFile;
 use crate::config::toml::to_toml_string;
@@ -173,9 +178,9 @@ impl Locks {
 							return Err(LockError::ConflictingInstallPath {
 								path: install_path,
 								current: current.identity().to_string(),
-								current_lock_path: current_lock_path.to_path_buf(),
+								current_lock_path: current_lock_path.as_path().into(),
 								incoming: tool.identity().to_string(),
-								incoming_lock_path: lock_path.clone(),
+								incoming_lock_path: lock_path.as_path().into(),
 							});
 						}
 						// tags 'v1.0.0' and '1.0.0' normalize to github_owner_repo/1.0.0
@@ -183,15 +188,44 @@ impl Locks {
 							return Err(LockError::ConflictingVersion {
 								path: install_path,
 								current: current.version().to_owned(),
-								current_lock_path: current_lock_path.to_path_buf(),
+								current_lock_path: current_lock_path.as_path().into(),
 								incoming: tool.version().to_owned(),
-								incoming_lock_path: lock_path.clone(),
+								incoming_lock_path: lock_path.as_path().into(),
 							});
 						}
 						Some(_) => {}
 						None => {
 							tool_by_install_path.insert(install_path, (lock_path, tool));
 						}
+					}
+				}
+			}
+		}
+		Ok(())
+	}
+
+	// locks of registered configs are skipped because their projects may download from other mirrors
+	pub(crate) fn check_urls(&self, writable: &[&PathBuf]) -> Result<(), LockError> {
+		let normalize = |url: &Url| percent_decode_str(url.path()).decode_utf8_lossy().to_ascii_lowercase();
+		for (path, lock) in self.lock_by_path.iter().filter(|(path, _)| writable.contains(path)) {
+			for tool in &lock.tools {
+				let Some(prefix) = tool.asset_url_prefix()? else {
+					continue;
+				};
+				let prefix_path = normalize(&prefix);
+				for url in tool.asset_urls() {
+					let valid = Url::parse(url).is_ok_and(|url| {
+						let url_path = normalize(&url);
+						let file = url_path.strip_prefix(&prefix_path).unwrap_or_default();
+						url.origin() == prefix.origin() && !file.is_empty() && !file.contains(['/', '\\'])
+					});
+					if !valid {
+						return Err(LockError::UnexpectedAssetUrl {
+							url: url.to_owned(),
+							identity: Box::new(tool.identity()),
+							expected: prefix.to_string(),
+							lock_path: path.clone(),
+						});
 					}
 				}
 			}
@@ -209,7 +243,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 	for tool in tools {
 		let identity = tool.identity();
 		if !identities.insert(identity.clone()) {
-			return Err(LockError::DuplicateIdentity(identity));
+			return Err(LockError::DuplicateIdentity(Box::new(identity)));
 		}
 		// the integrity and targets of every asset, borrowed from the backend's own assets
 		let assets: Vec<(&str, &[LockTarget])> = match tool {
@@ -221,7 +255,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 		};
 		for &(integrity, targets) in &assets {
 			if targets.is_empty() {
-				return Err(LockError::MissingTargets(identity));
+				return Err(LockError::MissingTargets(Box::new(identity)));
 			}
 			let well_formed = integrity.split_once(':').is_some_and(|(algorithm, hex)| {
 				INTEGRITY_ALGORITHMS
@@ -253,7 +287,10 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 			}
 		};
 		if let Some(target) = duplicate {
-			return Err(LockError::DuplicateTarget { identity, target });
+			return Err(LockError::DuplicateTarget {
+				identity: Box::new(identity),
+				target,
+			});
 		}
 	}
 	Ok(())
@@ -317,7 +354,7 @@ impl LockedTool {
 
 	pub(crate) fn install_path(&self, target: LockTarget) -> PathBuf {
 		match self {
-			Self::Github(lock) => github::install_path(&lock.identity.api_url, &lock.identity.full_name, &lock.tag_name),
+			Self::Github(lock) => github::install_path(lock.identity.api_url.as_ref(), &lock.identity.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
 			Self::Python(lock) => python::install_path(target, lock.identity.variant, lock.identity.x86_64_level, &lock.version, &lock.build),
@@ -368,6 +405,31 @@ impl LockedTool {
 		})
 	}
 
+	fn asset_urls(&self) -> Vec<&str> {
+		match self {
+			Self::Github(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
+			Self::Java(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
+			Self::Node(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
+			Self::Python(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
+			Self::Rust(_) => Vec::new(),
+		}
+	}
+
+	fn asset_url_prefix(&self) -> Result<Option<Url>, LockError> {
+		let prefix = match self {
+			Self::Github(lock) => GithubOptions::default()
+				.with_api_url(lock.identity.api_url.as_ref())
+				.asset_url_prefix(&lock.identity.full_name, &lock.tag_name),
+			Self::Java(lock) => match lock.identity.distribution {
+				java::JavaDistribution::Temurin => TemurinOptions::from_process()?.asset_url_prefix(&lock.version),
+			},
+			Self::Node(lock) => NodeOptions::from_process()?.asset_url_prefix(&lock.version),
+			Self::Python(lock) => PythonOptions::from_process()?.asset_url_prefix(&lock.version, &lock.build),
+			Self::Rust(_) => return Ok(None),
+		};
+		Ok(Some(prefix))
+	}
+
 	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
 		match self {
 			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => BTreeMap::new(),
@@ -381,8 +443,8 @@ impl fmt::Display for LockedTool {
 		match self {
 			Self::Github(lock) => {
 				write!(f, "github:{}@{}", lock.identity.full_name, lock.tag_name)?;
-				if !lock.identity.api_url.is_empty() {
-					write!(f, " ({})", lock.identity.api_url)?;
+				if let Some(url) = &lock.identity.api_url {
+					write!(f, " ({url})")?;
 				}
 				Ok(())
 			}
@@ -606,28 +668,36 @@ pub(crate) enum LockError {
 	UnsupportedVersion(u32),
 	Serialize(toml_edit::ser::Error),
 	Busy,
-	DuplicateIdentity(Identity),
-	MissingTargets(Identity),
+	DuplicateIdentity(Box<Identity>),
+	MissingTargets(Box<Identity>),
 	InvalidIntegrity(String),
 	DuplicateTarget {
-		identity: Identity,
+		identity: Box<Identity>,
 		target: LockTarget,
 	},
 	InvalidInstallPath(PathBuf),
+	UnexpectedAssetUrl {
+		url: String,
+		identity: Box<Identity>,
+		expected: String,
+		lock_path: PathBuf,
+	},
 	ConflictingInstallPath {
 		path: PathBuf,
 		current: String,
-		current_lock_path: PathBuf,
+		current_lock_path: Box<Path>,
 		incoming: String,
-		incoming_lock_path: PathBuf,
+		incoming_lock_path: Box<Path>,
 	},
 	ConflictingVersion {
 		path: PathBuf,
 		current: String,
-		current_lock_path: PathBuf,
+		current_lock_path: Box<Path>,
 		incoming: String,
-		incoming_lock_path: PathBuf,
+		incoming_lock_path: Box<Path>,
 	},
+	Java(JavaError),
+	Node(NodeError),
 	Python(PythonError),
 	NoAsset {
 		target: LockTarget,
@@ -658,6 +728,18 @@ impl From<toml_edit::ser::Error> for LockError {
 	}
 }
 
+impl From<JavaError> for LockError {
+	fn from(error: JavaError) -> Self {
+		Self::Java(error)
+	}
+}
+
+impl From<NodeError> for LockError {
+	fn from(error: NodeError) -> Self {
+		Self::Node(error)
+	}
+}
+
 impl From<PythonError> for LockError {
 	fn from(error: PythonError) -> Self {
 		Self::Python(error)
@@ -680,6 +762,15 @@ impl fmt::Display for LockError {
 			}
 			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
+			Self::UnexpectedAssetUrl {
+				url,
+				identity,
+				expected,
+				lock_path,
+			} => {
+				write!(f, "unexpected asset url '{url}' of '{identity}', expected '{expected}<file>'")?;
+				write!(f, "\n  in {}", lock_path.display())
+			}
 			Self::ConflictingInstallPath {
 				path,
 				current,
@@ -708,6 +799,8 @@ impl fmt::Display for LockError {
 				}
 				Ok(())
 			}
+			Self::Java(error) => write!(f, "{error}"),
+			Self::Node(error) => write!(f, "{error}"),
 			Self::Python(error) => write!(f, "{error}"),
 			Self::NoAsset { target, version } => write!(f, "no asset locked for {target} in {version}"),
 			Self::UnsupportedPlatform { os, arch, libc } if libc.is_empty() => write!(f, "unsupported platform {arch}-{os}"),
@@ -729,8 +822,11 @@ impl std::error::Error for LockError {
 			Self::InvalidIntegrity(_) => None,
 			Self::DuplicateTarget { .. } => None,
 			Self::InvalidInstallPath(_) => None,
+			Self::UnexpectedAssetUrl { .. } => None,
 			Self::ConflictingInstallPath { .. } => None,
 			Self::ConflictingVersion { .. } => None,
+			Self::Java(error) => std::error::Error::source(error),
+			Self::Node(error) => std::error::Error::source(error),
 			Self::Python(error) => std::error::Error::source(error),
 			Self::NoAsset { .. } => None,
 			Self::UnsupportedPlatform { .. } => None,

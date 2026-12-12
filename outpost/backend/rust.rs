@@ -9,7 +9,7 @@ use std::{env, fmt, io};
 
 use rayon::ThreadPool;
 use regex::regex;
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -438,26 +438,27 @@ impl RustPlatform {
 
 #[derive(Clone)]
 pub(crate) struct RustOptions {
-	dist_url: String,
+	dist_url: Url,
 }
 
 impl RustOptions {
-	pub(crate) fn from_process() -> Self {
-		let dist_url = env::var("OUTPOST_RUST_DIST_URL")
-			.map(|url| url.trim().trim_end_matches('/').to_owned())
+	pub(crate) fn from_process() -> Result<Self, RustError> {
+		let key = "OUTPOST_RUST_DIST_URL";
+		let Some(url) = env::var(key).ok().filter(|url| !url.trim().is_empty()) else {
+			return Ok(Self::default());
+		};
+		let dist_url = Url::parse(&url)
 			.ok()
-			.filter(|url| !url.is_empty());
-		match dist_url {
-			Some(dist_url) => Self { dist_url },
-			None => Self::default(),
-		}
+			.filter(|url| !url.cannot_be_a_base())
+			.ok_or(RustError::InvalidUrl { key, url })?;
+		Ok(Self { dist_url })
 	}
 }
 
 impl Default for RustOptions {
 	fn default() -> Self {
 		Self {
-			dist_url: "https://static.rust-lang.org".to_owned(),
+			dist_url: Url::parse("https://static.rust-lang.org").expect("default url is valid"),
 		}
 	}
 }
@@ -468,35 +469,56 @@ struct RustClient {
 }
 
 impl RustClient {
-	fn manifest_path(requested: &Version) -> Result<String, RustError> {
-		match requested {
-			Version::Latest => Ok("/dist/channel-rust-stable.toml".to_owned()),
-			Version::Prefix(prefix) if matches!(prefix.parts().len(), 2 | 3) => Ok(format!("/dist/channel-rust-{prefix}.toml")),
-			Version::Exact(value) => match regex!(r"^(?<channel>stable|beta|nightly)-(?<date>\d{4}-\d{2}-\d{2})$").captures(value) {
-				Some(captures) => Ok(format!("/dist/{}/channel-rust-{}.toml", &captures["date"], &captures["channel"])),
-				// named channels and releases have their own manifest
-				None if regex!(r"^(?:stable|beta|nightly|\d+\.\d+(?:\.\d+)?(?:-beta(?:\.\d+)?)?)$").is_match(value) => Ok(format!("/dist/channel-rust-{value}.toml")),
-				None => Err(RustError::NoMatchingVersion(requested.to_string())),
-			},
-			Version::Prefix(_) => Err(RustError::NoMatchingVersion(requested.to_string())),
-		}
-	}
-
-	fn rustup_release_path() -> &'static str {
-		"/rustup/release-stable.toml"
-	}
-
-	fn rustup_init_path(version: &str, triple: &str) -> String {
-		format!("/rustup/archive/{version}/{triple}/rustup-init{EXE_SUFFIX}")
-	}
-
 	fn new(http: Client, options: RustOptions) -> Self {
 		Self { http, options }
 	}
 
+	fn manifest_url(&self, requested: &Version) -> Result<Url, RustError> {
+		let (date, channel) = match requested {
+			Version::Latest => (None, "stable".to_owned()),
+			Version::Prefix(prefix) if matches!(prefix.parts().len(), 2 | 3) => (None, prefix.to_string()),
+			Version::Exact(value) => match regex!(r"^(?<channel>stable|beta|nightly)-(?<date>\d{4}-\d{2}-\d{2})$").captures(value) {
+				Some(captures) => (Some(captures["date"].to_owned()), captures["channel"].to_owned()),
+				// named channels and releases have their own manifest
+				None if regex!(r"^(?:stable|beta|nightly|\d+\.\d+(?:\.\d+)?(?:-beta(?:\.\d+)?)?)$").is_match(value) => (None, value.clone()),
+				None => return Err(RustError::NoMatchingVersion(requested.to_string())),
+			},
+			Version::Prefix(_) => return Err(RustError::NoMatchingVersion(requested.to_string())),
+		};
+		let mut url = self.options.dist_url.clone();
+		url
+			.path_segments_mut()
+			.expect("dist_url allows a path")
+			.pop_if_empty()
+			.push("dist")
+			.extend(date)
+			.push(&format!("channel-rust-{channel}.toml"));
+		Ok(url)
+	}
+
+	fn rustup_release_url(&self) -> Url {
+		let mut url = self.options.dist_url.clone();
+		url
+			.path_segments_mut()
+			.expect("dist_url allows a path")
+			.pop_if_empty()
+			.extend(["rustup", "release-stable.toml"]);
+		url
+	}
+
+	fn rustup_archive_url(&self, version: &str, triple: &str, name: &str) -> Url {
+		let mut url = self.options.dist_url.clone();
+		url
+			.path_segments_mut()
+			.expect("dist_url allows a path")
+			.pop_if_empty()
+			.extend(["rustup", "archive", version, triple, name]);
+		url
+	}
+
 	async fn manifest(&self, requested: &Version) -> Result<String, RustError> {
-		let path = Self::manifest_path(requested)?;
-		match self._get(&path).await {
+		let url = self.manifest_url(requested)?;
+		match self._get(url).await {
 			// a channel or release without a manifest does not exist
 			Err(RustError::Status(StatusCode::NOT_FOUND)) => Err(RustError::NoMatchingVersion(requested.to_string())),
 			result => Ok(result?.text().await?),
@@ -504,21 +526,21 @@ impl RustClient {
 	}
 
 	async fn rustup_release(&self) -> Result<String, RustError> {
-		Ok(self._get(Self::rustup_release_path()).await?.text().await?)
+		Ok(self._get(self.rustup_release_url()).await?.text().await?)
 	}
 
 	async fn rustup_init_digest(&self, version: &str, triple: &str) -> Result<String, RustError> {
-		let path = format!("{}.sha256", Self::rustup_init_path(version, triple));
-		Ok(self._get(&path).await?.text().await?)
+		let url = self.rustup_archive_url(version, triple, &format!("rustup-init{EXE_SUFFIX}.sha256"));
+		Ok(self._get(url).await?.text().await?)
 	}
 
 	async fn rustup_init(&self, version: &str, triple: &str) -> Result<Response, RustError> {
-		self._get(&Self::rustup_init_path(version, triple)).await
+		let url = self.rustup_archive_url(version, triple, &format!("rustup-init{EXE_SUFFIX}"));
+		self._get(url).await
 	}
 
-	async fn _get(&self, path: &str) -> Result<Response, RustError> {
-		let url = format!("{}{path}", self.options.dist_url);
-		let response = self.http.get(&url).send().await?;
+	async fn _get(&self, url: Url) -> Result<Response, RustError> {
+		let response = self.http.get(url).send().await?;
 		let status = response.status();
 		if !status.is_success() {
 			return Err(RustError::Status(status));
@@ -551,7 +573,7 @@ mod client_fixtures {
 		}
 
 		pub(super) fn mock_rustup_release(&self, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET")).and(path(Self::rustup_release_path())).respond_with(response)
+			Mock::given(method("GET")).and(path(self.rustup_release_url().path())).respond_with(response)
 		}
 
 		pub(super) async fn snapshot_rustup_init_digest(&self, version: &str, triple: &str) -> String {
@@ -560,15 +582,13 @@ mod client_fixtures {
 		}
 
 		pub(super) fn mock_rustup_init_digest(&self, version: &str, triple: &str, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET"))
-				.and(path(format!("{}.sha256", Self::rustup_init_path(version, triple))))
-				.respond_with(response)
+			let url = self.rustup_archive_url(version, triple, &format!("rustup-init{EXE_SUFFIX}.sha256"));
+			Mock::given(method("GET")).and(path(url.path())).respond_with(response)
 		}
 
 		pub(super) fn mock_rustup_init(&self, version: &str, triple: &str, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET"))
-				.and(path(Self::rustup_init_path(version, triple)))
-				.respond_with(response)
+			let url = self.rustup_archive_url(version, triple, &format!("rustup-init{EXE_SUFFIX}"));
+			Mock::given(method("GET")).and(path(url.path())).respond_with(response)
 		}
 	}
 }
@@ -620,6 +640,7 @@ pub(crate) enum RustError {
 	Parse(toml::de::Error),
 	Io(std::io::Error),
 	Status(StatusCode),
+	InvalidUrl { key: &'static str, url: String },
 	NoMatchingVersion(String),
 	InvalidVersion(String),
 	ChecksumMismatch { checksum: String, digest: String },
@@ -653,6 +674,7 @@ impl fmt::Display for RustError {
 			Self::Parse(error) => write!(f, "rust dist parse failed:\n{error}"),
 			Self::Io(error) => write!(f, "rustup install failed:\n{error}"),
 			Self::Status(status) => write!(f, "rust dist returned {status}"),
+			Self::InvalidUrl { key, url } => write!(f, "invalid url '{url}' in {key}"),
 			Self::NoMatchingVersion(version) => write!(f, "no rust toolchain found matching version '{version}'"),
 			Self::InvalidVersion(version) => write!(f, "unrecognized rust version '{version}' in channel manifest"),
 			Self::ChecksumMismatch { checksum, digest } => write!(f, "sha256 mismatch for rustup-init: expected {checksum}, got {digest}"),
@@ -670,6 +692,7 @@ impl std::error::Error for RustError {
 			Self::Parse(error) => Some(error),
 			Self::Io(error) => Some(error),
 			Self::Status(_) => None,
+			Self::InvalidUrl { .. } => None,
 			Self::NoMatchingVersion(_) => None,
 			Self::InvalidVersion(_) => None,
 			Self::ChecksumMismatch { .. } => None,
@@ -690,7 +713,9 @@ mod tests {
 	use crate::backend::_fixtures::http;
 
 	fn _backend(server: &MockServer) -> RustBackend {
-		RustBackend::new(http(), RustOptions { dist_url: server.uri() })
+		RustBackend::new(http(), RustOptions {
+			dist_url: server.uri().parse().unwrap(),
+		})
 	}
 
 	fn _identity(requested: &str) -> RustIdentity {
@@ -790,7 +815,9 @@ mod tests {
 		rust.mock_rustup_init_digest(&version, triple, response).mount(&server).await;
 		let response = ResponseTemplate::new(200).set_body_bytes(binary);
 		rust.mock_rustup_init(&version, triple, response).mount(&server).await;
-		let client = RustClient::new(http(), RustOptions { dist_url: server.uri() });
+		let client = RustClient::new(http(), RustOptions {
+			dist_url: server.uri().parse().unwrap(),
+		});
 		let error = _download_rustup_init(&client, target, &rustup_init_path, &progress).await.unwrap_err();
 		let mismatched = matches!(&error, RustError::ChecksumMismatch { checksum: expected, .. } if *expected == checksum);
 		assert!(mismatched, "{error}");
@@ -805,7 +832,9 @@ mod tests {
 		rust.mock_rustup_init_digest(&version, triple, response).mount(&server).await;
 		let response = ResponseTemplate::new(200).set_body_bytes(binary);
 		rust.mock_rustup_init(&version, triple, response).mount(&server).await;
-		let client = RustClient::new(http(), RustOptions { dist_url: server.uri() });
+		let client = RustClient::new(http(), RustOptions {
+			dist_url: server.uri().parse().unwrap(),
+		});
 		events.lock().unwrap().clear();
 		_download_rustup_init(&client, target, &rustup_init_path, &progress).await.unwrap();
 		assert_eq!(std::fs::read(&rustup_init_path).unwrap(), binary);

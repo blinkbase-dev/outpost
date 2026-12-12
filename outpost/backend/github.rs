@@ -1,15 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::{env, fmt};
 
-use percent_encoding::utf8_percent_encode;
 use regex::regex;
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, Response, StatusCode, Url};
 use semver::Version as Semver;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::_asset_selection::select_with;
-use super::_backend::PATH_SEGMENT;
 use crate::tools::lock::{self, GithubAsset, GithubLock, LockTarget};
 use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::{Prefix, Version, split_lane, tag_version};
@@ -183,19 +181,19 @@ fn _pick_release_from_prefix(releases: Vec<GithubRelease>, lane: &str, prefix: &
 	best.map(|(_, release)| release)
 }
 
-pub(crate) fn install_path(api_url: &str, full_name: &str, tag_name: &str) -> PathBuf {
-	let suffix = if api_url.is_empty() {
-		String::new()
-	} else {
-		let digest = Sha256::digest(api_url.as_bytes());
+pub(crate) fn install_path(api_url: Option<&Url>, full_name: &str, tag_name: &str) -> PathBuf {
+	let suffix = if let Some(api_url) = api_url {
+		let digest = Sha256::digest(api_url.as_str());
 		let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
 		format!("_{hash}")
+	} else {
+		String::new()
 	};
 	let full_name = full_name.to_ascii_lowercase();
 	PathBuf::from(format!("github_{}{}", full_name.replace(['.', '/', '-'], "_"), suffix)).join(tag_component(tag_name))
 }
 
-pub(crate) fn resolution_cache_path(data_dir: &Path, api_url: &str, full_name: &str) -> PathBuf {
+pub(crate) fn resolution_cache_path(data_dir: &Path, api_url: Option<&Url>, full_name: &str) -> PathBuf {
 	let install_path = install_path(api_url, full_name, "_");
 	let prefix = install_path.parent().and_then(Path::file_name).expect("github install path has a prefix");
 	data_dir.join("resolutions").join(prefix).with_extension("toml")
@@ -216,7 +214,7 @@ pub(crate) fn tag_component(tag_name: &str) -> String {
 
 #[derive(Clone)]
 pub(crate) struct GithubOptions {
-	api_url: String,
+	api_url: Url,
 	api_version: String,
 	token: Option<String>,
 }
@@ -231,18 +229,35 @@ impl GithubOptions {
 		Self { token, ..Self::default() }
 	}
 
-	pub(crate) fn with_api_url(mut self, api_url: &str) -> Self {
-		if !api_url.is_empty() {
-			self.api_url = api_url.to_owned();
+	pub(crate) fn with_api_url(mut self, api_url: Option<&Url>) -> Self {
+		if let Some(api_url) = api_url {
+			self.api_url = api_url.clone();
 		}
 		self
+	}
+
+	pub(crate) fn asset_url_prefix(&self, full_name: &str, tag_name: &str) -> Url {
+		let mut url = self.api_url.clone();
+		if url.host_str() == Some("api.github.com") {
+			url.set_host(Some("github.com")).expect("github.com is a valid host");
+		}
+		if let Some(path) = self.api_url.path().strip_suffix("/api/v3") {
+			url.set_path(path);
+		}
+		url
+			.path_segments_mut()
+			.expect("api_url allows a path")
+			.pop_if_empty()
+			.extend(full_name.split('/'))
+			.extend(["releases", "download", tag_name, ""]);
+		url
 	}
 }
 
 impl Default for GithubOptions {
 	fn default() -> Self {
 		Self {
-			api_url: "https://api.github.com".to_owned(),
+			api_url: Url::parse("https://api.github.com").expect("default url is valid"),
 			api_version: "2026-03-10".to_owned(),
 			token: None,
 		}
@@ -255,30 +270,42 @@ struct GithubClient {
 }
 
 impl GithubClient {
-	fn latest_release_path(full_name: &str) -> String {
-		format!("/repos/{full_name}/releases/latest")
-	}
-
-	fn releases_path(full_name: &str) -> String {
-		format!("/repos/{full_name}/releases")
-	}
-
-	fn release_by_tag_path(full_name: &str, tag: &str) -> String {
-		format!("/repos/{full_name}/releases/tags/{}", utf8_percent_encode(tag, PATH_SEGMENT))
-	}
-
 	fn new(http: Client, options: GithubOptions) -> Self {
 		Self { http, options }
 	}
 
+	fn releases_url(&self, full_name: &str) -> Url {
+		let mut url = self.options.api_url.clone();
+		url
+			.path_segments_mut()
+			.expect("api_url allows a path")
+			.pop_if_empty()
+			.push("repos")
+			.extend(full_name.split('/'))
+			.push("releases");
+		url
+	}
+
+	fn latest_release_url(&self, full_name: &str) -> Url {
+		let mut url = self.releases_url(full_name);
+		url.path_segments_mut().expect("releases_url has a path").push("latest");
+		url
+	}
+
+	fn release_by_tag_url(&self, full_name: &str, tag: &str) -> Url {
+		let mut url = self.releases_url(full_name);
+		url.path_segments_mut().expect("releases_url has a path").extend(["tags", tag]);
+		url
+	}
+
 	async fn latest_release(&self, full_name: &str) -> Result<String, GithubError> {
-		let url = format!("{}{}", self.options.api_url, Self::latest_release_path(full_name));
-		Ok(self._get(&url).await?.text().await?)
+		Ok(self._get(self.latest_release_url(full_name)).await?.text().await?)
 	}
 
 	async fn releases(&self, full_name: &str, page: usize) -> Result<(String, bool), GithubError> {
-		let url = format!("{}{}?per_page=100&page={page}", self.options.api_url, Self::releases_path(full_name));
-		let response = self._get(&url).await?;
+		let mut url = self.releases_url(full_name);
+		url.query_pairs_mut().append_pair("page", &page.to_string()).append_pair("per_page", "100");
+		let response = self._get(url).await?;
 		let has_next = response
 			.headers()
 			.get(reqwest::header::LINK)
@@ -289,11 +316,10 @@ impl GithubClient {
 	}
 
 	async fn release_by_tag(&self, full_name: &str, tag: &str) -> Result<String, GithubError> {
-		let url = format!("{}{}", self.options.api_url, Self::release_by_tag_path(full_name, tag));
-		Ok(self._get(&url).await?.text().await?)
+		Ok(self._get(self.release_by_tag_url(full_name, tag)).await?.text().await?)
 	}
 
-	async fn _get(&self, url: &str) -> Result<Response, GithubError> {
+	async fn _get(&self, url: Url) -> Result<Response, GithubError> {
 		let mut request = self
 			.http
 			.get(url)
@@ -331,7 +357,7 @@ mod client_fixtures {
 
 		pub(super) fn mock_latest_release(&self, full_name: &str, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
-				.and(path(Self::latest_release_path(full_name)))
+				.and(path(self.latest_release_url(full_name).path()))
 				.respond_with(response)
 		}
 
@@ -342,7 +368,7 @@ mod client_fixtures {
 
 		pub(super) fn mock_releases(&self, full_name: &str, page: usize, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
-				.and(path(Self::releases_path(full_name)))
+				.and(path(self.releases_url(full_name).path()))
 				.and(query_param("page", page.to_string()))
 				.and(query_param("per_page", "100"))
 				.respond_with(response)
@@ -355,7 +381,7 @@ mod client_fixtures {
 
 		pub(super) fn mock_release_by_tag(&self, full_name: &str, tag: &str, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
-				.and(path(Self::release_by_tag_path(full_name, tag)))
+				.and(path(self.release_by_tag_url(full_name, tag).path()))
 				.respond_with(response)
 		}
 	}
@@ -435,7 +461,7 @@ mod tests {
 
 	fn _backend(server: &MockServer) -> GithubBackend {
 		GithubBackend::new(http(), GithubOptions {
-			api_url: server.uri(),
+			api_url: server.uri().parse().unwrap(),
 			..GithubOptions::default()
 		})
 	}
@@ -510,14 +536,15 @@ mod tests {
 		let github = GithubClient::client();
 		let first = github.snapshot_releases("cli/cli", 1).await;
 		let second = github.snapshot_releases("cli/cli", 2).await;
-		let next = format!("{}{}?per_page=100&page=2", server.uri(), GithubClient::releases_path("cli/cli"));
+		let backend = _backend(&server);
+		let mut next = backend.client.releases_url("cli/cli");
+		next.query_pairs_mut().append_pair("page", "2").append_pair("per_page", "100");
 		let response = ResponseTemplate::new(200)
 			.set_body_string(first)
 			.insert_header("Link", format!("<{next}>; rel=\"next\""));
 		github.mock_releases("cli/cli", 1, response).mount(&server).await;
 		let response = ResponseTemplate::new(200).set_body_string(second);
 		github.mock_releases("cli/cli", 2, response).mount(&server).await;
-		let backend = _backend(&server);
 		for (prefix, expected) in [
 			("2", "v2.103.3"),
 			("2.103", "v2.103.3"),
@@ -712,18 +739,18 @@ mod install_path_tests {
 
 	#[test]
 	fn maps_lane_tags_to_safe_install_paths() {
-		assert_eq!(install_path("", "google/magika", "cli/v1.0.0"), PathBuf::from("github_google_magika/cli_v1.0.0"));
+		assert_eq!(install_path(None, "google/magika", "cli/v1.0.0"), PathBuf::from("github_google_magika/cli_v1.0.0"));
 	}
 
 	#[test]
 	fn maps_dot_tags_to_safe_install_paths() {
 		for (tag, path) in [(".", "github_owner_repo/_"), ("..", "github_owner_repo/__"), ("", "github_owner_repo/_")] {
-			assert_eq!(install_path("", "owner/repo", tag), PathBuf::from(path), "{tag}");
+			assert_eq!(install_path(None, "owner/repo", tag), PathBuf::from(path), "{tag}");
 		}
 	}
 
 	#[test]
 	fn lowercases_install_paths() {
-		assert_eq!(install_path("", "Owner/Repo", "1.0.0"), PathBuf::from("github_owner_repo/1.0.0"));
+		assert_eq!(install_path(None, "Owner/Repo", "1.0.0"), PathBuf::from("github_owner_repo/1.0.0"));
 	}
 }

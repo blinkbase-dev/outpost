@@ -4,10 +4,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::github;
-use crate::config::toml::to_toml_string;
+use crate::config::toml::{empty_as_none, to_toml_string};
 use crate::tools::lock::{GithubAsset, GithubLock, LockedTool};
 use crate::tools::tool_spec::Identity;
 use crate::tools::version::Version;
@@ -32,7 +33,7 @@ impl ResolutionCache {
 		for identity in identities {
 			match identity {
 				Identity::Github(identity) => {
-					let path = github::resolution_cache_path(data_dir, &identity.api_url, &identity.full_name);
+					let path = github::resolution_cache_path(data_dir, identity.api_url.as_ref(), &identity.full_name);
 					if !paths.insert(path.clone()) {
 						continue;
 					}
@@ -42,7 +43,7 @@ impl ResolutionCache {
 					let Ok(file) = toml::from_str::<GithubCacheFile>(&text) else {
 						continue;
 					};
-					if !_valid_github_file(&file, &identity.api_url, &identity.full_name) {
+					if !_valid_github_file(&file, identity.api_url.as_ref(), &identity.full_name) {
 						continue;
 					}
 					cache.github.insert(path, file);
@@ -57,11 +58,11 @@ impl ResolutionCache {
 	pub(crate) fn get(&self, identity: &Identity) -> Option<LockedTool> {
 		match identity {
 			Identity::Github(identity) => {
-				let path = github::resolution_cache_path(&self.data_dir, &identity.api_url, &identity.full_name);
+				let path = github::resolution_cache_path(&self.data_dir, identity.api_url.as_ref(), &identity.full_name);
 				let file = self
 					.github
 					.get(&path)
-					.filter(|file| _valid_github_file(file, &identity.api_url, &identity.full_name))?;
+					.filter(|file| _valid_github_file(file, identity.api_url.as_ref(), &identity.full_name))?;
 				let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 				file
 					.resolution
@@ -84,11 +85,11 @@ impl ResolutionCache {
 		match lock {
 			LockedTool::Github(res) => {
 				let identity = &res.identity;
-				let path = github::resolution_cache_path(&self.data_dir, &identity.api_url, &identity.full_name);
+				let path = github::resolution_cache_path(&self.data_dir, identity.api_url.as_ref(), &identity.full_name);
 				let invalid = self
 					.github
 					.get(&path)
-					.is_some_and(|file| !_valid_github_file(file, &identity.api_url, &identity.full_name));
+					.is_some_and(|file| !_valid_github_file(file, identity.api_url.as_ref(), &identity.full_name));
 				if invalid {
 					self.github.remove(&path);
 				}
@@ -150,8 +151,8 @@ impl ResolutionCache {
 	}
 }
 
-fn _valid_github_file(file: &GithubCacheFile, api_url: &str, full_name: &str) -> bool {
-	file.version == CACHE_VERSION && file.backend == "github" && file.api_url == api_url && file.full_name == full_name
+fn _valid_github_file(file: &GithubCacheFile, api_url: Option<&Url>, full_name: &str) -> bool {
+	file.version == CACHE_VERSION && file.backend == "github" && file.api_url.as_ref() == api_url && file.full_name == full_name
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -159,7 +160,8 @@ fn _valid_github_file(file: &GithubCacheFile, api_url: &str, full_name: &str) ->
 struct GithubCacheFile {
 	version: u32,
 	backend: String,
-	api_url: String,
+	#[serde(with = "empty_as_none")]
+	api_url: Option<Url>,
 	full_name: String,
 	resolution: Vec<GithubResolutionRecord>,
 }

@@ -3,7 +3,7 @@ use std::{env, fmt};
 
 use futures_util::future::try_join_all;
 use reqwest::header::CONTENT_LENGTH;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use semver::Version as Semver;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
@@ -48,10 +48,9 @@ impl NodeBackend {
 				if platform.libc == "musl" && !name.contains("musl") {
 					return None;
 				}
-				let url = self.client.archive_url(&release.version, name);
 				Some(NodeAsset {
 					targets: vec![target],
-					url,
+					url: self.client.archive_url(&release.version, name).to_string(),
 					size: 0,
 					format,
 					integrity: format!("sha256:{}", entries[index].0),
@@ -114,26 +113,34 @@ pub(crate) fn install_path(version: &str) -> PathBuf {
 
 #[derive(Clone)]
 pub(crate) struct NodeOptions {
-	dist_url: String,
+	dist_url: Url,
 }
 
 impl NodeOptions {
-	pub(crate) fn from_process() -> Self {
-		let dist_url = env::var("OUTPOST_NODE_DIST_URL")
-			.map(|url| url.trim().trim_end_matches('/').to_owned())
+	pub(crate) fn from_process() -> Result<Self, NodeError> {
+		let key = "OUTPOST_NODE_DIST_URL";
+		let Some(url) = env::var(key).ok().filter(|url| !url.trim().is_empty()) else {
+			return Ok(Self::default());
+		};
+		let dist_url = Url::parse(&url)
 			.ok()
-			.filter(|url| !url.is_empty());
-		match dist_url {
-			Some(dist_url) => Self { dist_url },
-			None => Self::default(),
-		}
+			.filter(|url| !url.cannot_be_a_base())
+			.ok_or(NodeError::InvalidUrl { key, url })?;
+		Ok(Self { dist_url })
+	}
+
+	pub(crate) fn asset_url_prefix(&self, version: &str) -> Url {
+		let mut url = self.dist_url.clone();
+		let name = format!("node-{version}-");
+		url.path_segments_mut().expect("dist_url allows a path").pop_if_empty().extend([version, &name]);
+		url
 	}
 }
 
 impl Default for NodeOptions {
 	fn default() -> Self {
 		Self {
-			dist_url: "https://nodejs.org/dist".to_owned(),
+			dist_url: Url::parse("https://nodejs.org/dist").expect("default url is valid"),
 		}
 	}
 }
@@ -144,37 +151,32 @@ struct NodeClient {
 }
 
 impl NodeClient {
-	fn index_path() -> &'static str {
-		"/index.json"
-	}
-
-	fn shasums_path(version: &str) -> String {
-		format!("/{version}/SHASUMS256.txt")
-	}
-
-	fn archive_path(version: &str, name: &str) -> String {
-		format!("/{version}/{name}")
-	}
-
-	fn archive_url(&self, version: &str, name: &str) -> String {
-		format!("{}{}", self.options.dist_url, Self::archive_path(version, name))
-	}
-
 	fn new(http: Client, options: NodeOptions) -> Self {
 		Self { http, options }
 	}
 
+	fn index_url(&self) -> Url {
+		let mut url = self.options.dist_url.clone();
+		url.path_segments_mut().expect("dist_url allows a path").pop_if_empty().push("index.json");
+		url
+	}
+
+	fn archive_url(&self, version: &str, name: &str) -> Url {
+		let mut url = self.options.dist_url.clone();
+		url.path_segments_mut().expect("dist_url allows a path").pop_if_empty().extend([version, name]);
+		url
+	}
+
 	async fn index(&self) -> Result<String, NodeError> {
-		self._get(Self::index_path()).await
+		self._get(self.index_url()).await
 	}
 
 	async fn shasums(&self, version: &str) -> Result<String, NodeError> {
-		self._get(&Self::shasums_path(version)).await
+		self._get(self.archive_url(version, "SHASUMS256.txt")).await
 	}
 
-	async fn _get(&self, path: &str) -> Result<String, NodeError> {
-		let url = format!("{}{path}", self.options.dist_url);
-		let response = self.http.get(&url).send().await?;
+	async fn _get(&self, url: Url) -> Result<String, NodeError> {
+		let response = self.http.get(url).send().await?;
 		let status = response.status();
 		if !status.is_success() {
 			return Err(NodeError::Status(status));
@@ -217,7 +219,7 @@ mod client_fixtures {
 		}
 
 		pub(super) fn mock_index(&self, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET")).and(path(Self::index_path())).respond_with(response)
+			Mock::given(method("GET")).and(path(self.index_url().path())).respond_with(response)
 		}
 
 		pub(super) async fn snapshot_shasums(&self, version: &str) -> String {
@@ -226,11 +228,15 @@ mod client_fixtures {
 		}
 
 		pub(super) fn mock_shasums(&self, version: &str, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET")).and(path(Self::shasums_path(version))).respond_with(response)
+			Mock::given(method("GET"))
+				.and(path(self.archive_url(version, "SHASUMS256.txt").path()))
+				.respond_with(response)
 		}
 
 		pub(super) fn mock_size(&self, version: &str, name: &str, response: ResponseTemplate) -> Mock {
-			Mock::given(method("HEAD")).and(path(Self::archive_path(version, name))).respond_with(response)
+			Mock::given(method("HEAD"))
+				.and(path(self.archive_url(version, name).path()))
+				.respond_with(response)
 		}
 	}
 }
@@ -246,6 +252,7 @@ pub(crate) enum NodeError {
 	Http(reqwest::Error),
 	Parse(serde_json::Error),
 	Status(StatusCode),
+	InvalidUrl { key: &'static str, url: String },
 	NoMatchingVersion(String),
 	NoAsset(String),
 	MissingSize(String),
@@ -269,6 +276,7 @@ impl fmt::Display for NodeError {
 			Self::Http(error) => write!(f, "node request failed:\n{error}"),
 			Self::Parse(error) => write!(f, "node index parse failed:\n{error}"),
 			Self::Status(status) => write!(f, "node dist returned {status}"),
+			Self::InvalidUrl { key, url } => write!(f, "invalid url '{url}' in {key}"),
 			Self::NoMatchingVersion(version) => write!(f, "no node release found matching version '{version}'"),
 			Self::NoAsset(version) => write!(f, "no node {version} build for a supported platform"),
 			Self::MissingSize(url) => write!(f, "node dist returned no size for '{url}'"),
@@ -282,6 +290,7 @@ impl std::error::Error for NodeError {
 			Self::Http(error) => Some(error),
 			Self::Parse(error) => Some(error),
 			Self::Status(_) => None,
+			Self::InvalidUrl { .. } => None,
 			Self::NoMatchingVersion(_) => None,
 			Self::NoAsset(_) => None,
 			Self::MissingSize(_) => None,
@@ -299,7 +308,9 @@ mod tests {
 	use crate::backend::_fixtures::http;
 
 	fn _backend(server: &MockServer) -> NodeBackend {
-		NodeBackend::new(http(), NodeOptions { dist_url: server.uri() })
+		NodeBackend::new(http(), NodeOptions {
+			dist_url: format!("{}/dist", server.uri()).parse().unwrap(),
+		})
 	}
 
 	#[tokio::test]
@@ -338,7 +349,7 @@ mod tests {
 			});
 			expected.push(NodeAsset {
 				targets: vec![target],
-				url: format!("{}/v26.13.1/{name}", server.uri()),
+				url: format!("{}/dist/v26.13.1/{name}", server.uri()),
 				size: 1234,
 				format,
 				integrity: format!("sha256:{}", checksum.unwrap()),
