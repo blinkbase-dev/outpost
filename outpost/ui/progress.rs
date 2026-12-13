@@ -48,8 +48,10 @@ impl<S: Screen> ProgressBar<S> {
 			return;
 		};
 		let mut inner = self.inner.lock().unwrap();
+		// many packages can finish at once before a long wait, so only byte events are throttled
+		let throttled = event.unit == Unit::Bytes;
 		inner.state.update(event, Instant::now());
-		if inner.last_draw.elapsed() < self.draw_interval {
+		if throttled && inner.last_draw.elapsed() < self.draw_interval {
 			return;
 		}
 		let (height, columns) = screen.size();
@@ -155,6 +157,7 @@ impl State {
 			subject: String::new(),
 			done: 0,
 			total: event.total,
+			unit: event.unit,
 			rate: 0.0,
 			last_update: now,
 			finished: false,
@@ -245,6 +248,7 @@ pub(crate) struct ProgressEvent {
 	pub(crate) subject: String,
 	pub(crate) done: u64,
 	pub(crate) total: u64,
+	pub(crate) unit: Unit,
 	pub(crate) finished: bool,
 }
 
@@ -273,6 +277,7 @@ struct Header {
 //   rust-std         extracting   [#######-------------]     10.5 MiB/30.0 MiB     8.1 MiB/s  00:03
 // github:c/d@v2.0.0  downloading  d.tar.gz                             1.3 MiB     3.0 MiB/s
 // github:e/f@v0.4.1  installing   f
+// npm:eslint@9.39.3  installing   @eslint/js                             42/86
 //
 // 108+ columns: label, stage, 20 cell bar, done/total, speed, eta, 80 fixed cells
 //  96+ columns: label, stage, 10 cell bar, done/total, speed, eta, 70 fixed cells
@@ -286,6 +291,8 @@ struct Header {
 //  80+ columns: label, stage, done, speed, blank eta, 57 fixed cells
 //  60+ columns: label, stage, done, 36 fixed cells
 //  60< columns: label, stage, 13 fixed cells
+//
+// rows that count packages use the same layout with done/total and a blank speed
 //
 // rows without bytes done or a total
 // label, stage, subject filling the fixed cells of the base breakpoints
@@ -317,11 +324,15 @@ fn draw_row(row: &Row, width: usize) -> String {
 	}
 	let bar_cells = if width >= 108 { 20 } else { 10 };
 	let speed = format!("{}/s", _format_bytes(row.rate));
-	// rows without a total fill the same columns so they line up with the rows that have one
-	if row.total == 0 {
+	let (amount, speed) = match row.unit {
+		Unit::Bytes if row.total == 0 => (_format_bytes(row.done as f64), speed),
+		Unit::Bytes => (format!("{}/{}", _format_bytes(row.done as f64), _format_bytes(row.total as f64)), speed),
+		Unit::Packages => (format!("{}/{}", row.done, row.total), String::new()),
+	};
+	// rows with an unknown total or a package count display the subject instead of a bar
+	if row.total == 0 || row.unit == Unit::Packages {
 		let subject_width = bar_cells + 2;
 		let subject = _truncate(&row.subject, subject_width);
-		let amount = _format_bytes(row.done as f64);
 		let tail = if width >= 96 {
 			format!("  {stage:<11}  {subject:<subject_width$} {amount:>21}  {speed:>12}  {:>5}", "")
 		} else if width >= 80 {
@@ -338,7 +349,6 @@ fn draw_row(row: &Row, width: usize) -> String {
 	let ratio = row.done.min(row.total) as f64 / row.total as f64;
 	let filled = (ratio * bar_cells as f64).round() as usize;
 	let bar = format!("[{}{}]", "#".repeat(filled), "-".repeat(bar_cells - filled));
-	let amount = format!("{}/{}", _format_bytes(row.done as f64), _format_bytes(row.total as f64));
 	let eta = _format_eta(row.total.saturating_sub(row.done) as f64 / row.rate);
 	let tail = if width >= 96 {
 		format!("  {stage:<11}  {bar} {amount:>21}  {speed:>12}  {eta:>5}")
@@ -361,6 +371,7 @@ struct Row {
 	subject: String,
 	done: u64,
 	total: u64,
+	unit: Unit,
 	rate: f64,
 	last_update: Instant,
 	finished: bool,
@@ -371,6 +382,13 @@ pub(crate) enum Stage {
 	Download,
 	Extract,
 	Install,
+}
+
+// the unit of measurement for done and total
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unit {
+	Bytes,
+	Packages,
 }
 
 fn _format_bytes(value: f64) -> String {
@@ -453,9 +471,9 @@ mod screen_tests {
 	}
 
 	#[test]
-	fn skips_records_within_draw_interval() {
+	fn throttles_only_byte_records() {
 		let screen = FakeScreen::new(24, 80);
-		let labels = vec!["github:owner/zero@v1".to_owned()];
+		let labels = vec!["github:owner/zero@v1".to_owned(), "npm:eslint@9.39.3".to_owned()];
 		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::MAX);
 		let total = 1000;
 		// carry tool 0 through both stages
@@ -463,9 +481,18 @@ mod screen_tests {
 		bar.record(bar_event(0, Stage::Download, total, total));
 		bar.record(bar_finished(0));
 		assert!(screen.frames().is_empty(), "drew {:?}", screen.frames());
-		// drop clears no lines and flushes once
-		drop(bar);
-		assert_eq!(screen.frames(), [Vec::<String>::new()]);
+		// install two packages of tool 1
+		for done in [1, 2] {
+			let mut event = bar_event(1, Stage::Install, done, 86);
+			event.unit = Unit::Packages;
+			bar.record(event);
+		}
+		let frames = screen.frames();
+		assert_eq!(frames.len(), 2);
+		// the skipped records still counted tool 0 as done
+		assert_eq!(frames[0][0], "1/2");
+		assert!(frames[0][1].contains(" 1/86"), "expected 1/86, got {:?}", frames[0][1]);
+		assert!(frames[1][1].contains(" 2/86"), "expected 2/86, got {:?}", frames[1][1]);
 	}
 }
 
@@ -485,6 +512,7 @@ mod draw_tests {
 			subject: String::new(),
 			done: 1024 * 1024,
 			total: 2 * 1024 * 1024,
+			unit: Unit::Bytes,
 			rate: 6.0 * 1024.0 * 1024.0,
 			last_update: Instant::now(),
 			finished: false,
@@ -494,36 +522,47 @@ mod draw_tests {
 	#[test]
 	fn draws_at_exact_width_boundaries() {
 		let mut subject_row = _row();
-		subject_row.subject = "rustup".to_owned();
+		subject_row.subject = "subject".to_owned();
 		subject_row.total = 0;
+		let mut package_row = _row();
+		package_row.stage = Stage::Install;
+		package_row.subject = "@eslint/js".to_owned();
+		package_row.done = 42;
+		package_row.total = 86;
+		package_row.unit = Unit::Packages;
 		let mut sizeless_row = _row();
-		sizeless_row.subject = "rustc".to_owned();
+		sizeless_row.subject = "subject".to_owned();
 		sizeless_row.done = 0;
 		sizeless_row.total = 0;
-		let rows = [_row(), subject_row, sizeless_row];
+		let rows = [_row(), subject_row, package_row, sizeless_row];
 		let columns_108 = indoc! {r#"
 		downloading  [##########----------]       1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
-		downloading  rustup                               1.0 MiB     6.0 MiB/s
-		downloading  rustc
+		downloading  subject                              1.0 MiB     6.0 MiB/s
+		installing   @eslint/js                             42/86
+		downloading  subject
 		"#};
 		let columns_96 = indoc! {r#"
 		downloading  [#####-----]       1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
-		downloading  rustup                     1.0 MiB     6.0 MiB/s
-		downloading  rustc
+		downloading  subject                    1.0 MiB     6.0 MiB/s
+		installing   @eslint/js                   42/86
+		downloading  subject
 		"#};
 		let columns_80 = indoc! {r#"
 		downloading        1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
 		downloading                1.0 MiB     6.0 MiB/s
-		downloading  rustc
+		installing                   42/86
+		downloading  subject
 		"#};
 		let columns_60 = indoc! {r#"
 		downloading        1.0 MiB/2.0 MiB
 		downloading                1.0 MiB
-		downloading  rustc
+		installing                   42/86
+		downloading  subject
 		"#};
 		let columns_narrow = indoc! {r#"
 		downloading
 		downloading
+		installing
 		downloading
 		"#};
 		let cases = [
@@ -539,7 +578,7 @@ mod draw_tests {
 		];
 		for (width, label, tails) in cases {
 			let tails = tails.lines().collect::<Vec<_>>();
-			// every row shares the label width of the row with a total
+			// every row shares the label width of the first row
 			let label_width = width - tails[0].len() - 2;
 			for (row, tail) in rows.iter().zip(tails) {
 				let line = draw_row(row, width);

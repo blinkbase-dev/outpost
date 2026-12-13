@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::{fmt, io};
 
@@ -44,12 +45,17 @@ impl NpmBackend {
 			let install_dir = tools_dir.join(tool.install_path(target));
 			let progress = Arc::clone(&progress);
 			handles.push(tokio::task::spawn_blocking(move || {
-				progress(NpmProgress { index, finished: false });
 				let result = match permit {
-					Ok(_permit) => _install(&lock, node_dir.as_deref(), &install_dir),
+					Ok(_permit) => _install(&lock, node_dir.as_deref(), &install_dir, target, index, &progress),
 					Err(error) => Err(io::Error::other(error).into()),
 				};
-				progress(NpmProgress { index, finished: true });
+				progress(NpmProgress {
+					index,
+					package: String::new(),
+					done: 0,
+					total: 0,
+					finished: true,
+				});
 				result
 			}));
 		}
@@ -107,7 +113,7 @@ fn _resolve(identity: &NpmIdentity, node_dir: &Path) -> Result<NpmLock, NpmError
 	})
 }
 
-fn _install(lock: &NpmLock, node_dir: Option<&Path>, install_dir: &Path) -> Result<(), NpmError> {
+fn _install(lock: &NpmLock, node_dir: Option<&Path>, install_dir: &Path, target: LockTarget, index: usize, progress: &NpmProgressFn) -> Result<(), NpmError> {
 	let mut npm = _npm(node_dir.ok_or(NpmError::MissingNode)?)?;
 	// an existing install_dir counts as installed, so it is only created by the rename at the end
 	let temp_dir = install_dir.with_added_extension("tmp");
@@ -139,17 +145,73 @@ fn _install(lock: &NpmLock, node_dir: Option<&Path>, install_dir: &Path) -> Resu
 		"--ignore-scripts",
 		"--no-audit",
 		"--no-update-notifier",
+		"--no-color", // overrides color=always in npmrc, colored lines cannot be parsed
 		"--loglevel=error",
+		"--timing", // prints a line for each installed package
 	]);
-	let output = npm.output()?;
-	if !output.status.success() {
+	// npm never reports bundled packages, and newer versions skip packages for other platforms
+	let platform = NpmPlatform::from_lock_target(target);
+	let mut pending: HashSet<&str> = HashSet::new();
+	for (path, package) in &lock.npm_packages {
+		if !package.in_bundle && platform.supports(package) {
+			pending.insert(path);
+		}
+	}
+	let total = pending.len() as u64;
+	let on_package = |package: &str, done: u64| {
+		progress(NpmProgress {
+			index,
+			package: package.to_owned(),
+			done,
+			total,
+			finished: false,
+		})
+	};
+	on_package("", 0);
+	let result = _run_npm_ci(&mut npm, |path| {
+		if pending.remove(path) {
+			// node_modules/eslint/node_modules/@eslint/js is shown as @eslint/js
+			let package = path.rsplit("node_modules/").next().unwrap_or(path);
+			on_package(package, total - pending.len() as u64);
+		}
+	});
+	if let Err(error) = result {
 		let _ = std::fs::remove_dir_all(&temp_dir);
-		return Err(NpmError::Install {
-			status: output.status,
-			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-		});
+		return Err(error);
 	}
 	std::fs::rename(&temp_dir, install_dir)?;
+	Ok(())
+}
+
+fn _run_npm_ci(npm: &mut Command, mut on_package: impl FnMut(&str)) -> Result<(), NpmError> {
+	let mut child = npm.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+	let mut stderr = String::new();
+	let read = child.stderr.take().map_or(Ok(()), |pipe| {
+		for line in BufReader::new(pipe).split(b'\n') {
+			let line = line?;
+			let line = String::from_utf8_lossy(&line);
+			// timing lines are left out of the error message
+			let Some(timing) = line.strip_prefix("npm timing ") else {
+				stderr.push_str(&line);
+				stderr.push('\n');
+				continue;
+			};
+			// reifyNode:node_modules/eslint Completed in 12ms
+			if let Some((path, _)) = timing.strip_prefix("reifyNode:").and_then(|timing| timing.split_once(' ')) {
+				on_package(path);
+			}
+		}
+		Ok::<_, io::Error>(())
+	});
+	// wait for npm to exit even when reading failed
+	let status = child.wait()?;
+	read?;
+	if !status.success() {
+		return Err(NpmError::Install {
+			status,
+			stderr: stderr.trim().to_owned(),
+		});
+	}
 	Ok(())
 }
 
@@ -196,10 +258,47 @@ pub(crate) fn search_paths() -> Vec<PathBuf> {
 	vec![PathBuf::from("node_modules").join(".bin")]
 }
 
+// maps the target to the os, cpu and libc names npm packages use
+struct NpmPlatform {
+	os: &'static str,
+	cpu: &'static str,
+	libc: &'static str,
+}
+
+impl NpmPlatform {
+	fn from_lock_target(target: LockTarget) -> Self {
+		let (os, cpu, libc) = match target {
+			LockTarget::X86_64LinuxGnu => ("linux", "x64", "glibc"),
+			LockTarget::Aarch64LinuxGnu => ("linux", "arm64", "glibc"),
+			LockTarget::X86_64LinuxMusl => ("linux", "x64", "musl"),
+			LockTarget::Aarch64LinuxMusl => ("linux", "arm64", "musl"),
+			LockTarget::X86_64Macos => ("darwin", "x64", "none"),
+			LockTarget::Aarch64Macos => ("darwin", "arm64", "none"),
+			LockTarget::X86_64WindowsMsvc => ("win32", "x64", "none"),
+			LockTarget::Aarch64WindowsMsvc => ("win32", "arm64", "none"),
+		};
+		Self { os, cpu, libc }
+	}
+
+	fn supports(&self, package: &NpmPackage) -> bool {
+		// a list names the supported values, or the unsupported ones as in !win32
+		let matches = |list: &[String], value: &str| {
+			if list.iter().all(|entry| entry.starts_with('!')) {
+				return !list.contains(&format!("!{value}"));
+			}
+			list.iter().any(|entry| entry == value)
+		};
+		matches(&package.os, self.os) && matches(&package.cpu, self.cpu) && matches(&package.libc, self.libc)
+	}
+}
+
 pub(crate) type NpmProgressFn = Arc<dyn Fn(NpmProgress) + Send + Sync>;
 
 pub(crate) struct NpmProgress {
 	pub(crate) index: usize,
+	pub(crate) package: String, // the last installed package
+	pub(crate) done: u64,
+	pub(crate) total: u64,
 	pub(crate) finished: bool,
 }
 

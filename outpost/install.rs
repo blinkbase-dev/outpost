@@ -390,6 +390,7 @@ async fn _install<'a>(
 					subject: String::new(),
 					done: event.done,
 					total: event.total,
+					unit: progress::Unit::Bytes,
 					finished: event.finished,
 				})
 			});
@@ -411,9 +412,10 @@ async fn _install<'a>(
 					index: offset + event.index,
 					component: None,
 					stage: progress::Stage::Install,
-					subject: String::new(),
-					done: 0,
-					total: 0,
+					subject: event.package,
+					done: event.done,
+					total: event.total,
+					unit: progress::Unit::Packages,
 					finished: event.finished,
 				})
 			});
@@ -442,6 +444,7 @@ async fn _install<'a>(
 					subject: String::new(),
 					done: event.done,
 					total: event.total,
+					unit: progress::Unit::Bytes,
 					finished: event.finished,
 				})
 			});

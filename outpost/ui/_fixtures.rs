@@ -8,6 +8,7 @@ pub(crate) fn bar_event(index: usize, stage: progress::Stage, done: u64, total: 
 		subject: String::new(),
 		done,
 		total,
+		unit: progress::Unit::Bytes,
 		finished: false,
 	}
 }
