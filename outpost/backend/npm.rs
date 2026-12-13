@@ -275,7 +275,7 @@ pub(crate) fn install_path(lock: &NpmLock) -> PathBuf {
 	let content = serde_json::to_vec(&(lock.identity.allow_scripts, &lock.npm_packages)).expect("npm packages have string keys");
 	let digest = Sha256::digest(content);
 	let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-	PathBuf::from(format!("npm_{name}")).join(format!("{}-{hash}", tag_component(&lock.version)))
+	PathBuf::from(format!("npm_{name}")).join(format!("{}_{hash}", tag_component(&lock.version)))
 }
 
 pub(crate) fn search_paths() -> Vec<PathBuf> {
