@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
@@ -10,7 +10,7 @@ use crate::config::{locate, state};
 use crate::tools::candidates;
 use crate::tools::lock::{self, LockTarget};
 use crate::tools::tool_request::{RequestedTool, ToolRequest};
-use crate::tools::tool_spec::{Identity, ToolSpec};
+use crate::tools::tool_spec::ToolSpec;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -38,14 +38,10 @@ fn exec_tool(tool: &OsStr, command: Vec<OsString>) -> Result<i32, Error> {
 	// the winning request is pinned only by its own lock
 	let lock = lock::read_unverified(&request.lock_path)?;
 	let identity = request.tool.identity();
+	let config_path = request.config_path.display();
 	let Some(locked) = lock.tools.iter().find(|tool| tool.identity() == identity) else {
-		return Err(
-			format!(
-				"'{tool_spec}' is not installed\n  from {}\nrun 'op install' to install it",
-				request.config_path.display()
-			)
-			.into(),
-		);
+		let message = format!("'{tool_spec}' is not installed\n  from {config_path}\nrun 'op install' to install it");
+		return Err(message.into());
 	};
 	let mut command = command.into_iter();
 	let binary = command.next().ok_or("missing binary name after '--'")?;
@@ -69,15 +65,10 @@ fn exec_tool(tool: &OsStr, command: Vec<OsString>) -> Result<i32, Error> {
 		[path] => path,
 		[] => {
 			if !install_dir.is_dir() {
-				return Err(
-					format!(
-						"'{tool_spec}' is not installed\n  from {}\nrun 'op install' to install it",
-						request.config_path.display()
-					)
-					.into(),
-				);
+				let message = format!("'{tool_spec}' is not installed\n  from {config_path}\nrun 'op install' to install it");
+				return Err(message.into());
 			}
-			return Err(format!("'{binary}' was not found in {} ({})", request.config_path.display(), locked.version()).into());
+			return Err(format!("'{binary}' was not found in {config_path} ({})", locked.version()).into());
 		}
 		paths => {
 			let mut message = format!("multiple '{binary}' binaries found in {}:", install_dir.display());
@@ -110,23 +101,19 @@ pub(crate) fn resolve_shim(shim_name: &OsStr) -> Result<ResolvedShim, Error> {
 		return Err(format!("no installed tool provides '{name}'").into());
 	};
 	let requests = candidates::requests(&paths)?;
-	let mut shims_map: HashMap<Identity, &ShimEntry> = HashMap::with_capacity(shims.len());
 	let mut tools = HashSet::with_capacity(shims.len());
 	for shim in shims {
-		let identity = shim.identity();
-		tools.insert(identity.variant_key());
-		// keep the first shim if a state file has duplicates
-		shims_map.entry(identity).or_insert(shim);
+		tools.insert(shim.identity().variant_key());
 	}
 	// run the binary from the closest config when several installs provide it
 	for request in &requests {
 		let identity = request.tool.identity();
-		let Some(shim) = shims_map.get(&identity) else {
-			// the shim exists for another version of this tool
-			if tools.contains(&identity.variant_key()) {
-				return Err(format!("'{name}' is not installed for '{identity}'\nrun 'op install' to install it").into());
-			}
+		if !tools.contains(&identity.variant_key()) {
 			continue;
+		}
+		let Some(shim) = _find_shim(shims, request)? else {
+			// the shim exists for another version of this tool
+			return Err(format!("'{name}' is not installed for '{identity}'\nrun 'op install' to install it").into());
 		};
 		let (install_path, binary) = (shim.install_path(), shim.binary());
 		if !install_path.components().all(|component| matches!(component, Component::Normal(_))) {
@@ -175,6 +162,21 @@ fn _shim_name(shim: &OsStr) -> Result<String, Error> {
 	Ok(name.to_owned())
 }
 
+fn _find_shim<'a>(shims: &'a [ShimEntry], request: &ToolRequest) -> Result<Option<&'a ShimEntry>, Error> {
+	let identity = request.tool.identity();
+	let mut matches: Vec<_> = shims.iter().filter(|shim| shim.identity() == identity).collect();
+	if matches.len() <= 1 {
+		return Ok(matches.pop());
+	}
+	// configs can lock different versions for the same request
+	let lock = lock::read_unverified(&request.lock_path)?;
+	let Some(locked) = lock.tools.iter().find(|tool| tool.identity() == identity) else {
+		return Ok(None);
+	};
+	let install_path = locked.install_path(LockTarget::current()?);
+	Ok(matches.into_iter().find(|shim| shim.install_path() == install_path))
+}
+
 // finds node in the config that requests the tool, then in parent configs, then in system configs
 fn _node_bin_dir(request: &ToolRequest, requests: &[ToolRequest], state: &State, tools_dir: &Path) -> Result<Option<PathBuf>, Error> {
 	if !matches!(request.tool, RequestedTool::Npm(_)) {
@@ -185,16 +187,15 @@ fn _node_bin_dir(request: &ToolRequest, requests: &[ToolRequest], state: &State,
 		.skip_while(|other| other.lock_path != request.lock_path)
 		.find(|other| matches!(other.tool, RequestedTool::Node(_)))
 		.ok_or(NpmError::MissingNode)?;
-	let identity = node.tool.identity();
-	// take the install path from the node shim to avoid reading the lock
 	let shims = state.shims.get("node").map(Vec::as_slice).unwrap_or_default();
-	if let Some(shim) = shims.iter().find(|shim| shim.identity() == identity) {
+	if let Some(shim) = _find_shim(shims, node)? {
 		let binary = shim.install_path().join(shim.binary());
 		let path = tools_dir.join(&binary);
 		if binary.components().all(|component| matches!(component, Component::Normal(_))) && path.is_file() {
 			return Ok(path.parent().map(Path::to_path_buf));
 		}
 	}
+	let identity = node.tool.identity();
 	let config_path = node.config_path.display();
 	let message = format!("'{identity}' is not installed\n  from {config_path}\nrun 'op install' to install it");
 	Err(message.into())

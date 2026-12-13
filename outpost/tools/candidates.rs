@@ -211,12 +211,8 @@ pub(crate) fn run(
 		.and_then(OsStr::to_str)
 		.is_some_and(|extension| ["bat", "cmd"].iter().any(|candidate| extension.eq_ignore_ascii_case(candidate)))
 	{
-		command = Command::new("cmd.exe");
-		command.arg("/d").arg("/c").arg(_strip_verbatim(path)).args(args);
-	} else {
-		command.args(args);
+		command = Command::new(_strip_verbatim(path));
 	}
-	#[cfg(not(windows))]
 	command.args(args);
 	command.envs(env);
 	// let the program find sibling binaries
