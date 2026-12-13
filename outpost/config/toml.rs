@@ -40,6 +40,20 @@ pub(crate) mod empty_as_none {
 	}
 }
 
+// npm keeps os, cpu and libc as written in package.json, either a string or a list
+pub(crate) fn string_or_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+	#[derive(Deserialize)]
+	#[serde(untagged)]
+	enum StringOrList {
+		String(String),
+		List(Vec<String>),
+	}
+	Ok(match StringOrList::deserialize(deserializer)? {
+		StringOrList::String(value) => vec![value],
+		StringOrList::List(values) => values,
+	})
+}
+
 #[derive(Default)]
 struct PrettyLayout {
 	in_npm_packages: bool,

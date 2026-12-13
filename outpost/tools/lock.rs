@@ -17,7 +17,7 @@ use crate::backend::node::{NodeError, NodeOptions};
 use crate::backend::python::{self, PythonError, PythonOptions, PythonX86_64Level};
 use crate::backend::{github, java, node, npm, rust};
 use crate::config::loader::ConfigFile;
-use crate::config::toml::to_toml_string;
+use crate::config::toml::{string_or_list, to_toml_string};
 use crate::tools::archive::ResolvedAsset;
 use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PythonIdentity, RustIdentity};
 
@@ -576,7 +576,7 @@ pub(crate) struct NpmPackage {
 	pub(crate) integrity: Option<String>,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub(crate) bundle_dependencies: Vec<String>,
-	#[serde(skip_serializing_if = "Vec::is_empty")]
+	#[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "string_or_list")]
 	pub(crate) cpu: Vec<String>,
 	#[serde(skip_serializing_if = "Not::not")]
 	pub(crate) has_install_script: bool,
@@ -584,11 +584,11 @@ pub(crate) struct NpmPackage {
 	pub(crate) has_shrinkwrap: bool,
 	#[serde(skip_serializing_if = "Not::not")]
 	pub(crate) in_bundle: bool,
-	#[serde(skip_serializing_if = "Vec::is_empty")]
+	#[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "string_or_list")]
 	pub(crate) libc: Vec<String>,
 	#[serde(skip_serializing_if = "Not::not")]
 	pub(crate) optional: bool,
-	#[serde(skip_serializing_if = "Vec::is_empty")]
+	#[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "string_or_list")]
 	pub(crate) os: Vec<String>,
 	#[serde(skip_serializing_if = "Not::not")]
 	pub(crate) peer: bool,
