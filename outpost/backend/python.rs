@@ -123,11 +123,11 @@ fn _pick_highest<'a>(
 }
 
 // builds, variants and levels of the same version install beside each other
-pub(crate) fn install_path(target: LockTarget, variant: PythonVariant, x86_64_level: PythonX86_64Level, version: &str, build: &str) -> PathBuf {
-	let x86_64_level = x86_64_level.for_target(target);
-	let mut name = format!("{version}+{build}");
-	if variant != PythonVariant::Default {
-		name = format!("{name}+{variant}");
+pub(crate) fn install_path(target: LockTarget, lock: &PythonLock) -> PathBuf {
+	let x86_64_level = lock.identity.x86_64_level.for_target(target);
+	let mut name = format!("{}+{}", lock.version, lock.build);
+	if lock.identity.variant != PythonVariant::Default {
+		name = format!("{name}+{}", lock.identity.variant);
 	}
 	if x86_64_level != PythonX86_64Level::V1 {
 		name = format!("{name}+{x86_64_level}");
@@ -682,6 +682,19 @@ mod tests {
 mod install_path_tests {
 	use super::*;
 
+	fn _lock(variant: PythonVariant, x86_64_level: PythonX86_64Level) -> PythonLock {
+		PythonLock {
+			identity: PythonIdentity {
+				variant,
+				x86_64_level,
+				requested: Version::parse("3.14"),
+			},
+			version: "3.14.10".to_owned(),
+			build: "20261124".to_owned(),
+			assets: Vec::new(),
+		}
+	}
+
 	#[test]
 	fn maps_variants_and_levels_to_install_paths() {
 		let expected = [
@@ -691,7 +704,7 @@ mod install_path_tests {
 			(PythonVariant::Freethreaded, PythonX86_64Level::V3, "core_python/3.14.10+20261124+freethreaded+v3"),
 		];
 		for (variant, x86_64_level, path) in expected {
-			let actual = install_path(LockTarget::X86_64LinuxGnu, variant, x86_64_level, "3.14.10", "20261124");
+			let actual = install_path(LockTarget::X86_64LinuxGnu, &_lock(variant, x86_64_level));
 			assert_eq!(actual, PathBuf::from(path), "{variant:?} {x86_64_level:?}");
 		}
 	}

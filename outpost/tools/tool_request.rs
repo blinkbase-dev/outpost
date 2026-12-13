@@ -179,6 +179,7 @@ impl RequestedTool {
 			(ToolKey::Npm { name }, ToolOptions::Npm(table)) => Ok(Self::Npm(NpmRequest {
 				identity: NpmIdentity {
 					name: name.clone(),
+					allow_scripts: table.allow_scripts,
 					requested: parse_whole_version(&table.version).map_err(invalid_version)?,
 				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), npm::search_paths)?,

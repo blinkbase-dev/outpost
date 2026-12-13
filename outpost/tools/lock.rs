@@ -369,8 +369,8 @@ impl LockedTool {
 			Self::Github(lock) => github::install_path(lock.identity.api_url.as_ref(), &lock.identity.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
-			Self::Npm(lock) => npm::install_path(&lock.identity.name, &lock.version, &lock.npm_packages),
-			Self::Python(lock) => python::install_path(target, lock.identity.variant, lock.identity.x86_64_level, &lock.version, &lock.build),
+			Self::Npm(lock) => npm::install_path(lock),
+			Self::Python(lock) => python::install_path(target, lock),
 			Self::Rust(_) => rust::install_path(),
 		}
 	}
@@ -1350,6 +1350,7 @@ mod tests {
 		[[tool]]
 		backend = "npm"
 		name = "@scope/tool"
+		allow_scripts = false
 		requested = "2"
 		version = "2.6.1"
 		lockfile_version = 3

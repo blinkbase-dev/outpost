@@ -231,6 +231,7 @@ pub(crate) struct NodeIdentity {
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NpmIdentity {
 	pub(crate) name: String,
+	pub(crate) allow_scripts: bool,
 	pub(crate) requested: Version,
 }
 

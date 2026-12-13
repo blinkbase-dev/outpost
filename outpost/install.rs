@@ -121,8 +121,9 @@ impl InstallSession {
 		} else {
 			let mut cache = ResolutionCache::load(&self.data_dir, &identities);
 			let node_dirs = unpinned.iter().map(|(_, tool_requests)| self._node_dir(&tool_requests[0].lock_path)).collect();
+			let envs = unpinned.iter().map(|(_, tool_requests)| tool_requests[0].env.clone()).collect();
 			let (list, sink) = _progress_list(&identities);
-			let resolving = resolve_parallel(identities, node_dirs, &mut cache, self.http.clone(), sink);
+			let resolving = resolve_parallel(identities, node_dirs, envs, &mut cache, self.http.clone(), sink);
 			let resolved = self.runtime.block_on(resolving)?;
 			drop(list);
 			// print after the progress clears so a redraw cannot erase the warning
@@ -239,6 +240,7 @@ fn _unpinned_requests<'a>(locks: &Locks, selected: &[&'a ToolRequest]) -> Vec<(I
 async fn resolve_parallel(
 	identities: Vec<Identity>,
 	node_dirs: Vec<Option<PathBuf>>,
+	envs: Vec<BTreeMap<String, String>>,
 	cache: &mut ResolutionCache,
 	http: Client,
 	progress: ResolveProgressFn,
@@ -252,7 +254,7 @@ async fn resolve_parallel(
 	let npm_backend = NpmBackend;
 	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()?));
 	let rust_backend = Arc::new(RustBackend::new(http.clone(), RustOptions::from_process()?));
-	for (index, (identity, node_dir)) in identities.into_iter().zip(node_dirs).enumerate() {
+	for (index, ((identity, node_dir), env)) in identities.into_iter().zip(node_dirs).zip(envs).enumerate() {
 		if let Some(resolution) = cache.get(&identity) {
 			// a cache hit starts and finishes at once
 			progress(ResolveProgress {
@@ -293,7 +295,7 @@ async fn resolve_parallel(
 					Identity::Java(identity) => java_backend.resolve(identity).await.map(LockedTool::Java).map_err(Error::from),
 					Identity::Node(identity) => node_backend.resolve(identity).await.map(LockedTool::Node).map_err(Error::from),
 					Identity::Npm(identity) => npm_backend
-						.resolve(identity, node_dir.as_deref())
+						.resolve(identity, node_dir.as_deref(), &env)
 						.await
 						.map(LockedTool::Npm)
 						.map_err(Error::from),
@@ -377,6 +379,11 @@ async fn _install<'a>(
 	offset: usize,
 ) -> Vec<Result<(), Error>> {
 	let bar = Arc::clone(bar);
+	let no_env = BTreeMap::new();
+	let env = |lock_path: &'a PathBuf, tool: &LockedTool| {
+		let requests = catalog.requests_for(lock_path, tool.identity());
+		requests.first().map_or(&no_env, |request| &request.env)
+	};
 	match installer {
 		Installer::Archive => {
 			let progress: archive::ArchiveProgressFn = Arc::new(move |event| {
@@ -419,7 +426,10 @@ async fn _install<'a>(
 					finished: event.finished,
 				})
 			});
-			let tools: Vec<(&LockedTool, Option<PathBuf>)> = tools.iter().map(|&(lock_path, tool)| (tool, session._node_dir(lock_path))).collect();
+			let tools: Vec<(&LockedTool, Option<PathBuf>, &BTreeMap<String, String>)> = tools
+				.iter()
+				.map(|&(lock_path, tool)| (tool, session._node_dir(lock_path), env(lock_path, tool)))
+				.collect();
 			NpmBackend
 				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
 				.await
@@ -448,14 +458,7 @@ async fn _install<'a>(
 					finished: event.finished,
 				})
 			});
-			let no_env = BTreeMap::new();
-			let tools: Vec<(&LockedTool, &BTreeMap<String, String>)> = tools
-				.iter()
-				.map(|&(lock_path, tool)| {
-					let requests = catalog.requests_for(lock_path, tool.identity());
-					(tool, requests.first().map_or(&no_env, |request| &request.env))
-				})
-				.collect();
+			let tools: Vec<(&LockedTool, &BTreeMap<String, String>)> = tools.iter().map(|&(lock_path, tool)| (tool, env(lock_path, tool))).collect();
 			RustBackend::new(session.http.clone(), options)
 				.install_toolchains(
 					&tools,
@@ -642,7 +645,9 @@ mod resolve_tests {
 		cache.flush().unwrap();
 		let mut cache = ResolutionCache::load(data_dir.path(), &identities);
 		let (progress, events) = progress_events();
-		let resolved = resolve_parallel(identities, vec![None; 3], &mut cache, http(), progress).await.unwrap();
+		let resolved = resolve_parallel(identities, vec![None; 3], vec![BTreeMap::new(); 3], &mut cache, http(), progress)
+			.await
+			.unwrap();
 		cache.flush().unwrap();
 		let checksum = |index: usize| {
 			let Ok(LockedTool::Github(lock)) = &resolved[index] else {
