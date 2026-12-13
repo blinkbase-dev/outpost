@@ -174,7 +174,10 @@ fn _find_shim<'a>(shims: &'a [ShimEntry], request: &ToolRequest) -> Result<Optio
 		return Ok(None);
 	};
 	let install_path = locked.install_path(LockTarget::current()?);
-	Ok(matches.into_iter().find(|shim| shim.install_path() == install_path))
+	Ok(matches.into_iter().find(|shim| match shim {
+		ShimEntry::Rust(shim) => shim.version == locked.version(), // all versions share the same install path
+		_ => shim.install_path() == install_path,
+	}))
 }
 
 // finds node in the config that requests the tool, then in parent configs, then in system configs
