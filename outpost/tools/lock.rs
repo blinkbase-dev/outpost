@@ -104,6 +104,10 @@ impl Locks {
 		}
 	}
 
+	pub(crate) fn get(&self, path: &Path) -> Option<&Lock> {
+		self.lock_by_path.get(path)
+	}
+
 	pub(crate) fn tool(&self, path: &PathBuf, identity: &Identity) -> Option<&LockedTool> {
 		let index = self.tool_index_by_identity.get(path)?.get(identity)?;
 		Some(&self.lock_by_path[path].tools[*index])
