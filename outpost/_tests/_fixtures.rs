@@ -95,6 +95,8 @@ impl Fixture {
 		if let Some(value) = std::env::var_os("SystemRoot") {
 			command.env("SystemRoot", value);
 		}
+		// windows falls back to the unwritable C:\Windows when TEMP is unset
+		command.env("TEMP", self.dir.path());
 		// coverage runs write profiles to the path this names
 		if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
 			command.env("LLVM_PROFILE_FILE", value);

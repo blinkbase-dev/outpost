@@ -11,9 +11,7 @@ fn installs_and_runs_rust() {
 	"core:rust" = { version = "1.100.1", profile = "minimal", components = ["rustfmt"], targets = ["wasm32-unknown-unknown"] }
 	"#};
 	let fixture = Fixture::new(config);
-	// windows falls back to the unwritable C:\Windows when TEMP is unset
-	let temp = fixture.dir.path().to_str().unwrap();
-	let output = fixture.run(OP, &["install"], &[("TEMP", temp)]);
+	let output = fixture.run(OP, &["install"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	let stdout = String::from_utf8(output.stdout).unwrap();
