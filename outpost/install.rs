@@ -13,7 +13,8 @@ use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
 use crate::backend::npm::{self, NpmBackend};
-use crate::backend::python::{PythonBackend, PythonOptions};
+use crate::backend::pypi::PypiBackend;
+use crate::backend::python::{PythonBackend, PythonOptions, PythonVariant};
 use crate::backend::rust::{self, RustBackend, RustOptions};
 use crate::config::loader::{self, ConfigFile, ConfigScope};
 use crate::config::locate::{self, ConfigPaths};
@@ -36,15 +37,24 @@ pub(crate) fn install() -> Result<(), Error> {
 	// prune entries no longer requested by the config that owns the lock
 	let requested: HashSet<(&PathBuf, Identity)> = requests.iter().map(|request| (&request.lock_path, request.tool.identity())).collect();
 	session.locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
-	// npm tools need node on disk so node goes first
-	let has_npm = selected.iter().any(|request| matches!(request.tool, RequestedTool::Npm(_)));
-	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected
-		.into_iter()
-		.partition(|request| has_npm && matches!(request.tool, RequestedTool::Node(_)));
+	// npm tools need node on disk and pypi tools need uv and python, so these go first
+	let mut has_npm = false;
+	let mut has_pypi = false;
+	for request in &selected {
+		has_npm |= matches!(request.tool, RequestedTool::Npm(_));
+		has_pypi |= matches!(request.tool, RequestedTool::Pypi(_));
+	}
+	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| match &request.tool {
+		RequestedTool::Github(req) => has_pypi && req.identity.full_name == "astral-sh/uv",
+		RequestedTool::Node(_) => has_npm,
+		RequestedTool::Python(req) => has_pypi && req.identity.variant == PythonVariant::Default,
+		_ => false,
+	});
 	if !first.is_empty() {
 		session.resolve(&first)?;
 		session.install(&requests, &first);
 	}
+	session.backend_tools = session._backend_tools();
 	if let Err(error) = session.resolve(&rest) {
 		// the first tools are already installed so they still get their shims
 		if !first.is_empty() {
@@ -68,6 +78,7 @@ pub(crate) struct InstallSession {
 	state_text: Option<String>,
 	configs: Vec<ConfigFile>,
 	locks: Locks,
+	backend_tools: HashMap<PathBuf, BackendTools>, // by lock path, filled after the first tools are installed
 	runtime: Runtime,
 	http: Client,
 	semaphore: Arc<Semaphore>,
@@ -104,6 +115,7 @@ impl InstallSession {
 			state_text,
 			configs,
 			locks,
+			backend_tools: HashMap::new(),
 			runtime: tokio::runtime::Builder::new_multi_thread().enable_all().build()?,
 			http: Client::builder().user_agent(concat!("outpost/", env!("CARGO_PKG_VERSION"))).build()?,
 			semaphore: Arc::new(Semaphore::new(8)),
@@ -114,16 +126,17 @@ impl InstallSession {
 	}
 
 	pub(crate) fn resolve(&mut self, selected: &[&ToolRequest]) -> Result<(), Error> {
-		let unpinned = _unpinned_requests(&self.locks, selected);
-		let identities: Vec<Identity> = unpinned.iter().map(|(identity, _)| identity.clone()).collect();
+		let (identities, grouped_requests, envs) = _unpinned_requests(self, selected);
 		let resolved = if identities.is_empty() {
 			Vec::new()
 		} else {
 			let mut cache = ResolutionCache::load(&self.data_dir, &identities);
-			let node_dirs = unpinned.iter().map(|(_, tool_requests)| self._node_dir(&tool_requests[0].lock_path)).collect();
-			let envs = unpinned.iter().map(|(_, tool_requests)| tool_requests[0].env.clone()).collect();
+			let backend_tools = grouped_requests
+				.iter()
+				.map(|tool_requests| self.backend_tools.get(&tool_requests[0].lock_path).cloned().unwrap_or_default())
+				.collect();
 			let (list, sink) = _progress_list(&identities);
-			let resolving = resolve_parallel(identities, node_dirs, envs, &mut cache, self.http.clone(), sink);
+			let resolving = resolve_parallel(identities.clone(), backend_tools, envs, &mut cache, self.http.clone(), sink);
 			let resolved = self.runtime.block_on(resolving)?;
 			drop(list);
 			// print after the progress clears so a redraw cannot erase the warning
@@ -133,7 +146,7 @@ impl InstallSession {
 			resolved
 		};
 		// write the lock first so a failed resolve or install keeps the resolved entries
-		_update_lock_entries(&mut self.locks, &unpinned, &resolved);
+		_update_lock_entries(&mut self.locks, &grouped_requests, &resolved);
 		let writable_locks: Vec<&PathBuf> = self
 			.configs
 			.iter()
@@ -148,7 +161,7 @@ impl InstallSession {
 			state::register_config(&mut self.state, &self.paths.system, &self.paths.project);
 			state::write(&self.data_dir, &self.state, self.state_text.as_deref())?;
 			let mut messages = Vec::new();
-			for ((identity, tool_requests), result) in unpinned.iter().zip(&resolved) {
+			for ((identity, tool_requests), result) in identities.iter().zip(&grouped_requests).zip(&resolved) {
 				if let Err(error) = result {
 					messages.push(format!("{identity}: {error}"));
 					messages.extend(tool_requests.iter().map(|request| format!("  from {}", request.config_path.display())));
@@ -201,45 +214,79 @@ impl InstallSession {
 		if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
 	}
 
-	// finds node in the lock at lock_path, then in parent config locks, then in system locks
-	fn _node_dir(&self, lock_path: &Path) -> Option<PathBuf> {
-		let node = self
-			.configs
-			.iter()
-			.filter(|config| config.scope != ConfigScope::Registered)
-			.skip_while(|config| config.lock_path != lock_path)
-			.filter_map(|config| self.locks.get(&config.lock_path))
-			.flat_map(|lock| &lock.tools)
-			.find(|tool| matches!(tool, LockedTool::Node(_)))?;
-		Some(self.tools_dir.join(node.install_path(self.target)))
+	// a config without its own node, uv or python inherits it from the closest parent config
+	fn _backend_tools(&self) -> HashMap<PathBuf, BackendTools> {
+		let mut bt = BackendTools::default();
+		let mut bt_by_lock_path = HashMap::new();
+		// configs are ordered closest first so the reverse walk lets closer tools replace farther ones
+		for config in self.configs.iter().rev().filter(|config| config.scope != ConfigScope::Registered) {
+			for tool in self.locks.get(&config.lock_path).into_iter().flat_map(|lock| &lock.tools) {
+				let install_dir = || self.tools_dir.join(tool.install_path(self.target));
+				match tool {
+					LockedTool::Github(lock) if lock.identity.full_name == "astral-sh/uv" => bt.uv = Some(install_dir()),
+					LockedTool::Node(_) => bt.node = Some(install_dir()),
+					LockedTool::Python(lock) if lock.identity.variant == PythonVariant::Default => {
+						bt.python = Some(install_dir());
+						bt.python_version = lock.version.rsplit_once('.').map(|(version, _)| version.to_owned());
+					}
+					_ => {}
+				}
+			}
+			bt_by_lock_path.insert(config.lock_path.clone(), bt.clone());
+		}
+		bt_by_lock_path
 	}
 }
 
-fn _unpinned_requests<'a>(locks: &Locks, selected: &[&'a ToolRequest]) -> Vec<(Identity, Vec<&'a ToolRequest>)> {
+// npm tools need node, pypi tools need uv and python
+#[derive(Clone, Default)]
+struct BackendTools {
+	node: Option<PathBuf>,
+	uv: Option<PathBuf>,
+	python: Option<PathBuf>,
+	python_version: Option<String>, // without the patch number, as in 3.14
+}
+
+#[allow(clippy::type_complexity)]
+fn _unpinned_requests<'a>(session: &InstallSession, selected: &[&'a ToolRequest]) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
 	let mut index: HashMap<Identity, usize> = HashMap::new();
-	let mut unpinned: Vec<(Identity, Vec<&'a ToolRequest>)> = Vec::new();
+	let mut identities = Vec::new();
+	let mut grouped_requests: Vec<Vec<&'a ToolRequest>> = Vec::new();
+	let mut envs = Vec::new();
 	for &request in selected {
 		let identity = request.tool.identity();
 		// skip requests with an entry in their own lock so locked entries stay pinned
-		if locks.tool(&request.lock_path, &identity).is_some() {
-			continue;
+		if let Some(tool) = session.locks.tool(&request.lock_path, &identity) {
+			// pypi packages are locked for one python version, so they are resolved again for another one
+			let python_changed = match tool {
+				LockedTool::Pypi(lock) => {
+					let python_version = &session.backend_tools[&request.lock_path].python_version;
+					python_version.as_ref().is_some_and(|version| *version != lock.python_version)
+				}
+				_ => false,
+			};
+			if !python_changed {
+				continue;
+			}
 		}
 		// group by identity so a tool requested by several configs resolves once
-		// npm tools are not grouped because each config can use a different node
+		// npm and pypi tools are not grouped because each config can use a different node or python
 		match index.get(&identity) {
-			Some(&index) if !matches!(identity, Identity::Npm(_)) => unpinned[index].1.push(request),
+			Some(&index) if !matches!(identity, Identity::Npm(_) | Identity::Pypi(_)) => grouped_requests[index].push(request),
 			_ => {
-				index.insert(identity.clone(), unpinned.len());
-				unpinned.push((identity, vec![request]));
+				index.insert(identity.clone(), grouped_requests.len());
+				identities.push(identity);
+				grouped_requests.push(vec![request]);
+				envs.push(request.env.clone());
 			}
 		}
 	}
-	unpinned
+	(identities, grouped_requests, envs)
 }
 
 async fn resolve_parallel(
 	identities: Vec<Identity>,
-	node_dirs: Vec<Option<PathBuf>>,
+	backend_tools: Vec<BackendTools>,
 	envs: Vec<BTreeMap<String, String>>,
 	cache: &mut ResolutionCache,
 	http: Client,
@@ -253,8 +300,9 @@ async fn resolve_parallel(
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()?));
 	let npm_backend = NpmBackend;
 	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()?));
+	let pypi_backend = PypiBackend;
 	let rust_backend = Arc::new(RustBackend::new(http.clone(), RustOptions::from_process()?));
-	for (index, ((identity, node_dir), env)) in identities.into_iter().zip(node_dirs).zip(envs).enumerate() {
+	for (index, ((identity, bt), env)) in identities.into_iter().zip(backend_tools).zip(envs).enumerate() {
 		if let Some(resolution) = cache.get(&identity) {
 			// a cache hit starts and finishes at once
 			progress(ResolveProgress {
@@ -295,11 +343,16 @@ async fn resolve_parallel(
 					Identity::Java(identity) => java_backend.resolve(identity).await.map(LockedTool::Java).map_err(Error::from),
 					Identity::Node(identity) => node_backend.resolve(identity).await.map(LockedTool::Node).map_err(Error::from),
 					Identity::Npm(identity) => npm_backend
-						.resolve(identity, node_dir.as_deref(), &env)
+						.resolve(identity, bt.node.as_deref(), &env)
 						.await
 						.map(LockedTool::Npm)
 						.map_err(Error::from),
 					Identity::Python(identity) => python_backend.resolve(identity).await.map(LockedTool::Python).map_err(Error::from),
+					Identity::Pypi(identity) => pypi_backend
+						.resolve(identity, bt.uv.as_deref(), bt.python.as_deref(), bt.python_version.as_deref(), &env)
+						.await
+						.map(LockedTool::Pypi)
+						.map_err(Error::from),
 					Identity::Rust(identity) => rust_backend.resolve(identity).await.map(LockedTool::Rust).map_err(Error::from),
 				},
 				Err(error) => Err(error.into()),
@@ -428,10 +481,25 @@ async fn _install<'a>(
 			});
 			let tools: Vec<(&LockedTool, Option<PathBuf>, &BTreeMap<String, String>)> = tools
 				.iter()
-				.map(|&(lock_path, tool)| (tool, session._node_dir(lock_path), env(lock_path, tool)))
+				.map(|&(lock_path, tool)| (tool, session.backend_tools[lock_path].node.clone(), env(lock_path, tool)))
 				.collect();
 			NpmBackend
 				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
+				.await
+				.into_iter()
+				.map(|result| result.map_err(Into::into))
+				.collect()
+		}
+		Installer::Uv => {
+			let tools: Vec<_> = tools
+				.iter()
+				.map(|&(lock_path, tool)| {
+					let bt = &session.backend_tools[lock_path];
+					(tool, bt.uv.clone(), bt.python.clone(), env(lock_path, tool))
+				})
+				.collect();
+			PypiBackend
+				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir)
 				.await
 				.into_iter()
 				.map(|result| result.map_err(Into::into))
@@ -477,8 +545,8 @@ async fn _install<'a>(
 	}
 }
 
-fn _update_lock_entries(locks: &mut Locks, unpinned: &[(Identity, Vec<&ToolRequest>)], resolved: &[Result<LockedTool, Error>]) {
-	for ((_, tool_requests), result) in unpinned.iter().zip(resolved) {
+fn _update_lock_entries(locks: &mut Locks, grouped_requests: &[Vec<&ToolRequest>], resolved: &[Result<LockedTool, Error>]) {
+	for (tool_requests, result) in grouped_requests.iter().zip(resolved) {
 		// a tool requested by several configs is written to each of their locks
 		if let Ok(entry) = result {
 			for request in tool_requests {
@@ -645,7 +713,7 @@ mod resolve_tests {
 		cache.flush().unwrap();
 		let mut cache = ResolutionCache::load(data_dir.path(), &identities);
 		let (progress, events) = progress_events();
-		let resolved = resolve_parallel(identities, vec![None; 3], vec![BTreeMap::new(); 3], &mut cache, http(), progress)
+		let resolved = resolve_parallel(identities, vec![BackendTools::default(); 3], vec![BTreeMap::new(); 3], &mut cache, http(), progress)
 			.await
 			.unwrap();
 		cache.flush().unwrap();
@@ -680,8 +748,8 @@ mod tests {
 
 	const TARGET: LockTarget = LockTarget::X86_64LinuxGnu;
 
-	fn _unpinned(requests: &[ToolRequest]) -> Vec<(Identity, Vec<&ToolRequest>)> {
-		requests.iter().map(|request| (request.tool.identity(), vec![request])).collect()
+	fn _grouped_requests(requests: &[ToolRequest]) -> Vec<Vec<&ToolRequest>> {
+		requests.iter().map(|request| vec![request]).collect()
 	}
 
 	fn _resolved(requests: &[ToolRequest], tag_name: &str) -> Vec<Result<LockedTool, Error>> {
@@ -717,7 +785,7 @@ mod tests {
 		let mut locks = locks(Vec::new());
 		let identity = gh_identity("owner/repo", "1.0.0");
 		let requests = [gh_request(identity.clone())];
-		_update_lock_entries(&mut locks, &_unpinned(&requests), &_resolved(&requests, "v1.2.3"));
+		_update_lock_entries(&mut locks, &_grouped_requests(&requests), &_resolved(&requests, "v1.2.3"));
 		let expected = [_locked(identity, "v1.2.3")];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -728,8 +796,8 @@ mod tests {
 		let identity = gh_identity("owner/repo", "latest");
 		let requests = [gh_request(identity.clone())];
 		// add the older entry first so replacing it checks its index
-		_update_lock_entries(&mut locks, &_unpinned(&requests), &_resolved(&requests, "v1.0.0"));
-		_update_lock_entries(&mut locks, &_unpinned(&requests), &_resolved(&requests, "v2.0.0"));
+		_update_lock_entries(&mut locks, &_grouped_requests(&requests), &_resolved(&requests, "v1.0.0"));
+		_update_lock_entries(&mut locks, &_grouped_requests(&requests), &_resolved(&requests, "v2.0.0"));
 		let expected = [_locked(identity, "v2.0.0")];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -742,7 +810,7 @@ mod tests {
 		let mut locks = locks(vec![cli.clone()]);
 		// the cli request is already locked so only the other one is resolved
 		let requests = [gh_request(cli_identity), gh_request(identity.clone())];
-		_update_lock_entries(&mut locks, &_unpinned(&requests[1..]), &_resolved(&requests[1..], "v1.0.0"));
+		_update_lock_entries(&mut locks, &_grouped_requests(&requests[1..]), &_resolved(&requests[1..], "v1.0.0"));
 		let expected = [cli, _locked(identity, "v1.0.0")];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -755,7 +823,7 @@ mod tests {
 		let mut locks = locks(vec![other.clone()]);
 		// the other request is already locked so only owner/repo is resolved
 		let requests = [gh_request(other_identity), gh_request(identity.clone())];
-		_update_lock_entries(&mut locks, &_unpinned(&requests[1..]), &_resolved(&requests[1..], "v1.0.0"));
+		_update_lock_entries(&mut locks, &_grouped_requests(&requests[1..]), &_resolved(&requests[1..], "v1.0.0"));
 		let expected = [other, _locked(identity, "v1.0.0")];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}
@@ -766,7 +834,7 @@ mod tests {
 		let latest = gh_identity("owner/repo", "latest");
 		let pinned = gh_identity("owner/repo", "1.0.0");
 		let requests = [gh_request(latest.clone()), gh_request(pinned.clone())];
-		_update_lock_entries(&mut locks, &_unpinned(&requests), &_resolved(&requests, "v1.0.0"));
+		_update_lock_entries(&mut locks, &_grouped_requests(&requests), &_resolved(&requests, "v1.0.0"));
 		let expected = [_locked(latest, "v1.0.0"), _locked(pinned, "v1.0.0")];
 		assert_eq!(locks.iter().next().unwrap().1.tools, expected);
 	}

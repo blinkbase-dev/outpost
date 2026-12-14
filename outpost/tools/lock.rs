@@ -15,11 +15,11 @@ use crate::backend::github::GithubOptions;
 use crate::backend::java::{JavaError, TemurinOptions};
 use crate::backend::node::{NodeError, NodeOptions};
 use crate::backend::python::{self, PythonError, PythonOptions, PythonX86_64Level};
-use crate::backend::{github, java, node, npm, rust};
+use crate::backend::{github, java, node, npm, pypi, rust};
 use crate::config::loader::ConfigFile;
 use crate::config::toml::{string_or_list, to_toml_string};
 use crate::tools::archive::ResolvedAsset;
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PythonIdentity, RustIdentity};
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PypiIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 	match std::fs::read_to_string(path) {
@@ -32,7 +32,7 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 			for tool in &mut lock.tools {
 				match tool {
 					LockedTool::Github(lock) => lock.identity.full_name.make_ascii_lowercase(),
-					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Rust(_) => {}
+					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Pypi(_) | LockedTool::Rust(_) => {}
 				}
 			}
 			Ok(lock)
@@ -252,7 +252,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 			LockedTool::Java(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Node(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Python(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
-			LockedTool::Npm(_) | LockedTool::Rust(_) => Vec::new(),
+			LockedTool::Npm(_) | LockedTool::Pypi(_) | LockedTool::Rust(_) => Vec::new(),
 		};
 		for &(integrity, targets) in &assets {
 			if targets.is_empty() {
@@ -279,7 +279,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 					.find(|key| !seen.insert(*key))
 					.map(|(target, _)| target)
 			}
-			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Rust(_) => {
+			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Pypi(_) | LockedTool::Rust(_) => {
 				let mut seen = HashSet::new();
 				assets
 					.iter()
@@ -338,6 +338,7 @@ pub(crate) enum LockedTool {
 	Node(NodeLock),
 	Npm(NpmLock),
 	Python(PythonLock),
+	Pypi(PypiLock),
 	Rust(RustLock),
 }
 
@@ -349,6 +350,7 @@ impl LockedTool {
 			Self::Node(lock) => Identity::Node(lock.identity.clone()),
 			Self::Npm(lock) => Identity::Npm(lock.identity.clone()),
 			Self::Python(lock) => Identity::Python(lock.identity.clone()),
+			Self::Pypi(lock) => Identity::Pypi(lock.identity.clone()),
 			Self::Rust(lock) => Identity::Rust(lock.identity.clone()),
 		}
 	}
@@ -360,6 +362,7 @@ impl LockedTool {
 			Self::Node(lock) => &lock.version,
 			Self::Npm(lock) => &lock.version,
 			Self::Python(lock) => &lock.version,
+			Self::Pypi(lock) => &lock.version,
 			Self::Rust(lock) => &lock.version,
 		}
 	}
@@ -371,6 +374,7 @@ impl LockedTool {
 			Self::Node(lock) => node::install_path(&lock.version),
 			Self::Npm(lock) => npm::install_path(lock),
 			Self::Python(lock) => python::install_path(target, lock),
+			Self::Pypi(lock) => pypi::install_path(lock),
 			Self::Rust(_) => rust::install_path(),
 		}
 	}
@@ -379,6 +383,7 @@ impl LockedTool {
 		match self {
 			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => Installer::Archive,
 			Self::Npm(_) => Installer::Npm,
+			Self::Pypi(_) => Installer::Uv,
 			Self::Rust(_) => Installer::Rustup,
 		}
 	}
@@ -410,8 +415,8 @@ impl LockedTool {
 				format: asset.format,
 				integrity: asset.integrity,
 			}),
-			// npm and rustup download their own files so there is nothing to fetch
-			Self::Npm(_) | Self::Rust(_) => None,
+			// npm, uv and rustup download their own files so there is nothing to fetch
+			Self::Npm(_) | Self::Pypi(_) | Self::Rust(_) => None,
 		};
 		asset.ok_or_else(|| LockError::NoAsset {
 			target,
@@ -425,7 +430,7 @@ impl LockedTool {
 			Self::Java(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Node(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Python(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
-			Self::Npm(_) | Self::Rust(_) => Vec::new(),
+			Self::Npm(_) | Self::Pypi(_) | Self::Rust(_) => Vec::new(),
 		}
 	}
 
@@ -439,14 +444,14 @@ impl LockedTool {
 			},
 			Self::Node(lock) => NodeOptions::from_process()?.asset_url_prefix(&lock.version),
 			Self::Python(lock) => PythonOptions::from_process()?.asset_url_prefix(&lock.version, &lock.build),
-			Self::Npm(_) | Self::Rust(_) => return Ok(None),
+			Self::Npm(_) | Self::Pypi(_) | Self::Rust(_) => return Ok(None),
 		};
 		Ok(Some(prefix))
 	}
 
 	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
 		match self {
-			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) => BTreeMap::new(),
+			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) | Self::Pypi(_) => BTreeMap::new(),
 			Self::Rust(lock) => rust::env(install_dir, &lock.version),
 		}
 	}
@@ -466,6 +471,7 @@ impl fmt::Display for LockedTool {
 			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
 			Self::Npm(lock) => write!(f, "npm:{}@{}", lock.identity.name, lock.version),
 			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
+			Self::Pypi(lock) => write!(f, "pypi:{}@{}", lock.identity.name, lock.version),
 			Self::Rust(lock) => write!(f, "core:rust@{}", lock.version),
 		}
 	}
@@ -475,6 +481,7 @@ impl fmt::Display for LockedTool {
 pub(crate) enum Installer {
 	Archive,
 	Npm,
+	Uv,
 	Rustup,
 }
 
@@ -522,6 +529,15 @@ pub(crate) struct PythonLock {
 	pub(crate) build: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
 	pub(crate) assets: Vec<PythonAsset>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct PypiLock {
+	#[serde(flatten)]
+	pub(crate) identity: PypiIdentity,
+	pub(crate) version: String,
+	pub(crate) python_version: String, // the packages are resolved for this version and can differ for others
+	pub(crate) pypi_packages: BTreeMap<String, Vec<String>>, // hashes keyed by requirement as in requirements.txt
 }
 
 // rustup downloads and verifies the toolchain so the lock holds no assets
@@ -1361,6 +1377,29 @@ mod tests {
 		"node_modules/@scope/tool/node_modules/debug" = { version = "4.4.3", inBundle = true, dependencies = { ms = "^2.1.3" }, peerDependenciesMeta = { supports-color = { optional = true } } }
 		"node_modules/@scope/tool/node_modules/ms" = { version = "2.1.3", inBundle = true }
 		"node_modules/@scope/tool/node_modules/string-width-cjs" = { name = "string-width", version = "4.2.3", integrity = "sha512-CC==" }
+		"#};
+		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
+		assert_eq!(std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap(), text);
+	}
+
+	#[test]
+	fn writes_one_line_per_pypi_package() {
+		let dir = tempfile::tempdir().unwrap();
+		let text = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "pypi"
+		name = "my-tool"
+		requested = ">=24,<25"
+		version = "24.1.0"
+		python_version = "3.14"
+
+		[tool.pypi_packages]
+		"colorama==0.4.6 ; sys_platform == 'win32'" = ["sha256:aa"]
+		"my-tool==24.1.0" = ["sha256:bb", "sha256:cc"]
 		"#};
 		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();

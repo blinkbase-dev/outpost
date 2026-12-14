@@ -343,6 +343,7 @@ mod tests {
 				RequestedTool::Node(_) => "core:node",
 				RequestedTool::Npm(req) => req.identity.name.as_str(),
 				RequestedTool::Python(_) => "core:python",
+				RequestedTool::Pypi(req) => req.identity.name.as_str(),
 				RequestedTool::Rust(_) => "core:rust",
 			})
 			.collect();

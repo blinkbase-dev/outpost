@@ -118,6 +118,10 @@ impl Config {
 					toml::Value::String(version) => PythonOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
+				ToolKey::Pypi { .. } => ToolOptions::Pypi(match value {
+					toml::Value::String(version) => PypiOptionsTable { version, ..Default::default() },
+					table => table.try_into().map_err(invalid)?,
+				}),
 				ToolKey::Rust => ToolOptions::Rust(match value {
 					toml::Value::String(version) => RustOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
@@ -151,6 +155,7 @@ pub(crate) enum ToolOptions {
 	Node(NodeOptionsTable),
 	Npm(NpmOptionsTable),
 	Python(PythonOptionsTable),
+	Pypi(PypiOptionsTable),
 	Rust(RustOptionsTable),
 }
 
@@ -162,6 +167,7 @@ impl ToolOptions {
 			Self::Node(table) => table.env.as_ref(),
 			Self::Npm(table) => table.env.as_ref(),
 			Self::Python(table) => table.env.as_ref(),
+			Self::Pypi(table) => table.env.as_ref(),
 			Self::Rust(table) => table.env.as_ref(),
 		}
 	}
@@ -221,6 +227,16 @@ pub(crate) struct PythonOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) x86_64_level: Option<PythonX86_64Level>,
+	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PypiOptionsTable {
+	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
@@ -306,6 +322,7 @@ mod tests {
 			ToolOptions::Node(table) => &table.version,
 			ToolOptions::Npm(table) => &table.version,
 			ToolOptions::Python(table) => &table.version,
+			ToolOptions::Pypi(table) => &table.version,
 			ToolOptions::Rust(table) => &table.version,
 		}
 	}

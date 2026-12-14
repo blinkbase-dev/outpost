@@ -28,6 +28,7 @@ flate2.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 indexmap.workspace = true
+indoc.workspace = true
 liblzma.workspace = true
 percent-encoding.workspace = true
 rayon.workspace = true
@@ -48,5 +49,4 @@ zip.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
-indoc.workspace = true
 wiremock.workspace = true
