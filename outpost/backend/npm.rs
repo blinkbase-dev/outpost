@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
+use std::env::consts::EXE_SUFFIX;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -19,34 +21,36 @@ use crate::tools::version::tag_version;
 pub(crate) struct NpmBackend;
 
 impl NpmBackend {
-	pub(crate) async fn resolve(&self, identity: &NpmIdentity, node_dir: Option<&Path>) -> Result<NpmLock, NpmError> {
-		let node_dir = node_dir.ok_or(NpmError::MissingNode)?.to_path_buf();
+	pub(crate) async fn resolve(&self, identity: &NpmIdentity, node_dir: Option<&Path>, env: &BTreeMap<String, String>) -> Result<NpmLock, NpmError> {
 		let identity = identity.clone();
-		let task = tokio::task::spawn_blocking(move || _resolve(&identity, &node_dir));
+		let node_dir = node_dir.ok_or(NpmError::MissingNode)?.to_path_buf();
+		let env = env.clone();
+		let task = tokio::task::spawn_blocking(move || _resolve(&identity, &node_dir, &env));
 		task.await.unwrap_or_else(|error| Err(io::Error::other(error).into()))
 	}
 
 	pub(crate) async fn install_packages(
 		&self,
-		tools: &[(&LockedTool, Option<PathBuf>)],
+		tools: &[(&LockedTool, Option<PathBuf>, &BTreeMap<String, String>)],
 		target: LockTarget,
 		semaphore: &Arc<Semaphore>,
 		tools_dir: &Path,
 		progress: NpmProgressFn,
 	) -> Vec<Result<(), NpmError>> {
 		let mut handles = Vec::with_capacity(tools.len());
-		for (index, (tool, node_dir)) in tools.iter().enumerate() {
+		for (index, (tool, node_dir, env)) in tools.iter().enumerate() {
 			let LockedTool::Npm(lock) = tool else {
 				unreachable!("only npm entries are installed with npm");
 			};
 			let permit = Arc::clone(semaphore).acquire_owned().await;
 			let lock = lock.clone();
 			let node_dir = node_dir.clone();
+			let env = (*env).clone();
 			let install_dir = tools_dir.join(tool.install_path(target));
 			let progress = Arc::clone(&progress);
 			handles.push(tokio::task::spawn_blocking(move || {
 				let result = match permit {
-					Ok(_permit) => _install(&lock, node_dir.as_deref(), &install_dir, target, index, &progress),
+					Ok(_permit) => _install(&lock, node_dir.as_deref(), &env, &install_dir, target, index, &progress),
 					Err(error) => Err(io::Error::other(error).into()),
 				};
 				progress(NpmProgress {
@@ -68,8 +72,8 @@ impl NpmBackend {
 	}
 }
 
-fn _resolve(identity: &NpmIdentity, node_dir: &Path) -> Result<NpmLock, NpmError> {
-	let mut npm = _npm(node_dir)?;
+fn _resolve(identity: &NpmIdentity, node_dir: &Path, env: &BTreeMap<String, String>) -> Result<NpmLock, NpmError> {
+	let mut npm = _npm(node_dir, env)?;
 	let temp_dir = tempfile::tempdir()?;
 	let package = json!({ "dependencies": { (identity.name.as_str()): identity.requested.to_string() } });
 	std::fs::write(temp_dir.path().join("package.json"), package.to_string())?;
@@ -113,8 +117,16 @@ fn _resolve(identity: &NpmIdentity, node_dir: &Path) -> Result<NpmLock, NpmError
 	})
 }
 
-fn _install(lock: &NpmLock, node_dir: Option<&Path>, install_dir: &Path, target: LockTarget, index: usize, progress: &NpmProgressFn) -> Result<(), NpmError> {
-	let mut npm = _npm(node_dir.ok_or(NpmError::MissingNode)?)?;
+fn _install(
+	lock: &NpmLock,
+	node_dir: Option<&Path>,
+	env: &BTreeMap<String, String>,
+	install_dir: &Path,
+	target: LockTarget,
+	index: usize,
+	progress: &NpmProgressFn,
+) -> Result<(), NpmError> {
+	let mut npm = _npm(node_dir.ok_or(NpmError::MissingNode)?, env)?;
 	// an existing install_dir counts as installed, so it is only created by the rename at the end
 	let temp_dir = install_dir.with_added_extension("tmp");
 	if temp_dir.exists() {
@@ -142,13 +154,18 @@ fn _install(lock: &NpmLock, node_dir: Option<&Path>, install_dir: &Path, target:
 		"--include=peer",        // overrides omit=peer in npmrc, tools can fail without required peers
 		"--no-legacy-peer-deps", // overrides legacy-peer-deps=true in npmrc, which skips required peers
 		"--bin-links",           // overrides bin-links=false in npmrc, which skips node_modules/.bin
-		"--ignore-scripts",
 		"--no-audit",
 		"--no-update-notifier",
 		"--no-color", // overrides color=always in npmrc, colored lines cannot be parsed
 		"--loglevel=error",
 		"--timing", // prints a line for each installed package
 	]);
+	if lock.identity.allow_scripts {
+		// npm 12 blocks install scripts without the second flag, older versions ignore it
+		npm.args(["--no-ignore-scripts", "--dangerously-allow-all-scripts"]);
+	} else {
+		npm.arg("--ignore-scripts");
+	}
 	// npm never reports bundled packages, and newer versions skip packages for other platforms
 	let platform = NpmPlatform::from_lock_target(target);
 	let mut pending: HashSet<&str> = HashSet::new();
@@ -215,11 +232,11 @@ fn _run_npm_ci(npm: &mut Command, mut on_package: impl FnMut(&str)) -> Result<()
 	Ok(())
 }
 
-fn _npm(node_dir: &Path) -> Result<Command, NpmError> {
-	let (node, lib_dir) = if cfg!(windows) {
-		(node_dir.join("node.exe"), node_dir.to_path_buf())
+fn _npm(node_dir: &Path, env: &BTreeMap<String, String>) -> Result<Command, NpmError> {
+	let (bin_dir, lib_dir) = if cfg!(windows) {
+		(node_dir.to_path_buf(), node_dir.to_path_buf())
 	} else {
-		(node_dir.join("bin").join("node"), node_dir.join("lib"))
+		(node_dir.join("bin"), node_dir.join("lib"))
 	};
 	let npm_dir = lib_dir.join("node_modules").join("npm");
 	let npm_cli = npm_dir.join("bin").join("npm-cli.js");
@@ -232,8 +249,15 @@ fn _npm(node_dir: &Path) -> Result<Command, NpmError> {
 	if tag_version(version).is_none_or(|version| version.major < 9) {
 		return Err(NpmError::UnsupportedNpm(version.to_owned()));
 	}
-	let mut command = Command::new(node);
-	command.arg(npm_cli);
+	let mut command = Command::new(bin_dir.join(format!("node{EXE_SUFFIX}")));
+	// install scripts look up node in PATH, npm does not add it
+	let mut paths = vec![bin_dir];
+	// a PATH from the config replaces the inherited one
+	if let Some(existing) = env.get("PATH").map(OsString::from).or_else(|| std::env::var_os("PATH")) {
+		paths.extend(std::env::split_paths(&existing));
+	}
+	let path = std::env::join_paths(paths).map_err(io::Error::other)?;
+	command.arg(npm_cli).envs(env).env("PATH", path);
 	Ok(command)
 }
 
@@ -245,13 +269,13 @@ struct NpmPackageLock {
 	packages: BTreeMap<String, NpmPackage>, // missing in version 1
 }
 
-// the same version can have different dependencies so the folder name includes their hash
-pub(crate) fn install_path(name: &str, version: &str, packages: &BTreeMap<String, NpmPackage>) -> PathBuf {
-	let name = name.trim_start_matches('@').to_ascii_lowercase().replace(['-', '.', '/'], "_");
-	let packages = serde_json::to_vec(packages).expect("npm packages have string keys");
-	let digest = Sha256::digest(packages);
+// dependencies and allow_scripts can differ at the same version so the folder name includes a hash
+pub(crate) fn install_path(lock: &NpmLock) -> PathBuf {
+	let name = lock.identity.name.trim_start_matches('@').to_ascii_lowercase().replace(['-', '.', '/'], "_");
+	let content = serde_json::to_vec(&(lock.identity.allow_scripts, &lock.npm_packages)).expect("npm packages have string keys");
+	let digest = Sha256::digest(content);
 	let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-	PathBuf::from(format!("npm_{name}")).join(format!("{}-{hash}", tag_component(version)))
+	PathBuf::from(format!("npm_{name}")).join(format!("{}-{hash}", tag_component(&lock.version)))
 }
 
 pub(crate) fn search_paths() -> Vec<PathBuf> {
