@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
+use crate::backend::npm::{self, NpmBackend};
 use crate::backend::python::{PythonBackend, PythonOptions};
 use crate::backend::rust::{self, RustBackend, RustOptions};
 use crate::config::loader::{self, ConfigFile, ConfigScope};
@@ -119,8 +120,10 @@ impl InstallSession {
 			Vec::new()
 		} else {
 			let mut cache = ResolutionCache::load(&self.data_dir, &identities);
+			let node_dirs = unpinned.iter().map(|(_, tool_requests)| self._node_dir(&tool_requests[0].lock_path)).collect();
 			let (list, sink) = _progress_list(&identities);
-			let resolved = self.runtime.block_on(resolve_parallel(identities, &mut cache, self.http.clone(), sink))?;
+			let resolving = resolve_parallel(identities, node_dirs, &mut cache, self.http.clone(), sink);
+			let resolved = self.runtime.block_on(resolving)?;
 			drop(list);
 			// print after the progress clears so a redraw cannot erase the warning
 			if let Err(error) = cache.flush() {
@@ -196,6 +199,19 @@ impl InstallSession {
 		messages.extend(generate_err.map(|error| error.to_string()));
 		if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
 	}
+
+	// finds node in the lock at lock_path, then in parent config locks, then in system locks
+	fn _node_dir(&self, lock_path: &Path) -> Option<PathBuf> {
+		let node = self
+			.configs
+			.iter()
+			.filter(|config| config.scope != ConfigScope::Registered)
+			.skip_while(|config| config.lock_path != lock_path)
+			.filter_map(|config| self.locks.get(&config.lock_path))
+			.flat_map(|lock| &lock.tools)
+			.find(|tool| matches!(tool, LockedTool::Node(_)))?;
+		Some(self.tools_dir.join(node.install_path(self.target)))
+	}
 }
 
 fn _unpinned_requests<'a>(locks: &Locks, selected: &[&'a ToolRequest]) -> Vec<(Identity, Vec<&'a ToolRequest>)> {
@@ -208,9 +224,10 @@ fn _unpinned_requests<'a>(locks: &Locks, selected: &[&'a ToolRequest]) -> Vec<(I
 			continue;
 		}
 		// group by identity so a tool requested by several configs resolves once
+		// npm tools are not grouped because each config can use a different node
 		match index.get(&identity) {
-			Some(&index) => unpinned[index].1.push(request),
-			None => {
+			Some(&index) if !matches!(identity, Identity::Npm(_)) => unpinned[index].1.push(request),
+			_ => {
 				index.insert(identity.clone(), unpinned.len());
 				unpinned.push((identity, vec![request]));
 			}
@@ -221,6 +238,7 @@ fn _unpinned_requests<'a>(locks: &Locks, selected: &[&'a ToolRequest]) -> Vec<(I
 
 async fn resolve_parallel(
 	identities: Vec<Identity>,
+	node_dirs: Vec<Option<PathBuf>>,
 	cache: &mut ResolutionCache,
 	http: Client,
 	progress: ResolveProgressFn,
@@ -231,9 +249,10 @@ async fn resolve_parallel(
 	let github_options = Arc::new(GithubOptions::from_process());
 	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()?));
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()?));
+	let npm_backend = NpmBackend;
 	let python_backend = Arc::new(PythonBackend::new(http.clone(), PythonOptions::from_process()?));
 	let rust_backend = Arc::new(RustBackend::new(http.clone(), RustOptions::from_process()?));
-	for (index, identity) in identities.into_iter().enumerate() {
+	for (index, (identity, node_dir)) in identities.into_iter().zip(node_dirs).enumerate() {
 		if let Some(resolution) = cache.get(&identity) {
 			// a cache hit starts and finishes at once
 			progress(ResolveProgress {
@@ -273,7 +292,11 @@ async fn resolve_parallel(
 					}
 					Identity::Java(identity) => java_backend.resolve(identity).await.map(LockedTool::Java).map_err(Error::from),
 					Identity::Node(identity) => node_backend.resolve(identity).await.map(LockedTool::Node).map_err(Error::from),
-					Identity::Npm(_) => Err("npm tools cannot be resolved yet".into()),
+					Identity::Npm(identity) => npm_backend
+						.resolve(identity, node_dir.as_deref())
+						.await
+						.map(LockedTool::Npm)
+						.map_err(Error::from),
 					Identity::Python(identity) => python_backend.resolve(identity).await.map(LockedTool::Python).map_err(Error::from),
 					Identity::Rust(identity) => rust_backend.resolve(identity).await.map(LockedTool::Rust).map_err(Error::from),
 				},
@@ -382,7 +405,26 @@ async fn _install<'a>(
 			)
 			.await
 		}
-		Installer::Npm => tools.iter().map(|_| Err("npm tools cannot be installed yet".into())).collect(),
+		Installer::Npm => {
+			let progress: npm::NpmProgressFn = Arc::new(move |event| {
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					component: None,
+					stage: progress::Stage::Install,
+					subject: String::new(),
+					done: 0,
+					total: 0,
+					finished: event.finished,
+				})
+			});
+			let tools: Vec<(&LockedTool, Option<PathBuf>)> = tools.iter().map(|&(lock_path, tool)| (tool, session._node_dir(lock_path))).collect();
+			NpmBackend
+				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
+				.await
+				.into_iter()
+				.map(|result| result.map_err(Into::into))
+				.collect()
+		}
 		Installer::Rustup => {
 			let options = match RustOptions::from_process() {
 				Ok(options) => options,
@@ -597,7 +639,7 @@ mod resolve_tests {
 		cache.flush().unwrap();
 		let mut cache = ResolutionCache::load(data_dir.path(), &identities);
 		let (progress, events) = progress_events();
-		let resolved = resolve_parallel(identities, &mut cache, http(), progress).await.unwrap();
+		let resolved = resolve_parallel(identities, vec![None; 3], &mut cache, http(), progress).await.unwrap();
 		cache.flush().unwrap();
 		let checksum = |index: usize| {
 			let Ok(LockedTool::Github(lock)) = &resolved[index] else {

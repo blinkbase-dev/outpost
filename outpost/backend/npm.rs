@@ -1,10 +1,187 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::sync::Arc;
+use std::{fmt, io};
 
+use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 use super::github::tag_component;
-use crate::tools::lock::NpmPackage;
+use crate::tools::lock::{LockTarget, LockedTool, NpmLock, NpmPackage};
+use crate::tools::tool_spec::NpmIdentity;
+use crate::tools::version::tag_version;
+
+#[derive(Clone, Copy)]
+pub(crate) struct NpmBackend;
+
+impl NpmBackend {
+	pub(crate) async fn resolve(&self, identity: &NpmIdentity, node_dir: Option<&Path>) -> Result<NpmLock, NpmError> {
+		let node_dir = node_dir.ok_or(NpmError::MissingNode)?.to_path_buf();
+		let identity = identity.clone();
+		let task = tokio::task::spawn_blocking(move || _resolve(&identity, &node_dir));
+		task.await.unwrap_or_else(|error| Err(io::Error::other(error).into()))
+	}
+
+	pub(crate) async fn install_packages(
+		&self,
+		tools: &[(&LockedTool, Option<PathBuf>)],
+		target: LockTarget,
+		semaphore: &Arc<Semaphore>,
+		tools_dir: &Path,
+		progress: NpmProgressFn,
+	) -> Vec<Result<(), NpmError>> {
+		let mut handles = Vec::with_capacity(tools.len());
+		for (index, (tool, node_dir)) in tools.iter().enumerate() {
+			let LockedTool::Npm(lock) = tool else {
+				unreachable!("only npm entries are installed with npm");
+			};
+			let permit = Arc::clone(semaphore).acquire_owned().await;
+			let lock = lock.clone();
+			let node_dir = node_dir.clone();
+			let install_dir = tools_dir.join(tool.install_path(target));
+			let progress = Arc::clone(&progress);
+			handles.push(tokio::task::spawn_blocking(move || {
+				progress(NpmProgress { index, finished: false });
+				let result = match permit {
+					Ok(_permit) => _install(&lock, node_dir.as_deref(), &install_dir),
+					Err(error) => Err(io::Error::other(error).into()),
+				};
+				progress(NpmProgress { index, finished: true });
+				result
+			}));
+		}
+		// results keep spawn order so they zip with the tools
+		let mut results = Vec::with_capacity(handles.len());
+		for handle in handles {
+			results.push(handle.await.unwrap_or_else(|error| Err(io::Error::other(error).into())));
+		}
+		results
+	}
+}
+
+fn _resolve(identity: &NpmIdentity, node_dir: &Path) -> Result<NpmLock, NpmError> {
+	let mut npm = _npm(node_dir)?;
+	let temp_dir = tempfile::tempdir()?;
+	let package = json!({ "dependencies": { (identity.name.as_str()): identity.requested.to_string() } });
+	std::fs::write(temp_dir.path().join("package.json"), package.to_string())?;
+	npm.current_dir(temp_dir.path()).args([
+		"install",
+		"--package-lock-only",
+		"--save",      // overrides save=false in npmrc, which prevents npm from writing the lock
+		"--no-global", // overrides global=true in npmrc, global installs cannot have a lock
+		"--lockfile-version=3",
+		"--omit-lockfile-registry-resolved",
+		"--install-strategy=shallow",
+		"--no-legacy-peer-deps", // overrides legacy-peer-deps=true in npmrc, which skips required peers
+		"--ignore-scripts",
+		"--no-audit",
+		"--no-update-notifier",
+		"--loglevel=error",
+	]);
+	let output = npm.output()?;
+	if !output.status.success() {
+		return Err(NpmError::Resolve {
+			status: output.status,
+			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+		});
+	}
+	let lock: NpmPackageLock = serde_json::from_slice(&std::fs::read(temp_dir.path().join("package-lock.json"))?)?;
+	if lock.lockfile_version != 3 {
+		return Err(NpmError::UnsupportedLockfileVersion(lock.lockfile_version));
+	}
+	let mut npm_packages = lock.packages;
+	// the root entry is the package.json written above
+	npm_packages.remove("");
+	let version = npm_packages
+		.get(&format!("node_modules/{}", identity.name))
+		.and_then(|package| package.version.clone())
+		.ok_or(NpmError::MissingVersion)?;
+	Ok(NpmLock {
+		identity: identity.clone(),
+		version,
+		lockfile_version: lock.lockfile_version,
+		npm_packages,
+	})
+}
+
+fn _install(lock: &NpmLock, node_dir: Option<&Path>, install_dir: &Path) -> Result<(), NpmError> {
+	let mut npm = _npm(node_dir.ok_or(NpmError::MissingNode)?)?;
+	// an existing install_dir counts as installed, so it is only created by the rename at the end
+	let temp_dir = install_dir.with_added_extension("tmp");
+	if temp_dir.exists() {
+		std::fs::remove_dir_all(&temp_dir)?;
+	}
+	std::fs::create_dir_all(&temp_dir)?;
+	// clear the bins of required peers in package-lock.json, otherwise npm adds them to .bin
+	let tool_path = format!("node_modules/{}", lock.identity.name);
+	let mut npm_packages = lock.npm_packages.clone();
+	for (path, package) in &mut npm_packages {
+		if *path != tool_path && !path.contains("/node_modules/") {
+			// npm adds only the bins of top-level packages to node_modules/.bin
+			package.bin.clear();
+		}
+	}
+	let package = json!({ "dependencies": { (lock.identity.name.as_str()): lock.version } });
+	let package_lock = json!({ "lockfileVersion": lock.lockfile_version, "packages": npm_packages });
+	std::fs::write(temp_dir.join("package.json"), package.to_string())?;
+	std::fs::write(temp_dir.join("package-lock.json"), package_lock.to_string())?;
+	npm.current_dir(&temp_dir).args([
+		"ci",
+		"--no-global", // overrides global=true in npmrc
+		"--install-strategy=shallow",
+		"--include=optional",    // overrides omit=optional in npmrc, native binaries are often optional
+		"--include=peer",        // overrides omit=peer in npmrc, tools can fail without required peers
+		"--no-legacy-peer-deps", // overrides legacy-peer-deps=true in npmrc, which skips required peers
+		"--bin-links",           // overrides bin-links=false in npmrc, which skips node_modules/.bin
+		"--ignore-scripts",
+		"--no-audit",
+		"--no-update-notifier",
+		"--loglevel=error",
+	]);
+	let output = npm.output()?;
+	if !output.status.success() {
+		let _ = std::fs::remove_dir_all(&temp_dir);
+		return Err(NpmError::Install {
+			status: output.status,
+			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+		});
+	}
+	std::fs::rename(&temp_dir, install_dir)?;
+	Ok(())
+}
+
+fn _npm(node_dir: &Path) -> Result<Command, NpmError> {
+	let (node, lib_dir) = if cfg!(windows) {
+		(node_dir.join("node.exe"), node_dir.to_path_buf())
+	} else {
+		(node_dir.join("bin").join("node"), node_dir.join("lib"))
+	};
+	let npm_dir = lib_dir.join("node_modules").join("npm");
+	let npm_cli = npm_dir.join("bin").join("npm-cli.js");
+	if !npm_cli.is_file() {
+		return Err(NpmError::MissingNpm(npm_cli));
+	}
+	let package: Value = serde_json::from_slice(&std::fs::read(npm_dir.join("package.json"))?)?;
+	let version = package["version"].as_str().unwrap_or_default();
+	// older npm ignores --install-strategy
+	if tag_version(version).is_none_or(|version| version.major < 9) {
+		return Err(NpmError::UnsupportedNpm(version.to_owned()));
+	}
+	let mut command = Command::new(node);
+	command.arg(npm_cli);
+	Ok(command)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NpmPackageLock {
+	lockfile_version: u32,
+	#[serde(default)]
+	packages: BTreeMap<String, NpmPackage>, // missing in version 1
+}
 
 // the same version can have different dependencies so the folder name includes their hash
 pub(crate) fn install_path(name: &str, version: &str, packages: &BTreeMap<String, NpmPackage>) -> PathBuf {
@@ -17,4 +194,70 @@ pub(crate) fn install_path(name: &str, version: &str, packages: &BTreeMap<String
 
 pub(crate) fn search_paths() -> Vec<PathBuf> {
 	vec![PathBuf::from("node_modules").join(".bin")]
+}
+
+pub(crate) type NpmProgressFn = Arc<dyn Fn(NpmProgress) + Send + Sync>;
+
+pub(crate) struct NpmProgress {
+	pub(crate) index: usize,
+	pub(crate) finished: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum NpmError {
+	Io(io::Error),
+	Parse(serde_json::Error),
+	MissingNode,
+	MissingNpm(PathBuf),
+	UnsupportedNpm(String),
+	MissingVersion,
+	UnsupportedLockfileVersion(u32),
+	Resolve { status: ExitStatus, stderr: String },
+	Install { status: ExitStatus, stderr: String },
+}
+
+impl From<io::Error> for NpmError {
+	fn from(error: io::Error) -> Self {
+		Self::Io(error)
+	}
+}
+
+impl From<serde_json::Error> for NpmError {
+	fn from(error: serde_json::Error) -> Self {
+		Self::Parse(error)
+	}
+}
+
+impl fmt::Display for NpmError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Io(error) => write!(f, "npm io failed:\n{error}"),
+			Self::Parse(error) => write!(f, "npm json failed:\n{error}"),
+			Self::MissingNode => write!(f, "npm tools need node, add 'core:node' to the config"),
+			Self::MissingNpm(path) => write!(f, "npm not found at '{}'", path.display()),
+			Self::UnsupportedNpm(version) => write!(f, "unsupported npm version '{version}', expected 9 or newer, update 'core:node'"),
+			Self::MissingVersion => write!(f, "package-lock.json has no version for this package"),
+			Self::UnsupportedLockfileVersion(version) => write!(f, "unsupported package-lock.json version {version}, expected 3"),
+			Self::Resolve { status, stderr } if stderr.is_empty() => write!(f, "npm install --package-lock-only failed with {status}"),
+			Self::Resolve { status, stderr } => write!(f, "npm install --package-lock-only failed with {status}:\n{stderr}"),
+			Self::Install { status, stderr } if stderr.is_empty() => write!(f, "npm ci failed with {status}"),
+			Self::Install { status, stderr } => write!(f, "npm ci failed with {status}:\n{stderr}"),
+		}
+	}
+}
+
+impl std::error::Error for NpmError {
+	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+		match self {
+			Self::Io(error) => Some(error),
+			Self::Parse(error) => Some(error),
+			Self::MissingNode => None,
+			Self::MissingNpm(_) => None,
+			Self::UnsupportedNpm(_) => None,
+			Self::MissingVersion => None,
+			Self::UnsupportedLockfileVersion(_) => None,
+			Self::Resolve { .. } => None,
+			Self::Install { .. } => None,
+		}
+	}
 }
