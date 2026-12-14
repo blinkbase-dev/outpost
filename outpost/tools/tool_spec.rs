@@ -412,6 +412,7 @@ mod tests {
 			"owner/repo@1",
 			"gitlab:owner/repo@1",
 			"core:ruby@1",
+			"npm:@scope@1",
 			"github:owner/repo@",
 			"core:node@=",
 			"core:node@lts-20",
@@ -420,6 +421,7 @@ mod tests {
 			_key_error("owner/repo@1", ToolKeyError::MissingBackend),
 			_key_error("gitlab:owner/repo@1", ToolKeyError::UnsupportedBackend("gitlab".to_owned())),
 			_key_error("core:ruby@1", ToolKeyError::UnsupportedCoreTool("ruby".to_owned())),
+			_key_error("npm:@scope@1", ToolKeyError::InvalidNpmName),
 			_version_error("github:owner/repo@", ParseVersionError::EmptyVersion),
 			_version_error("core:node@=", ParseVersionError::EmptyVersion),
 			_version_error("core:node@lts-20", ParseVersionError::UnexpectedLane),
@@ -550,6 +552,26 @@ mod java_tests {
 		for spec in ["core:java@21", "core:java@temurin", "core:java@openjdk-21"] {
 			assert_eq!(ToolSpec::parse(spec), Err(_version_error(spec, ParseVersionError::InvalidDistribution)), "{spec}");
 		}
+	}
+}
+
+#[cfg(test)]
+mod npm_tests {
+	use super::*;
+
+	fn _spec(name: &str, version: Option<&str>) -> ToolSpec {
+		ToolSpec::Npm(NpmSpec {
+			name: name.to_owned(),
+			version: version.map(Version::parse),
+		})
+	}
+
+	#[test]
+	fn parses_npm_specs() {
+		assert_eq!(ToolSpec::parse("npm:tool@1").unwrap(), _spec("tool", Some("1")));
+		assert_eq!(ToolSpec::parse("npm:tool@latest-10").unwrap(), _spec("tool", Some("latest-10")));
+		assert_eq!(ToolSpec::parse("npm:@scope/tool").unwrap(), _spec("@scope/tool", None));
+		assert_eq!(ToolSpec::parse("npm:@scope/tool@1").unwrap(), _spec("@scope/tool", Some("1")));
 	}
 }
 

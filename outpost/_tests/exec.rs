@@ -286,6 +286,10 @@ mod npm {
 		"core:node" = "24"
 		"npm:tool" = "1.0.0"
 		"#};
+		let base_without_node = indoc! {r#"
+		[tools]
+		"npm:tool" = "1.0.0"
+		"#};
 		let dev = indoc! {r#"
 		[tools]
 		"core:node" = "26"
@@ -318,7 +322,7 @@ mod npm {
 		version = "v26.1.0"
 		"#};
 		let fixture = Fixture::new(base).with_lock(lock).with_env("dev", dev).with_env_lock("dev", dev_lock);
-		fixture.write_script("core_node/24.1.0", &_binary("node"), "echo node 24", "echo node 24");
+		let base_node = fixture.write_script("core_node/24.1.0", &_binary("node"), "echo node 24", "echo node 24");
 		fixture.write_script("core_node/26.1.0", &_binary("node"), "echo node 26", "echo node 26");
 		let tool = format!("node_modules/.bin/{}", _binary("tool"));
 		fixture.write_script("npm_tool/1.0.0_0f561464", &tool, "node", "call node");
@@ -331,6 +335,20 @@ mod npm {
 			let stderr = String::from_utf8(output.stderr).unwrap();
 			assert!(output.status.success(), "{args:?}:\n{stderr}");
 			assert!(stdout.contains("node 24"), "{args:?}:\n{stdout}");
+		}
+		// node from the dev config must not run the tool when the base config has none
+		std::fs::remove_file(base_node).unwrap();
+		#[rustfmt::skip]
+		let cases = [
+			(base, &["exec", "npm:tool", "--", "tool"][..], "'core:node@24' is not installed"),
+			(base_without_node, &["exec", "--", "tool"], "npm tools need node, add 'core:node' to the config"),
+		];
+		for (config, args, error) in cases {
+			std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
+			let output = fixture.run(OP, args, &[DEV]);
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert_eq!(output.status.code(), Some(1), "{args:?}:\n{stderr}");
+			assert!(stderr.contains(error), "{args:?}:\n{stderr}");
 		}
 	}
 }

@@ -384,3 +384,25 @@ impl std::error::Error for NpmError {
 		}
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn skips_packages_for_other_platforms() {
+		#[rustfmt::skip]
+		let cases = [
+			(json!({ "os": "linux" }), LockTarget::X86_64LinuxGnu, LockTarget::X86_64Macos),
+			(json!({ "os": ["!win32"] }), LockTarget::X86_64Macos, LockTarget::X86_64WindowsMsvc),
+			(json!({ "os": ["darwin"], "cpu": ["arm64"] }), LockTarget::Aarch64Macos, LockTarget::X86_64Macos),
+			(json!({ "cpu": ["x64"], "libc": ["glibc"] }), LockTarget::X86_64LinuxGnu, LockTarget::X86_64LinuxMusl),
+			(json!({ "cpu": ["arm64"], "libc": ["musl"] }), LockTarget::Aarch64LinuxMusl, LockTarget::Aarch64LinuxGnu),
+		];
+		for (package, supported, unsupported) in cases {
+			let npm_package: NpmPackage = serde_json::from_value(package.clone()).unwrap();
+			assert!(NpmPlatform::from_lock_target(supported).supports(&npm_package), "{package}");
+			assert!(!NpmPlatform::from_lock_target(unsupported).supports(&npm_package), "{package}");
+		}
+	}
+}
