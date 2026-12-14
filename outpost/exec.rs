@@ -4,10 +4,12 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
 
-use crate::config::state::ShimEntry;
+use crate::backend::npm::NpmError;
+use crate::config::state::{ShimEntry, State};
 use crate::config::{locate, state};
 use crate::tools::candidates;
 use crate::tools::lock::{self, LockTarget};
+use crate::tools::tool_request::{RequestedTool, ToolRequest};
 use crate::tools::tool_spec::{Identity, ToolSpec};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -88,15 +90,16 @@ fn exec_tool(tool: &OsStr, command: Vec<OsString>) -> Result<i32, Error> {
 	// the backend env is set last so config env cannot move the tool away from its install
 	let mut env = request.env.clone();
 	env.extend(locked.backend_env(&install_dir));
-	Ok(candidates::run(path, command, &env)?)
+	let node_bin_dir = _node_bin_dir(request, &requests, &state, tools_dir)?;
+	Ok(candidates::run(path, command, &env, node_bin_dir)?)
 }
 
 fn exec_shim(shim: &OsStr, args: &[OsString]) -> Result<i32, Error> {
-	let (path, env) = resolve_shim(shim)?;
-	Ok(candidates::run(&path, args, &env)?)
+	let shim = resolve_shim(shim)?;
+	Ok(candidates::run(&shim.path, args, &shim.env, shim.node_bin_dir?)?)
 }
 
-pub(crate) fn resolve_shim(shim_name: &OsStr) -> Result<(PathBuf, BTreeMap<String, String>), Error> {
+pub(crate) fn resolve_shim(shim_name: &OsStr) -> Result<ResolvedShim, Error> {
 	let cwd = std::env::current_dir()?;
 	let paths = locate::locate(&cwd)?;
 	let data_dir = paths.data_dir.as_deref().ok_or("no data directory")?;
@@ -139,7 +142,11 @@ pub(crate) fn resolve_shim(shim_name: &OsStr) -> Result<(PathBuf, BTreeMap<Strin
 		// the backend env is set last so config env cannot move the tool away from its install
 		let mut env = request.env.clone();
 		env.extend(shim.backend_env(&tools_dir.join(install_path)));
-		return Ok((path, env));
+		return Ok(ResolvedShim {
+			path,
+			env,
+			node_bin_dir: _node_bin_dir(request, &requests, &state, tools_dir),
+		});
 	}
 	let mut message = format!("'{name}' is provided by tools that the current config does not request:");
 	for shim in shims {
@@ -166,6 +173,37 @@ fn _shim_name(shim: &OsStr) -> Result<String, Error> {
 fn _shim_name(shim: &OsStr) -> Result<String, Error> {
 	let name = Path::new(shim).file_name().and_then(OsStr::to_str).ok_or("invalid shim name")?;
 	Ok(name.to_owned())
+}
+
+// finds node in the config that requests the tool, then in parent configs, then in system configs
+fn _node_bin_dir(request: &ToolRequest, requests: &[ToolRequest], state: &State, tools_dir: &Path) -> Result<Option<PathBuf>, Error> {
+	if !matches!(request.tool, RequestedTool::Npm(_)) {
+		return Ok(None);
+	}
+	let node = requests
+		.iter()
+		.skip_while(|other| other.lock_path != request.lock_path)
+		.find(|other| matches!(other.tool, RequestedTool::Node(_)))
+		.ok_or(NpmError::MissingNode)?;
+	let identity = node.tool.identity();
+	// take the install path from the node shim to avoid reading the lock
+	let shims = state.shims.get("node").map(Vec::as_slice).unwrap_or_default();
+	if let Some(shim) = shims.iter().find(|shim| shim.identity() == identity) {
+		let binary = shim.install_path().join(shim.binary());
+		let path = tools_dir.join(&binary);
+		if binary.components().all(|component| matches!(component, Component::Normal(_))) && path.is_file() {
+			return Ok(path.parent().map(Path::to_path_buf));
+		}
+	}
+	let config_path = node.config_path.display();
+	let message = format!("'{identity}' is not installed\n  from {config_path}\nrun 'op install' to install it");
+	Err(message.into())
+}
+
+pub(crate) struct ResolvedShim {
+	pub(crate) path: PathBuf,
+	env: BTreeMap<String, String>,
+	node_bin_dir: Result<Option<PathBuf>, Error>, // op which works without node, so only exec returns this error
 }
 
 #[derive(Args)]

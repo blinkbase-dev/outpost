@@ -198,7 +198,12 @@ fn _is_executable(_metadata: &fs::Metadata) -> bool {
 	true
 }
 
-pub(crate) fn run(path: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>, env: &BTreeMap<String, String>) -> io::Result<i32> {
+pub(crate) fn run(
+	path: &Path,
+	args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+	env: &BTreeMap<String, String>,
+	prepend_path: Option<PathBuf>,
+) -> io::Result<i32> {
 	let mut command = Command::new(path);
 	#[cfg(windows)]
 	if path
@@ -217,6 +222,7 @@ pub(crate) fn run(path: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>
 	// let the program find sibling binaries
 	if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
 		let mut paths = vec![parent.to_path_buf()];
+		paths.extend(prepend_path);
 		// a PATH from the config replaces the inherited one
 		if let Some(existing) = env.get("PATH").map(OsString::from).or_else(|| std::env::var_os("PATH")) {
 			paths.extend(std::env::split_paths(&existing));
