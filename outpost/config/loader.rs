@@ -110,6 +110,10 @@ impl Config {
 					toml::Value::String(version) => NodeOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
+				ToolKey::Npm { .. } => ToolOptions::Npm(match value {
+					toml::Value::String(version) => NpmOptionsTable { version, ..Default::default() },
+					table => table.try_into().map_err(invalid)?,
+				}),
 				ToolKey::Python { .. } => ToolOptions::Python(match value {
 					toml::Value::String(version) => PythonOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
@@ -145,6 +149,7 @@ pub(crate) enum ToolOptions {
 	Github(GithubOptionsTable),
 	Java(JavaOptionsTable),
 	Node(NodeOptionsTable),
+	Npm(NpmOptionsTable),
 	Python(PythonOptionsTable),
 	Rust(RustOptionsTable),
 }
@@ -155,6 +160,7 @@ impl ToolOptions {
 			Self::Github(table) => table.env.as_ref(),
 			Self::Java(table) => table.env.as_ref(),
 			Self::Node(table) => table.env.as_ref(),
+			Self::Npm(table) => table.env.as_ref(),
 			Self::Python(table) => table.env.as_ref(),
 			Self::Rust(table) => table.env.as_ref(),
 		}
@@ -190,6 +196,16 @@ pub(crate) struct JavaOptionsTable {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NodeOptionsTable {
+	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NpmOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
@@ -286,6 +302,7 @@ mod tests {
 			ToolOptions::Github(table) => &table.version,
 			ToolOptions::Java(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,
+			ToolOptions::Npm(table) => &table.version,
 			ToolOptions::Python(table) => &table.version,
 			ToolOptions::Rust(table) => &table.version,
 		}

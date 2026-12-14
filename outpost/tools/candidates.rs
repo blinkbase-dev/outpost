@@ -339,6 +339,7 @@ mod tests {
 				RequestedTool::Github(req) => req.identity.full_name.as_str(),
 				RequestedTool::Java(_) => "core:java",
 				RequestedTool::Node(_) => "core:node",
+				RequestedTool::Npm(req) => req.identity.name.as_str(),
 				RequestedTool::Python(_) => "core:python",
 				RequestedTool::Rust(_) => "core:rust",
 			})

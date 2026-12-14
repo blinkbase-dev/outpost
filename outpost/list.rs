@@ -34,6 +34,7 @@ pub(crate) fn list() -> Result<(), Error> {
 				String::new(),
 			),
 			Identity::Node(identity) => ("core:node".to_owned(), identity.requested.to_string(), String::new()),
+			Identity::Npm(identity) => (format!("npm:{}", identity.name), identity.requested.to_string(), String::new()),
 			Identity::Python(identity) => (
 				python::display_name(identity.variant, None, identity.x86_64_level),
 				identity.requested.to_string(),
@@ -65,6 +66,7 @@ pub(crate) fn list() -> Result<(), Error> {
 			),
 			LockedTool::Java(lock) => ("core:java".to_owned(), format!("{}-{}", lock.identity.distribution, lock.version), String::new()),
 			LockedTool::Node(lock) => ("core:node".to_owned(), lock.version.clone(), String::new()),
+			LockedTool::Npm(lock) => (format!("npm:{}", lock.identity.name), lock.version.clone(), String::new()),
 			LockedTool::Python(lock) => (
 				python::display_name(lock.identity.variant, None, lock.identity.x86_64_level),
 				lock.version.clone(),

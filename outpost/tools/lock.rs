@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
+use std::ops::Not;
 use std::path::{Component, Path, PathBuf};
 
 use percent_encoding::percent_decode_str;
@@ -14,11 +15,11 @@ use crate::backend::github::GithubOptions;
 use crate::backend::java::{JavaError, TemurinOptions};
 use crate::backend::node::{NodeError, NodeOptions};
 use crate::backend::python::{self, PythonError, PythonOptions, PythonX86_64Level};
-use crate::backend::{github, java, node, rust};
+use crate::backend::{github, java, node, npm, rust};
 use crate::config::loader::ConfigFile;
 use crate::config::toml::to_toml_string;
 use crate::tools::archive::ResolvedAsset;
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, PythonIdentity, RustIdentity};
+use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 	match std::fs::read_to_string(path) {
@@ -31,7 +32,7 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 			for tool in &mut lock.tools {
 				match tool {
 					LockedTool::Github(lock) => lock.identity.full_name.make_ascii_lowercase(),
-					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Python(_) | LockedTool::Rust(_) => {}
+					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Rust(_) => {}
 				}
 			}
 			Ok(lock)
@@ -101,10 +102,6 @@ impl Locks {
 			tool_index_by_identity,
 			changed: BTreeSet::new(),
 		}
-	}
-
-	pub(crate) fn lock(&self, path: &PathBuf) -> Option<&Lock> {
-		self.lock_by_path.get(path)
 	}
 
 	pub(crate) fn tool(&self, path: &PathBuf, identity: &Identity) -> Option<&LockedTool> {
@@ -251,7 +248,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 			LockedTool::Java(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Node(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Python(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
-			LockedTool::Rust(_) => Vec::new(),
+			LockedTool::Npm(_) | LockedTool::Rust(_) => Vec::new(),
 		};
 		for &(integrity, targets) in &assets {
 			if targets.is_empty() {
@@ -278,7 +275,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 					.find(|key| !seen.insert(*key))
 					.map(|(target, _)| target)
 			}
-			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Rust(_) => {
+			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Rust(_) => {
 				let mut seen = HashSet::new();
 				assets
 					.iter()
@@ -290,6 +287,14 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 			return Err(LockError::DuplicateTarget {
 				identity: Box::new(identity),
 				target,
+			});
+		}
+		if let LockedTool::Npm(lock) = tool
+			&& lock.lockfile_version != 3
+		{
+			return Err(LockError::UnsupportedLockfileVersion {
+				identity: Box::new(identity),
+				version: lock.lockfile_version,
 			});
 		}
 	}
@@ -327,6 +332,7 @@ pub(crate) enum LockedTool {
 	Github(GithubLock),
 	Java(JavaLock),
 	Node(NodeLock),
+	Npm(NpmLock),
 	Python(PythonLock),
 	Rust(RustLock),
 }
@@ -337,6 +343,7 @@ impl LockedTool {
 			Self::Github(lock) => Identity::Github(lock.identity.clone()),
 			Self::Java(lock) => Identity::Java(lock.identity.clone()),
 			Self::Node(lock) => Identity::Node(lock.identity.clone()),
+			Self::Npm(lock) => Identity::Npm(lock.identity.clone()),
 			Self::Python(lock) => Identity::Python(lock.identity.clone()),
 			Self::Rust(lock) => Identity::Rust(lock.identity.clone()),
 		}
@@ -347,6 +354,7 @@ impl LockedTool {
 			Self::Github(lock) => &lock.tag_name,
 			Self::Java(lock) => &lock.version,
 			Self::Node(lock) => &lock.version,
+			Self::Npm(lock) => &lock.version,
 			Self::Python(lock) => &lock.version,
 			Self::Rust(lock) => &lock.version,
 		}
@@ -357,6 +365,7 @@ impl LockedTool {
 			Self::Github(lock) => github::install_path(lock.identity.api_url.as_ref(), &lock.identity.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
+			Self::Npm(lock) => npm::install_path(&lock.identity.name, &lock.version, &lock.npm_packages),
 			Self::Python(lock) => python::install_path(target, lock.identity.variant, lock.identity.x86_64_level, &lock.version, &lock.build),
 			Self::Rust(_) => rust::install_path(),
 		}
@@ -365,6 +374,7 @@ impl LockedTool {
 	pub(crate) fn installer(&self) -> Installer {
 		match self {
 			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => Installer::Archive,
+			Self::Npm(_) => Installer::Npm,
 			Self::Rust(_) => Installer::Rustup,
 		}
 	}
@@ -396,8 +406,8 @@ impl LockedTool {
 				format: asset.format,
 				integrity: asset.integrity,
 			}),
-			// rustup downloads the toolchain so there is nothing to fetch
-			Self::Rust(_) => None,
+			// npm and rustup download their own files so there is nothing to fetch
+			Self::Npm(_) | Self::Rust(_) => None,
 		};
 		asset.ok_or_else(|| LockError::NoAsset {
 			target,
@@ -411,7 +421,7 @@ impl LockedTool {
 			Self::Java(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Node(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Python(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
-			Self::Rust(_) => Vec::new(),
+			Self::Npm(_) | Self::Rust(_) => Vec::new(),
 		}
 	}
 
@@ -425,14 +435,14 @@ impl LockedTool {
 			},
 			Self::Node(lock) => NodeOptions::from_process()?.asset_url_prefix(&lock.version),
 			Self::Python(lock) => PythonOptions::from_process()?.asset_url_prefix(&lock.version, &lock.build),
-			Self::Rust(_) => return Ok(None),
+			Self::Npm(_) | Self::Rust(_) => return Ok(None),
 		};
 		Ok(Some(prefix))
 	}
 
 	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
 		match self {
-			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => BTreeMap::new(),
+			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) => BTreeMap::new(),
 			Self::Rust(lock) => rust::env(install_dir, &lock.version),
 		}
 	}
@@ -450,6 +460,7 @@ impl fmt::Display for LockedTool {
 			}
 			Self::Java(lock) => write!(f, "core:java@{}-{}", lock.identity.distribution, lock.version),
 			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
+			Self::Npm(lock) => write!(f, "npm:{}@{}", lock.identity.name, lock.version),
 			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
 			Self::Rust(lock) => write!(f, "core:rust@{}", lock.version),
 		}
@@ -459,6 +470,7 @@ impl fmt::Display for LockedTool {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Installer {
 	Archive,
+	Npm,
 	Rustup,
 }
 
@@ -487,6 +499,15 @@ pub(crate) struct NodeLock {
 	pub(crate) version: String,
 	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
 	pub(crate) assets: Vec<NodeAsset>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct NpmLock {
+	#[serde(flatten)]
+	pub(crate) identity: NpmIdentity,
+	pub(crate) version: String,
+	pub(crate) lockfile_version: u32,
+	pub(crate) npm_packages: BTreeMap<String, NpmPackage>, // keyed by path as in package-lock.json
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -535,6 +556,56 @@ pub(crate) struct NodeAsset {
 	pub(crate) size: u64,
 	pub(crate) format: ArchiveFormat,
 	pub(crate) integrity: String,
+}
+
+// the package-lock.json fields that npm needs to install the same packages again
+#[derive(Clone, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct NpmPackage {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub(crate) name: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub(crate) version: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub(crate) resolved: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub(crate) integrity: Option<String>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub(crate) bundle_dependencies: Vec<String>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub(crate) cpu: Vec<String>,
+	#[serde(skip_serializing_if = "Not::not")]
+	pub(crate) has_install_script: bool,
+	#[serde(skip_serializing_if = "Not::not")]
+	pub(crate) has_shrinkwrap: bool,
+	#[serde(skip_serializing_if = "Not::not")]
+	pub(crate) in_bundle: bool,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub(crate) libc: Vec<String>,
+	#[serde(skip_serializing_if = "Not::not")]
+	pub(crate) optional: bool,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub(crate) os: Vec<String>,
+	#[serde(skip_serializing_if = "Not::not")]
+	pub(crate) peer: bool,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) dependencies: BTreeMap<String, String>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) accept_dependencies: BTreeMap<String, String>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) bin: BTreeMap<String, String>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) optional_dependencies: BTreeMap<String, String>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) peer_dependencies: BTreeMap<String, String>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) peer_dependencies_meta: BTreeMap<String, NpmPeerMeta>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(default)]
+pub(crate) struct NpmPeerMeta {
+	pub(crate) optional: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -675,6 +746,10 @@ pub(crate) enum LockError {
 		identity: Box<Identity>,
 		target: LockTarget,
 	},
+	UnsupportedLockfileVersion {
+		identity: Box<Identity>,
+		version: u32,
+	},
 	InvalidInstallPath(PathBuf),
 	UnexpectedAssetUrl {
 		url: String,
@@ -761,6 +836,7 @@ impl fmt::Display for LockError {
 				write!(f, "invalid integrity '{integrity}' in lock, expected {algorithms}:<hex>")
 			}
 			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
+			Self::UnsupportedLockfileVersion { identity, version } => write!(f, "unsupported npm lockfile version {version} of '{identity}' in lock, expected 3"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
 			Self::UnexpectedAssetUrl {
 				url,
@@ -821,6 +897,7 @@ impl std::error::Error for LockError {
 			Self::MissingTargets(_) => None,
 			Self::InvalidIntegrity(_) => None,
 			Self::DuplicateTarget { .. } => None,
+			Self::UnsupportedLockfileVersion { .. } => None,
 			Self::InvalidInstallPath(_) => None,
 			Self::UnexpectedAssetUrl { .. } => None,
 			Self::ConflictingInstallPath { .. } => None,
@@ -1258,6 +1335,32 @@ mod tests {
 		write(&dir.path().join("outpost.lock"), &lock).unwrap();
 		let text = std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap();
 		assert!(!text.contains("asset"), "{text}");
+	}
+
+	#[test]
+	fn writes_one_line_per_npm_package() {
+		let dir = tempfile::tempdir().unwrap();
+		let text = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "npm"
+		name = "@scope/tool"
+		requested = "2"
+		version = "2.6.1"
+		lockfile_version = 3
+
+		[tool.npm_packages]
+		"node_modules/@scope/tool" = { version = "2.6.1", integrity = "sha512-AA==", bundleDependencies = ["debug", "ms"], dependencies = { debug = "^4.4.0", ms = "^2.1.3", string-width-cjs = "npm:string-width@^4.2.0" }, bin = { tool = "bin/tool" }, optionalDependencies = { "@scope/tool-linux-x64" = "2.6.1" } }
+		"node_modules/@scope/tool/node_modules/@scope/tool-linux-x64" = { version = "2.6.1", integrity = "sha512-BB==", cpu = ["x64"], libc = ["glibc"], optional = true, os = ["linux"] }
+		"node_modules/@scope/tool/node_modules/debug" = { version = "4.4.3", inBundle = true, dependencies = { ms = "^2.1.3" }, peerDependenciesMeta = { supports-color = { optional = true } } }
+		"node_modules/@scope/tool/node_modules/ms" = { version = "2.1.3", inBundle = true }
+		"node_modules/@scope/tool/node_modules/string-width-cjs" = { name = "string-width", version = "4.2.3", integrity = "sha512-CC==" }
+		"#};
+		std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
+		assert_eq!(std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap(), text);
 	}
 
 	#[test]

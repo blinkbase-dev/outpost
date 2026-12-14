@@ -15,14 +15,17 @@ pub(crate) enum ToolSpec {
 	Github(GithubSpec),
 	Java(JavaSpec),
 	Node(NodeSpec),
+	Npm(NpmSpec),
 	Python(PythonSpec),
 	Rust(RustSpec),
 }
 
 impl ToolSpec {
 	pub(crate) fn parse(spec: &str) -> Result<Self, ToolSpecError> {
-		let (key, version) = match spec.split_once('@') {
-			Some((key, version)) => (key, Some(version)),
+		// an npm scope starts with @ so the version follows the next one
+		let start = if spec.starts_with("npm:@") { "npm:@".len() } else { 0 };
+		let (key, version) = match spec[start..].find('@') {
+			Some(index) => (&spec[..start + index], Some(&spec[start + index + 1..])),
 			None => (spec, None),
 		};
 		Ok(match ToolKey::parse(key).map_err(|error| ToolSpecError::Key { spec: spec.to_owned(), error })? {
@@ -54,6 +57,13 @@ impl ToolSpec {
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Node(NodeSpec { version })
 			}
+			ToolKey::Npm { name } => {
+				let version = version
+					.map(parse_whole_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
+				Self::Npm(NpmSpec { name, version })
+			}
 			ToolKey::Python { variant } => {
 				let version = version
 					.map(parse_plain_version)
@@ -63,7 +73,7 @@ impl ToolSpec {
 			}
 			ToolKey::Rust => {
 				let version = version
-					.map(parse_rust_version)
+					.map(parse_whole_version)
 					.transpose()
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Rust(RustSpec { version })
@@ -84,6 +94,7 @@ impl ToolSpec {
 					&& spec.version.as_ref().is_none_or(|version| version == &identity.requested)
 			}
 			(Self::Node(spec), Identity::Node(identity)) => spec.version.as_ref().is_none_or(|version| version == &identity.requested),
+			(Self::Npm(spec), Identity::Npm(identity)) => spec.name == identity.name && spec.version.as_ref().is_none_or(|version| version == &identity.requested),
 			(Self::Python(spec), Identity::Python(identity)) => {
 				spec.variant == identity.variant && spec.version.as_ref().is_none_or(|version| version == &identity.requested)
 			}
@@ -112,6 +123,12 @@ pub(crate) struct NodeSpec {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct NpmSpec {
+	name: String,
+	version: Option<Version>,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct PythonSpec {
 	variant: PythonVariant,
 	version: Option<Version>,
@@ -127,6 +144,7 @@ pub(crate) enum Identity {
 	Github(GithubIdentity),
 	Java(JavaIdentity),
 	Node(NodeIdentity),
+	Npm(NpmIdentity),
 	Python(PythonIdentity),
 	Rust(RustIdentity),
 }
@@ -142,6 +160,7 @@ impl Identity {
 			}
 			Self::Java(_) => "core:java".to_owned(),
 			Self::Node(_) => "core:node".to_owned(),
+			Self::Npm(identity) => format!("npm:{}", identity.name),
 			Self::Python(_) => "core:python".to_owned(),
 			Self::Rust(_) => "core:rust".to_owned(),
 		}
@@ -162,6 +181,7 @@ impl Identity {
 			(Self::Github(identity), Self::Github(other)) => identity.api_url == other.api_url && identity.full_name == other.full_name,
 			(Self::Java(_), Self::Java(_)) => true,
 			(Self::Node(_), Self::Node(_)) => true,
+			(Self::Npm(identity), Self::Npm(other)) => identity.name == other.name,
 			(Self::Python(_), Self::Python(_)) => true,
 			(Self::Rust(_), Self::Rust(_)) => true,
 			_ => false,
@@ -181,6 +201,7 @@ impl fmt::Display for Identity {
 			}
 			Self::Java(identity) => write!(f, "core:java@{}", identity.requested.display_with_lane(&format!("{}-", identity.distribution))),
 			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
+			Self::Npm(identity) => write!(f, "npm:{}@{}", identity.name, identity.requested),
 			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
 			Self::Rust(identity) => write!(f, "core:rust@{}", identity.requested),
 		}
@@ -208,6 +229,12 @@ pub(crate) struct NodeIdentity {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct NpmIdentity {
+	pub(crate) name: String,
+	pub(crate) requested: Version,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PythonIdentity {
 	pub(crate) variant: PythonVariant,
 	pub(crate) x86_64_level: PythonX86_64Level,
@@ -228,6 +255,7 @@ pub(crate) enum ToolKey {
 	Github { full_name: String },
 	Java,
 	Node,
+	Npm { name: String },
 	Python { variant: PythonVariant },
 	Rust,
 }
@@ -240,7 +268,7 @@ impl ToolKey {
 		match backend {
 			"github" => {
 				if regex!(r"^(?:\.{1,2})?$|[^a-zA-Z0-9_./-]").is_match(name) {
-					return Err(ToolKeyError::InvalidFullName);
+					return Err(ToolKeyError::InvalidGithubName);
 				}
 				Ok(Self::Github {
 					full_name: name.to_ascii_lowercase(),
@@ -259,6 +287,13 @@ impl ToolKey {
 				"rust" => Ok(Self::Rust),
 				_ => Err(ToolKeyError::UnsupportedCoreTool(name.to_owned())),
 			},
+			"npm" => {
+				if !regex!(r"^(?:@[a-zA-Z0-9-_][a-zA-Z0-9-._]*/[a-zA-Z0-9-_]|[a-zA-Z0-9])[a-zA-Z0-9-._]*$").is_match(name) {
+					return Err(ToolKeyError::InvalidNpmName);
+				}
+				// old npm names can hold uppercase letters so the case is kept
+				Ok(Self::Npm { name: name.to_owned() })
+			}
 			_ => Err(ToolKeyError::UnsupportedBackend(backend.to_owned())),
 		}
 	}
@@ -289,8 +324,8 @@ pub(crate) fn parse_plain_version(input: &str) -> Result<Version, ParseVersionEr
 	}
 }
 
-// channels such as stable and nightly-2026-12-01 are whole versions, not lanes
-pub(crate) fn parse_rust_version(input: &str) -> Result<Version, ParseVersionError> {
+// prefixes in rust channels like nightly-2026-12-01 and npm tags like latest-10 are not lanes
+pub(crate) fn parse_whole_version(input: &str) -> Result<Version, ParseVersionError> {
 	match Version::parse(input) {
 		Version::Exact(value) if value.is_empty() => Err(ParseVersionError::EmptyVersion),
 		version => Ok(version),
@@ -302,7 +337,8 @@ pub(crate) enum ToolKeyError {
 	MissingBackend,
 	UnsupportedBackend(String),
 	UnsupportedCoreTool(String),
-	InvalidFullName,
+	InvalidGithubName,
+	InvalidNpmName,
 	InvalidVariant,
 }
 
@@ -312,7 +348,8 @@ impl fmt::Display for ToolKeyError {
 			Self::MissingBackend => write!(f, "missing backend, expected '<backend>:<tool>'"),
 			Self::UnsupportedBackend(backend) => write!(f, "unsupported backend '{backend}'"),
 			Self::UnsupportedCoreTool(name) => write!(f, "unsupported core tool '{name}'"),
-			Self::InvalidFullName => write!(f, "invalid full name"),
+			Self::InvalidGithubName => write!(f, "invalid github repository name"),
+			Self::InvalidNpmName => write!(f, "invalid npm package name"),
 			Self::InvalidVariant => write!(f, "unknown python variant"),
 		}
 	}
@@ -457,7 +494,7 @@ mod github_tests {
 	#[test]
 	fn rejects_invalid_full_name() {
 		for spec in ["github:@1", "github:.@1", "github:..@1", "github:owner repo@1", "github:owner\\repo@1"] {
-			assert_eq!(ToolSpec::parse(spec), Err(_key_error(spec, ToolKeyError::InvalidFullName)), "{spec}");
+			assert_eq!(ToolSpec::parse(spec), Err(_key_error(spec, ToolKeyError::InvalidGithubName)), "{spec}");
 		}
 	}
 }
