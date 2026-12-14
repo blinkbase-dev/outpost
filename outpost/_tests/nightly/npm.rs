@@ -52,3 +52,30 @@ fn installs_and_runs_npm_tool() {
 	assert!(output.status.success(), "{stderr}");
 	assert!(stdout.contains("2.6.11"), "{stdout}");
 }
+
+#[test]
+fn installs_and_runs_npm_tool_with_install_script() {
+	let config = indoc! {r#"
+	[tools]
+	"core:node" = "26.15.0"
+	"npm:@anthropic-ai/claude-code" = { version = "2.1.346", allow_scripts = true }
+
+	[env]
+	NPM_CONFIG_CACHE = "${OUTPOST_CONFIG_DIR}/npm_cache"
+	"#};
+	let fixture = Fixture::new(config);
+	// npm finds the shell that runs install scripts in PATH
+	let path = std::env::var("PATH").unwrap();
+	let output = fixture.run(OP, &["install"], &[("PATH", path.as_str())]);
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	assert!(fixture.config_dir.join("npm_cache").exists());
+	// claude is a stub that fails until the install script replaces it
+	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "claude.exe" } else { "claude" });
+	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
+	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	assert!(stdout.contains("2.1.346"), "{stdout}");
+}
