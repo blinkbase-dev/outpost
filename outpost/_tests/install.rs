@@ -477,11 +477,7 @@ mod java {
 mod node {
 	use super::*;
 
-	#[test]
-	fn installs_node_release() {
-		let runtime = tokio::runtime::Runtime::new().unwrap();
-		let server = runtime.block_on(MockServer::start());
-		let dist_url = server.uri();
+	pub(super) async fn _mock_node_release(server: &MockServer) -> (String, PathBuf) {
 		// pick an archive name that the selector accepts on this host
 		let wrapper = format!("node-v26.13.1-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
 		let name = format!("{wrapper}.tar.gz");
@@ -494,35 +490,42 @@ mod node {
 				Path::new("lib").join("node_modules").join("npm").join("package.json"),
 			)
 		};
-		let binary_toml = _toml_path(&binary);
 		let bytes = _tarball(&[
 			(&Path::new(&wrapper).join(&binary), b"node 26.13.1".as_slice()),
 			(&Path::new(&wrapper).join(&extra), b"{}".as_slice()),
 		]);
 		let checksum = _sha256(&bytes);
 		let archive_path = format!("/v26.13.1/{name}");
-		runtime.block_on(async {
-			Mock::given(method("GET"))
-				.and(path("/index.json"))
-				.respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "version": "v26.13.1" }])))
-				.mount(&server)
-				.await;
-			Mock::given(method("GET"))
-				.and(path("/v26.13.1/SHASUMS256.txt"))
-				.respond_with(ResponseTemplate::new(200).set_body_string(format!("{checksum}  {name}\n")))
-				.mount(&server)
-				.await;
-			Mock::given(method("HEAD"))
-				.and(path(&archive_path))
-				.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
-				.mount(&server)
-				.await;
-			Mock::given(method("GET"))
-				.and(path(&archive_path))
-				.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
-				.mount(&server)
-				.await;
-		});
+		Mock::given(method("GET"))
+			.and(path("/index.json"))
+			.respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "version": "v26.13.1" }])))
+			.mount(server)
+			.await;
+		Mock::given(method("GET"))
+			.and(path("/v26.13.1/SHASUMS256.txt"))
+			.respond_with(ResponseTemplate::new(200).set_body_string(format!("{checksum}  {name}\n")))
+			.mount(server)
+			.await;
+		Mock::given(method("HEAD"))
+			.and(path(&archive_path))
+			.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
+			.mount(server)
+			.await;
+		Mock::given(method("GET"))
+			.and(path(&archive_path))
+			.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+			.mount(server)
+			.await;
+		(archive_path, binary)
+	}
+
+	#[test]
+	fn installs_node_release() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let dist_url = server.uri();
+		let (archive_path, binary) = runtime.block_on(_mock_node_release(&server));
+		let binary_toml = _toml_path(&binary);
 		let config = formatdoc! {r#"
 		[tools]
 		"core:node" = "26.13.1"
@@ -566,6 +569,36 @@ mod node {
 			format!("GET {archive_path}"),
 		];
 		assert_eq!(calls, expected_calls);
+	}
+}
+
+mod npm {
+	use super::*;
+
+	#[test]
+	fn keeps_node_when_npm_tools_fail_to_resolve() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let dist_url = server.uri();
+		runtime.block_on(node::_mock_node_release(&server));
+		let config = indoc! {r#"
+		[tools]
+		"core:node" = "26.13.1"
+		"npm:tool" = "1.0.0"
+		"#};
+		let fixture = Fixture::new(config);
+		let output = fixture.run(OP, &["install"], &[("OUTPOST_NODE_DIST_URL", dist_url.as_str())]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(!output.status.success(), "{stderr}");
+		// the mock archive has no npm-cli.js
+		assert!(stderr.contains("npm:tool@1.0.0: npm not found at"), "{stderr}");
+		let stdout = String::from_utf8(output.stdout).unwrap();
+		assert!(stdout.contains("core:node@v26.13.1"), "{stdout}");
+		let lock = fixture.lock();
+		assert!(lock.contains(r#"backend = "node""#), "{lock}");
+		assert!(!lock.contains(r#"backend = "npm""#), "{lock}");
+		let shim = if cfg!(windows) { "node.exe" } else { "node" };
+		assert!(fixture.config_dir.join("shims").join(shim).exists());
 	}
 }
 

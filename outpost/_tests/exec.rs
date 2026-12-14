@@ -470,6 +470,40 @@ mod github_shims {
 	}
 
 	#[test]
+	fn runs_the_version_locked_by_each_config() {
+		let config = indoc! {r#"
+		[tools]
+		"github:owner/repo" = "latest"
+		"#};
+		let lock = |version: &str| {
+			formatdoc! {r#"
+			version = 1
+
+			[[tool]]
+			backend = "github"
+			api_url = ""
+			full_name = "owner/repo"
+			lane = ""
+			requested = "latest"
+			tag_name = "v{version}"
+			"#}
+		};
+		let fixture = Fixture::new(config)
+			.with_lock(&lock("1.0.0"))
+			.with_env("dev", config)
+			.with_env_lock("dev", &lock("2.0.0"));
+		fixture.script("github_owner_repo/1.0.0", &_binary("tool"), 7);
+		fixture.script("github_owner_repo/2.0.0", &_binary("tool"), 8);
+		let output = fixture.run(OP, &["shim"], &[DEV]);
+		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+		for (vars, code) in [(&[][..], 7), (&[DEV][..], 8)] {
+			let output = fixture.run(OP, &["exec", "--", "tool"], vars);
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert_eq!(output.status.code(), Some(code), "{vars:?}:\n{stderr}");
+		}
+	}
+
+	#[test]
 	fn runs_renamed_shim_from_the_requested_origin() {
 		let origin_a = "https://a.example.com";
 		let origin_b = "https://b.example.com";
@@ -602,6 +636,65 @@ mod github_shims {
 	}
 }
 
+mod npm {
+	use super::*;
+
+	#[test]
+	fn runs_tool_with_node_from_its_config() {
+		let base = indoc! {r#"
+		[tools]
+		"core:node" = "24"
+		"npm:tool" = "1.0.0"
+		"#};
+		let dev = indoc! {r#"
+		[tools]
+		"core:node" = "26"
+		"#};
+		let lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "node"
+		requested = "24"
+		version = "v24.1.0"
+
+		[[tool]]
+		backend = "npm"
+		name = "tool"
+		allow_scripts = false
+		requested = "1.0.0"
+		version = "1.0.0"
+		lockfile_version = 3
+
+		[tool.npm_packages]
+		"node_modules/tool" = { version = "1.0.0" }
+		"#};
+		let dev_lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "node"
+		requested = "26"
+		version = "v26.1.0"
+		"#};
+		let fixture = Fixture::new(base).with_lock(lock).with_env("dev", dev).with_env_lock("dev", dev_lock);
+		fixture.write_script("core_node/24.1.0", &_binary("node"), "echo node 24", "echo node 24");
+		fixture.write_script("core_node/26.1.0", &_binary("node"), "echo node 26", "echo node 26");
+		let tool = format!("node_modules/.bin/{}", _binary("tool"));
+		fixture.write_script("npm_tool/1.0.0_0f561464", &tool, "node", "call node");
+		let output = fixture.run(OP, &["shim"], &[DEV]);
+		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+		// the dev config comes first but the base config requests the tool
+		for args in [&["exec", "npm:tool", "--", "tool"][..], &["exec", "--", "tool"]] {
+			let output = fixture.run(OP, args, &[DEV]);
+			let stdout = String::from_utf8(output.stdout).unwrap();
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert!(output.status.success(), "{args:?}:\n{stderr}");
+			assert!(stdout.contains("node 24"), "{args:?}:\n{stdout}");
+		}
+	}
+}
+
 mod python_shims {
 	use indoc::formatdoc;
 
@@ -715,5 +808,47 @@ mod python_shims {
 		assert!(!output.status.success(), "{stderr}");
 		assert_ne!(output.status.code(), Some(7), "{stderr}");
 		assert!(stderr.contains("'python3' is not installed for 'core:python@3.14'"), "{stderr}");
+	}
+}
+
+mod rust_shims {
+	use indoc::formatdoc;
+
+	use super::*;
+
+	#[test]
+	fn runs_the_version_locked_by_each_config() {
+		let config = indoc! {r#"
+		[tools]
+		"core:rust" = "stable"
+		"#};
+		let lock = |version: &str| {
+			formatdoc! {r#"
+			version = 1
+
+			[[tool]]
+			backend = "rust"
+			profile = "default"
+			components = []
+			targets = []
+			requested = "stable"
+			version = "{version}"
+			"#}
+		};
+		let fixture = Fixture::new(config)
+			.with_lock(&lock("1.99.0"))
+			.with_env("dev", config)
+			.with_env_lock("dev", &lock("1.100.1"));
+		// every version runs the same rustup proxy
+		fixture.script_env("core_rust", &format!("cargo/bin/{}", _binary("rustc")), &["RUSTUP_TOOLCHAIN"]);
+		let output = fixture.run(OP, &["shim"], &[DEV]);
+		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+		for (vars, version) in [(&[][..], "1.99.0"), (&[DEV][..], "1.100.1")] {
+			let output = fixture.run(OP, &["exec", "--", "rustc"], vars);
+			let stdout = String::from_utf8(output.stdout).unwrap();
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert!(output.status.success(), "{vars:?}:\n{stderr}");
+			assert!(stdout.contains(version), "{vars:?}:\n{stdout}");
+		}
 	}
 }
