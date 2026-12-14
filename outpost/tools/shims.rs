@@ -260,11 +260,11 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 			continue;
 		};
 		let rules = _compile_rename_shims(&pinned.requests)?;
-		// a tool pinned by several lock files gets its shims once, not once per lock
+		// a version pinned by several lock files gets its shims once, not once per lock
 		let mut identities = HashSet::new();
 		let mut locked_tools = Vec::new();
 		for &(_, locked) in &pinned.locks {
-			if identities.insert(locked.identity()) {
+			if identities.insert((locked.identity(), locked.version())) {
 				locked_tools.push(locked);
 			}
 		}
