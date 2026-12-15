@@ -223,21 +223,11 @@ fn _format_elapsed(elapsed: Duration) -> String {
 
 #[cfg(test)]
 mod screen_tests {
-	use std::thread;
 	use std::time::{Duration, Instant};
 
 	use super::*;
-	use crate::ui::_fixtures::list_event;
+	use crate::ui::_fixtures::{list_event, wait_for_screen};
 	use crate::ui::_screen::FakeScreen;
-
-	// the ticker draws on its own schedule, so poll until the screen matches or a second passes
-	fn _wait_for(screen: &FakeScreen, expected: impl Fn(&[String]) -> bool) {
-		let deadline = Instant::now() + Duration::from_secs(1);
-		while !expected(&screen.lines()) {
-			assert!(Instant::now() < deadline, "screen never matched: {:?}", screen.lines());
-			thread::sleep(Duration::from_millis(1));
-		}
-	}
 
 	#[test]
 	fn redraws_each_tick_in_place() {
@@ -247,12 +237,12 @@ mod screen_tests {
 		// start both tools
 		list.record(list_event(0, false));
 		list.record(list_event(1, false));
-		_wait_for(&screen, |lines| {
+		wait_for_screen(&screen, |lines| {
 			lines.len() == 3 && lines[0].starts_with("0/2") && lines[1].starts_with("github:owner/zero latest") && lines[2].starts_with("github:owner/one latest")
 		});
 		// finishing tool 0 shrinks the frame so a stale row means the clear count was wrong
 		list.record(list_event(0, true));
-		_wait_for(&screen, |lines| {
+		wait_for_screen(&screen, |lines| {
 			lines.len() == 2 && lines[0].starts_with("1/2") && lines[1].starts_with("github:owner/one latest")
 		});
 	}
@@ -264,7 +254,7 @@ mod screen_tests {
 		let list = ProgressList::with_screen(labels, Some(screen.clone()), Duration::from_secs(60));
 		// record wakes the ticker so the row draws without waiting out the interval
 		list.record(list_event(0, false));
-		_wait_for(&screen, |lines| {
+		wait_for_screen(&screen, |lines| {
 			lines.len() == 2 && lines[0].starts_with("0/1") && lines[1].starts_with("github:owner/zero latest")
 		});
 		let started = Instant::now();

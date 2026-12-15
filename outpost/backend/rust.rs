@@ -162,6 +162,8 @@ async fn _download_rustup_init(client: &RustClient, target: LockTarget, path: &P
 		.to_owned();
 	let mut response = client.rustup_init(&release.version, platform.triple).await?;
 	let total = response.content_length().unwrap_or(0);
+	// report again so the speed counts from the response
+	on_download(0, total);
 	let mut file = tokio::fs::File::create(path).await?;
 	let mut hasher = Sha256::new();
 	let (mut written, mut last) = (0u64, Instant::now());
@@ -243,11 +245,12 @@ fn _run_toolchain_install(
 	_run_rustup(&mut command, install_dir, |frame| {
 		let now = Instant::now();
 		for (mut event, rate) in _parse_rustup_frame(index, frame) {
-			let moved = last_move.entry(event.component.clone()).or_insert((event.stage, event.done, now));
-			if (moved.0, moved.1) != (event.stage, event.done) {
-				*moved = (event.stage, event.done, now);
+			// a queued bar shows 0 B, so the size changing to the full one means its download started
+			let moved = last_move.entry(event.component.clone()).or_insert((event.stage, event.done, event.total, now));
+			if (moved.0, moved.1, moved.2) != (event.stage, event.done, event.total) {
+				*moved = (event.stage, event.done, event.total, now);
 			}
-			let estimated = (rate as f64 * now.duration_since(moved.2).as_secs_f64()) as u64;
+			let estimated = (rate as f64 * now.duration_since(moved.3).as_secs_f64()) as u64;
 			event.done += estimated.min(event.total / 15);
 			if last_event.get(&event.component) != Some(&event) {
 				last_event.insert(event.component.clone(), event.clone());
@@ -310,7 +313,9 @@ fn _parse_rustup_frame(index: usize, frame: &str) -> Vec<(RustProgress, u64)> {
 			let rate = captures.name("rate").and_then(|rate| _parse_size(rate.as_str())).unwrap_or(0);
 			let (stage, done, finished) = match &captures["state"] {
 				"downloading" => (RustStage::Download, done, false),
-				"pending installation" | "unpacking" => (RustStage::Extract, done, false),
+				// a downloaded component awaiting the installer is queued until unpacking begins
+				"pending installation" => (RustStage::Download, total, false),
+				"unpacking" => (RustStage::Extract, done, false),
 				"installing" => (RustStage::Install, total, false),
 				_ => (RustStage::Install, total, true),
 			};
@@ -987,7 +992,7 @@ mod unit_tests {
 			.collect();
 		let expected = [
 			(Some("cargo".to_owned()), RustStage::Download, 2 * MIB, 15 * MIB, false, (4.21 * MIB as f64) as u64),
-			(Some("rust-src".to_owned()), RustStage::Extract, 0, 3 * MIB, false, 0),
+			(Some("rust-src".to_owned()), RustStage::Download, 3 * MIB, 3 * MIB, false, 0),
 			(Some("rust-std".to_owned()), RustStage::Extract, 18 * MIB, 30 * MIB, false, 12 * MIB),
 			(Some("rust-std-wasm32-unknown-unknown".to_owned()), RustStage::Install, 20 * MIB, 20 * MIB, false, 0),
 			(Some("rustc".to_owned()), RustStage::Install, 60 * MIB, 60 * MIB, true, 0),

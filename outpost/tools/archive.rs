@@ -126,6 +126,8 @@ async fn download(
 	// report before connecting so the row shows while waiting for the response
 	progress(0);
 	let mut response = http.get(url).send().await?.error_for_status()?;
+	// report again so the speed counts from the response
+	progress(0);
 	let mut file = tokio::fs::File::create(&part).await?;
 	let (mut written, mut last) = (0u64, Instant::now());
 	while let Some(chunk) = response.chunk().await? {
