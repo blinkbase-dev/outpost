@@ -23,6 +23,7 @@ fn installs_and_runs_pypi_tool() {
 	let lock = fixture.lock();
 	let expected_pypi_lock = indoc! {r#"
 	backend = "pypi"
+	index = ""
 	name = "tqdm"
 	extras = []
 	requested = "4.70.1"

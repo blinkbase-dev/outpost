@@ -118,10 +118,17 @@ impl Config {
 					toml::Value::String(version) => PythonOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
 				}),
-				ToolKey::Pypi { .. } => ToolOptions::Pypi(match value {
-					toml::Value::String(version) => PypiOptionsTable { version, ..Default::default() },
-					table => table.try_into().map_err(invalid)?,
-				}),
+				ToolKey::Pypi { .. } => {
+					let mut options: PypiOptionsTable = match value {
+						toml::Value::String(version) => PypiOptionsTable { version, ..Default::default() },
+						table => table.try_into().map_err(invalid)?,
+					};
+					if let Some(url) = &mut options.index {
+						let error = toml::de::Error::custom("index needs a scheme such as https://");
+						url.path_segments_mut().map_err(|()| invalid(error))?.pop_if_empty();
+					}
+					ToolOptions::Pypi(options)
+				}
 				ToolKey::Rust => ToolOptions::Rust(match value {
 					toml::Value::String(version) => RustOptionsTable { version, ..Default::default() },
 					table => table.try_into().map_err(invalid)?,
@@ -239,6 +246,8 @@ pub(crate) struct PypiOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) extras: Option<Vec<String>>,
+	#[serde(default, with = "empty_as_none")]
+	pub(crate) index: Option<Url>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
@@ -538,6 +547,7 @@ mod tests {
 			r#""github:owner/repo" = { version = "1", api_url = "localhost:8080" }"#,
 			r#""core:python" = { version = "3.14", variant = "freethreaded" }"#,
 			r#""core:python" = { version = "3.14", x86_64_level = "v5" }"#,
+			r#""pypi:tool" = { version = "1", index = "localhost:8080" }"#,
 		] {
 			let error = _tools(tools).err().unwrap();
 			assert!(matches!(error, LoadError::Options { .. }), "{tools}:\n{error}");

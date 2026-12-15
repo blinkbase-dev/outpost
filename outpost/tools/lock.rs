@@ -471,7 +471,13 @@ impl fmt::Display for LockedTool {
 			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
 			Self::Npm(lock) => write!(f, "npm:{}@{}", lock.identity.name, lock.version),
 			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
-			Self::Pypi(lock) => write!(f, "pypi:{}@{}", lock.identity.name, lock.version),
+			Self::Pypi(lock) => {
+				write!(f, "pypi:{}@{}", lock.identity.name, lock.version)?;
+				if let Some(url) = &lock.identity.index {
+					write!(f, " ({url})")?;
+				}
+				Ok(())
+			}
 			Self::Rust(lock) => write!(f, "core:rust@{}", lock.version),
 		}
 	}
@@ -1392,6 +1398,7 @@ mod tests {
 
 		[[tool]]
 		backend = "pypi"
+		index = ""
 		name = "my-tool"
 		extras = []
 		requested = ">=24,<25"

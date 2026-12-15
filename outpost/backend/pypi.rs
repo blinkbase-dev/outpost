@@ -95,6 +95,8 @@ fn _resolve(identity: &PypiIdentity, uv_dir: &Path, python_dir: &Path, python_ve
 		uv.args(["pip", "compile", "requirements.in"])
 			.args(["--no-annotate", "--no-header", "--generate-hashes", "--no-build"])
 			.arg("--universal") // the lock is shared with other platforms
+			.arg("--default-index")
+			.arg(_default_index(identity))
 			.arg("--python")
 			.arg(_python(python_dir))
 			.args(["--python-version", python_version])
@@ -189,7 +191,7 @@ fn _install(
 			.arg(_python(python_dir))
 	})
 	.and_then(|_| {
-		_run_pip_sync(uv_dir, env, &temp_dir, |line| {
+		_run_pip_sync(uv_dir, env, &temp_dir, &_default_index(&lock.identity), |line| {
 			if _parse_uv_line(&mut state, line) {
 				progress(state.clone());
 			}
@@ -203,27 +205,12 @@ fn _install(
 	Ok(())
 }
 
-fn _run_uv(
-	uv_dir: &Path,
-	env: &BTreeMap<String, String>,
-	current_dir: &Path,
-	configure: impl FnOnce(&mut Command) -> &mut Command,
-) -> Result<Output, PypiError> {
-	let mut uv = _uv(uv_dir, env, current_dir)?;
-	let output = configure(&mut uv).output()?;
-	if !output.status.success() {
-		return Err(PypiError::Uv {
-			status: output.status,
-			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-		});
-	}
-	Ok(output)
-}
-
-fn _run_pip_sync(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path, mut on_line: impl FnMut(&str)) -> Result<(), PypiError> {
+fn _run_pip_sync(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path, index: &str, mut on_line: impl FnMut(&str)) -> Result<(), PypiError> {
 	let mut uv = _uv(uv_dir, env, current_dir)?;
 	uv.args(["pip", "sync", "requirements.txt"])
-		.args(["--require-hashes", "--no-build", "--python", "."])
+		.args(["--require-hashes", "--no-build"])
+		.args(["--default-index", index])
+		.args(["--python", "."])
 		.args(["--color", "never"]); // overrides FORCE_COLOR, colored lines cannot be parsed
 	let mut child = uv.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
 	let mut stderr = String::new();
@@ -247,16 +234,6 @@ fn _run_pip_sync(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Pa
 		});
 	}
 	Ok(())
-}
-
-fn _uv(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path) -> Result<Command, PypiError> {
-	let path = uv_dir.join(format!("uv{EXE_SUFFIX}"));
-	if !path.is_file() {
-		return Err(PypiError::MissingUvExecutable(path));
-	}
-	let mut uv = Command::new(path);
-	uv.envs(env).current_dir(current_dir);
-	Ok(uv)
 }
 
 fn _parse_uv_line(state: &mut PypiProgress, line: &str) -> bool {
@@ -291,6 +268,41 @@ fn _parse_size(value: &str, unit: &str) -> u64 {
 		_ => 0,
 	};
 	(value.parse::<f64>().unwrap_or(0.0) * scale as f64) as u64
+}
+
+fn _run_uv(
+	uv_dir: &Path,
+	env: &BTreeMap<String, String>,
+	current_dir: &Path,
+	configure: impl FnOnce(&mut Command) -> &mut Command,
+) -> Result<Output, PypiError> {
+	let mut uv = _uv(uv_dir, env, current_dir)?;
+	let output = configure(&mut uv).output()?;
+	if !output.status.success() {
+		return Err(PypiError::Uv {
+			status: output.status,
+			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+		});
+	}
+	Ok(output)
+}
+
+fn _uv(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path) -> Result<Command, PypiError> {
+	let path = uv_dir.join(format!("uv{EXE_SUFFIX}"));
+	if !path.is_file() {
+		return Err(PypiError::MissingUvExecutable(path));
+	}
+	let mut uv = Command::new(path);
+	uv.envs(env).current_dir(current_dir);
+	Ok(uv)
+}
+
+// always passed so the locked index wins and its name lets uv read UV_INDEX_OUTPOST_* credentials
+fn _default_index(identity: &PypiIdentity) -> String {
+	match &identity.index {
+		Some(url) => format!("outpost={url}"),
+		None => "https://pypi.org/simple".to_owned(), // unnamed so mirror credentials never reach pypi.org
+	}
 }
 
 fn _python(python_dir: &Path) -> PathBuf {
@@ -426,6 +438,7 @@ mod tests {
 			("~=24.1", "tool~=24.1"),
 		] {
 			let identity = PypiIdentity {
+				index: None,
 				name: "tool".to_owned(),
 				extras: Vec::new(),
 				requested: Version::parse(input),
@@ -433,6 +446,7 @@ mod tests {
 			assert_eq!(_requirement(&identity), expected, "{input}");
 		}
 		let identity = PypiIdentity {
+			index: None,
 			name: "tool".to_owned(),
 			extras: vec!["a".to_owned(), "b".to_owned()],
 			requested: Version::parse("26"),
