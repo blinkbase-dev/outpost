@@ -808,6 +808,7 @@ mod pypi {
 			[[tool]]
 			backend = "pypi"
 			name = "tool"
+			extras = []
 			requested = "1.0"
 			version = "1.0.0"
 			python_version = "{python_version}"

@@ -24,6 +24,7 @@ fn installs_and_runs_pypi_tool() {
 	let expected_pypi_lock = indoc! {r#"
 	backend = "pypi"
 	name = "tqdm"
+	extras = []
 	requested = "4.70.1"
 	version = "4.70.1"
 	python_version = "3.14"

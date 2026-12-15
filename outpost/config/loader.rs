@@ -238,6 +238,8 @@ pub(crate) struct PythonOptionsTable {
 pub(crate) struct PypiOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
+	pub(crate) extras: Option<Vec<String>>,
+	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) env: Option<IndexMap<String, String>>,

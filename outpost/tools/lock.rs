@@ -1393,6 +1393,7 @@ mod tests {
 		[[tool]]
 		backend = "pypi"
 		name = "my-tool"
+		extras = []
 		requested = ">=24,<25"
 		version = "24.1.0"
 		python_version = "3.14"
