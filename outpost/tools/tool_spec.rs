@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::version::Version;
 use crate::backend::java::JavaDistribution;
+use crate::backend::pypi;
 use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
 use crate::backend::rust::RustProfile;
 use crate::config::toml::empty_as_none;
@@ -17,6 +18,7 @@ pub(crate) enum ToolSpec {
 	Node(NodeSpec),
 	Npm(NpmSpec),
 	Python(PythonSpec),
+	Pypi(PypiSpec),
 	Rust(RustSpec),
 }
 
@@ -71,6 +73,13 @@ impl ToolSpec {
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Python(PythonSpec { variant, version })
 			}
+			ToolKey::Pypi { name } => {
+				let version = version
+					.map(parse_whole_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
+				Self::Pypi(PypiSpec { name, version })
+			}
 			ToolKey::Rust => {
 				let version = version
 					.map(parse_whole_version)
@@ -98,6 +107,7 @@ impl ToolSpec {
 			(Self::Python(spec), Identity::Python(identity)) => {
 				spec.variant == identity.variant && spec.version.as_ref().is_none_or(|version| version == &identity.requested)
 			}
+			(Self::Pypi(spec), Identity::Pypi(identity)) => spec.name == identity.name && spec.version.as_ref().is_none_or(|version| version == &identity.requested),
 			(Self::Rust(spec), Identity::Rust(identity)) => spec.version.as_ref().is_none_or(|version| version == &identity.requested),
 			_ => false,
 		}
@@ -135,6 +145,12 @@ pub(crate) struct PythonSpec {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct PypiSpec {
+	name: String,
+	version: Option<Version>,
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) struct RustSpec {
 	version: Option<Version>,
 }
@@ -146,6 +162,7 @@ pub(crate) enum Identity {
 	Node(NodeIdentity),
 	Npm(NpmIdentity),
 	Python(PythonIdentity),
+	Pypi(PypiIdentity),
 	Rust(RustIdentity),
 }
 
@@ -162,6 +179,7 @@ impl Identity {
 			Self::Node(_) => "core:node".to_owned(),
 			Self::Npm(identity) => format!("npm:{}", identity.name),
 			Self::Python(_) => "core:python".to_owned(),
+			Self::Pypi(identity) => format!("pypi:{}", identity.name),
 			Self::Rust(_) => "core:rust".to_owned(),
 		}
 	}
@@ -183,6 +201,7 @@ impl Identity {
 			(Self::Node(_), Self::Node(_)) => true,
 			(Self::Npm(identity), Self::Npm(other)) => identity.name == other.name,
 			(Self::Python(_), Self::Python(_)) => true,
+			(Self::Pypi(identity), Self::Pypi(other)) => identity.name == other.name,
 			(Self::Rust(_), Self::Rust(_)) => true,
 			_ => false,
 		}
@@ -203,6 +222,7 @@ impl fmt::Display for Identity {
 			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
 			Self::Npm(identity) => write!(f, "npm:{}@{}", identity.name, identity.requested),
 			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
+			Self::Pypi(identity) => write!(f, "pypi:{}@{}", identity.name, identity.requested),
 			Self::Rust(identity) => write!(f, "core:rust@{}", identity.requested),
 		}
 	}
@@ -242,6 +262,12 @@ pub(crate) struct PythonIdentity {
 	pub(crate) requested: Version,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct PypiIdentity {
+	pub(crate) name: String,
+	pub(crate) requested: Version,
+}
+
 // the profile, components and targets change what gets installed so they are part of the identity
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct RustIdentity {
@@ -258,6 +284,7 @@ pub(crate) enum ToolKey {
 	Node,
 	Npm { name: String },
 	Python { variant: PythonVariant },
+	Pypi { name: String },
 	Rust,
 }
 
@@ -294,6 +321,14 @@ impl ToolKey {
 				}
 				// old npm names can hold uppercase letters so the case is kept
 				Ok(Self::Npm { name: name.to_owned() })
+			}
+			"pypi" => {
+				if !regex!(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-._]*[a-zA-Z0-9])?$").is_match(name) {
+					return Err(ToolKeyError::InvalidPypiName);
+				}
+				Ok(Self::Pypi {
+					name: pypi::normalize_name(name),
+				})
 			}
 			_ => Err(ToolKeyError::UnsupportedBackend(backend.to_owned())),
 		}
@@ -340,6 +375,7 @@ pub(crate) enum ToolKeyError {
 	UnsupportedCoreTool(String),
 	InvalidGithubName,
 	InvalidNpmName,
+	InvalidPypiName,
 	InvalidVariant,
 }
 
@@ -351,6 +387,7 @@ impl fmt::Display for ToolKeyError {
 			Self::UnsupportedCoreTool(name) => write!(f, "unsupported core tool '{name}'"),
 			Self::InvalidGithubName => write!(f, "invalid github repository name"),
 			Self::InvalidNpmName => write!(f, "invalid npm package name"),
+			Self::InvalidPypiName => write!(f, "invalid pypi package name"),
 			Self::InvalidVariant => write!(f, "unknown python variant"),
 		}
 	}
@@ -413,6 +450,7 @@ mod tests {
 			"gitlab:owner/repo@1",
 			"core:ruby@1",
 			"npm:@scope@1",
+			"pypi:tool[extra]@1",
 			"github:owner/repo@",
 			"core:node@=",
 			"core:node@lts-20",
@@ -422,6 +460,7 @@ mod tests {
 			_key_error("gitlab:owner/repo@1", ToolKeyError::UnsupportedBackend("gitlab".to_owned())),
 			_key_error("core:ruby@1", ToolKeyError::UnsupportedCoreTool("ruby".to_owned())),
 			_key_error("npm:@scope@1", ToolKeyError::InvalidNpmName),
+			_key_error("pypi:tool[extra]@1", ToolKeyError::InvalidPypiName),
 			_version_error("github:owner/repo@", ParseVersionError::EmptyVersion),
 			_version_error("core:node@=", ParseVersionError::EmptyVersion),
 			_version_error("core:node@lts-20", ParseVersionError::UnexpectedLane),
@@ -630,6 +669,22 @@ mod python_tests {
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
+		}
+	}
+}
+
+#[cfg(test)]
+mod pypi_tests {
+	use super::*;
+
+	#[test]
+	fn parses_pypi_specs() {
+		for spec in ["pypi:my-tool@=1.0", "pypi:My_.Tool@=1.0"] {
+			let expected = ToolSpec::Pypi(PypiSpec {
+				name: "my-tool".to_owned(),
+				version: Some(Version::Exact("1.0".to_owned())),
+			});
+			assert_eq!(ToolSpec::parse(spec).unwrap(), expected, "{spec}");
 		}
 	}
 }

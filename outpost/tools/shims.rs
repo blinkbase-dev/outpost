@@ -8,7 +8,8 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use super::catalog::PinnedInstalls;
 use super::lock::LockedTool;
 use super::tool_request::{RequestedTool, ToolRequest};
-use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PythonShim, RustShim, ShimEntry, State, StateError};
+use crate::backend::pypi;
+use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PypiShim, PythonShim, RustShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -70,13 +71,18 @@ pub(crate) fn index_binaries_at(
 		let Some(mut binaries) = binaries else {
 			continue;
 		};
+		let (install_path, pinned) = installs[index];
+		if let Some((_, LockedTool::Pypi(lock))) = pinned.locks.first() {
+			let tool_binaries = pypi::tool_binaries(lock, &tools_dir.join(install_path))?;
+			binaries.retain(|binary| tool_binaries.contains(binary));
+		}
 		// a request without a list keeps every binary
 		if let Some(patterns) = &exposed_patterns[index] {
 			_exposed_binaries(patterns, &mut binaries)?;
 		}
 		let mut indexed = std::mem::take(&mut options[index]);
 		indexed.binaries = binaries;
-		state.binaries.insert(installs[index].0.clone(), indexed);
+		state.binaries.insert(install_path.clone(), indexed);
 	}
 	Ok(())
 }
@@ -107,7 +113,7 @@ fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) ->
 				specified = true;
 				patterns.extend(exposed.iter().map(|pattern| (request, pattern.as_str())));
 			}
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => {}
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Pypi(_) | RequestedTool::Rust(_) => {}
 		}
 	}
 	specified.then_some(patterns)
@@ -328,6 +334,13 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 							binary: binary.to_path_buf(),
 						}));
 					}
+					LockedTool::Pypi(lock) => {
+						shims.entry(name.clone()).or_default().push(ShimEntry::Pypi(PypiShim {
+							identity: lock.identity.clone(),
+							install_path: install_path.to_path_buf(),
+							binary: binary.to_path_buf(),
+						}));
+					}
 					LockedTool::Rust(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Rust(RustShim {
 							identity: lock.identity.clone(),
@@ -369,7 +382,9 @@ fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(Glo
 	for request in requests {
 		let rename_shims = match &request.tool {
 			RequestedTool::Github(req) => req.rename_shims.as_ref(),
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => None,
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Pypi(_) | RequestedTool::Rust(_) => {
+				None
+			}
 		};
 		let Some(rename_shims) = rename_shims else {
 			continue;

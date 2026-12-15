@@ -84,6 +84,51 @@ tag_name = "v1.0.0"
 	assert!(!state.contains("shims"), "{state}");
 }
 
+mod pypi {
+	use indoc::indoc;
+
+	use super::*;
+
+	#[test]
+	fn creates_shims_only_for_tool_binaries() {
+		let lock = indoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "pypi"
+		name = "my-tool"
+		requested = "1"
+		version = "1.0.0"
+		python_version = "3.14"
+
+		[tool.pypi_packages]
+		"my-tool==1.0.0" = ["sha256:aa"]
+		"#};
+		let fixture = Fixture::new("").with_lock(lock);
+		let install_path = "pypi_my_tool/1.0.0_557ceb13";
+		let (parents, bin, extension, site_packages) = if cfg!(windows) {
+			("../..", "Scripts", ".exe", "Lib/site-packages")
+		} else {
+			("../../..", "bin", "", "lib/python3.14/site-packages")
+		};
+		for name in ["tool", "dependency", "python"] {
+			fixture.script(install_path, &format!("{bin}/{name}{extension}"), 7);
+		}
+		let site_packages = fixture.config_dir.join("tools").join(install_path).join(site_packages);
+		for (dist_info, command) in [("my_tool-1.0.0.dist-info", "tool"), ("dependency-1.0.0.dist-info", "dependency")] {
+			let dist_info = site_packages.join(dist_info);
+			std::fs::create_dir_all(&dist_info).unwrap();
+			std::fs::write(dist_info.join("RECORD"), format!("{parents}/{bin}/{command}{extension},sha256=aa,7\n")).unwrap();
+		}
+		let output = fixture.run(OP, &["shim"], &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let shims = std::fs::read_dir(fixture.config_dir.join("shims")).unwrap();
+		let names: Vec<_> = shims.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+		assert_eq!(names, vec![format!("tool{extension}")]);
+	}
+}
+
 mod index_binaries {
 	use indoc::{formatdoc, indoc};
 

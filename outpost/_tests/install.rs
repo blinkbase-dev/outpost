@@ -605,18 +605,13 @@ mod npm {
 mod python {
 	use super::*;
 
-	#[test]
-	fn installs_python_release() {
-		let runtime = tokio::runtime::Runtime::new().unwrap();
-		let server = runtime.block_on(MockServer::start());
-		let metadata_url = format!("{}/download-metadata.json", server.uri());
+	pub(super) async fn _mock_python_release(server: &MockServer) -> (&'static str, PathBuf, &'static str) {
 		// install-only archives put every file under a top-level python directory
 		let (binary, extra, shim) = if cfg!(windows) {
 			(PathBuf::from("python.exe"), Path::new("Lib").join("os.py"), "python.exe")
 		} else {
 			(Path::new("bin").join("python3"), Path::new("lib").join("python3.13").join("os.py"), "python3")
 		};
-		let binary_toml = _toml_path(&binary);
 		let python = Path::new("python");
 		let bytes = _tarball(&[(&python.join(&binary), b"python 3.13.5".as_slice()), (&python.join(&extra), b"".as_slice())]);
 		let checksum = _sha256(&bytes);
@@ -653,23 +648,31 @@ mod python {
 				"build": "20261124",
 			},
 		});
-		runtime.block_on(async {
-			Mock::given(method("GET"))
-				.and(path("/download-metadata.json"))
-				.respond_with(ResponseTemplate::new(200).set_body_json(metadata))
-				.mount(&server)
-				.await;
-			Mock::given(method("HEAD"))
-				.and(path(archive_path))
-				.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
-				.mount(&server)
-				.await;
-			Mock::given(method("GET"))
-				.and(path(archive_path))
-				.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
-				.mount(&server)
-				.await;
-		});
+		Mock::given(method("GET"))
+			.and(path("/download-metadata.json"))
+			.respond_with(ResponseTemplate::new(200).set_body_json(metadata))
+			.mount(server)
+			.await;
+		Mock::given(method("HEAD"))
+			.and(path(archive_path))
+			.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
+			.mount(server)
+			.await;
+		Mock::given(method("GET"))
+			.and(path(archive_path))
+			.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+			.mount(server)
+			.await;
+		(archive_path, binary, shim)
+	}
+
+	#[test]
+	fn installs_python_release() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let metadata_url = format!("{}/download-metadata.json", server.uri());
+		let (archive_path, binary, shim) = runtime.block_on(_mock_python_release(&server));
+		let binary_toml = _toml_path(&binary);
 		let config = formatdoc! {r#"
 		[tools]
 		"core:python" = "3.13"
@@ -720,6 +723,107 @@ mod python {
 			format!("GET {archive_path}"),
 		];
 		assert_eq!(calls, expected_calls);
+	}
+}
+
+mod pypi {
+	use super::*;
+
+	#[test]
+	fn installs_uv_and_python_before_pypi_tools() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let server_url = server.uri();
+		let metadata_url = format!("{server_url}/download-metadata.json");
+		runtime.block_on(python::_mock_python_release(&server));
+		let (mut release, bytes, asset, _) = _release_data(&server, "0.13.7");
+		let archive_path = format!("/astral-sh/uv/releases/download/v0.13.7/{asset}");
+		release["assets"][0]["browser_download_url"] = json!(format!("{server_url}{archive_path}"));
+		runtime.block_on(async {
+			Mock::given(method("GET"))
+				.and(path("/repos/astral-sh/uv/releases/latest"))
+				.respond_with(ResponseTemplate::new(200).set_body_json(release))
+				.mount(&server)
+				.await;
+			Mock::given(method("GET"))
+				.and(path(archive_path))
+				.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+				.mount(&server)
+				.await;
+		});
+		let without_uv = indoc! {r#"
+		[tools]
+		"pypi:tool" = "1.0"
+		"#};
+		let without_python = formatdoc! {r#"
+		{without_uv}
+		"github:astral-sh/uv" = {{ version = "latest", api_url = "{server_url}" }}
+		"#};
+		let complete = formatdoc! {r#"
+		{without_python}
+		"core:python" = "3.13"
+		"#};
+		let fixture = Fixture::new("");
+		let vars = [
+			("OUTPOST_PYTHON_METADATA_URL", metadata_url.as_str()),
+			("OUTPOST_PYTHON_DOWNLOAD_URL", server_url.as_str()),
+		];
+		#[rustfmt::skip]
+		let cases = [
+			(without_uv, "", "pypi tools need uv, add 'github:astral-sh/uv' to the config"),
+			(&without_python, "github:astral-sh/uv@v0.13.7", "pypi tools need python, add 'core:python' to the config"),
+			// the mock archive has no uv binary
+			(&complete, "core:python@3.13.5", "pypi:tool@1.0: uv not found at"),
+		];
+		for (config, installed, error) in cases {
+			std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
+			let output = fixture.run(OP, &["install"], &vars);
+			let stdout = String::from_utf8(output.stdout).unwrap();
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert!(!output.status.success(), "{config}:\n{stderr}");
+			assert!(stdout.contains(installed), "{config}:\n{stdout}");
+			assert!(stderr.contains(error), "{config}:\n{stderr}");
+		}
+	}
+
+	#[test]
+	fn resolves_pypi_tool_again_when_python_changes() {
+		let config = indoc! {r#"
+		[tools]
+		"core:python" = "3.14"
+		"pypi:tool" = "1.0"
+		"#};
+		let lock = |python_version: &str| {
+			formatdoc! {r#"
+			version = 1
+
+			[[tool]]
+			backend = "python"
+			variant = ""
+			x86_64_level = "v1"
+			requested = "3.14"
+			version = "3.14.10"
+			build = "20261124"
+
+			[[tool]]
+			backend = "pypi"
+			name = "tool"
+			requested = "1.0"
+			version = "1.0.0"
+			python_version = "{python_version}"
+
+			[tool.pypi_packages]
+			"tool==1.0.0" = ["sha256:aa"]
+			"#}
+		};
+		for (python_version, error) in [("3.14", "pypi:tool@1.0.0: pypi tools need uv"), ("3.13", "pypi:tool@1.0: pypi tools need uv")] {
+			let fixture = Fixture::new(config).with_lock(&lock(python_version));
+			std::fs::create_dir_all(fixture.config_dir.join("tools").join("core_python").join("3.14.10+20261124")).unwrap();
+			let output = fixture.run(OP, &["install"], &[]);
+			let stderr = String::from_utf8(output.stderr).unwrap();
+			assert!(!output.status.success(), "{python_version}:\n{stderr}");
+			assert!(stderr.contains(error), "{python_version}:\n{stderr}");
+		}
 	}
 }
 

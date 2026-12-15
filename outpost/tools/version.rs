@@ -14,16 +14,16 @@ pub(crate) enum Version {
 impl Version {
 	pub(crate) fn parse(input: &str) -> Self {
 		let input = input.trim();
-		let marked = input.strip_prefix('=');
-		Self::_parse(marked.unwrap_or(input), marked.is_some())
+		let exact = input.strip_prefix('=');
+		Self::_parse(exact.unwrap_or(input), exact.is_some())
 	}
 
 	// the exact marker leads the whole value, as in =cli/1.2.3
 	pub(crate) fn parse_with_lane(input: &str) -> (&str, Option<Self>) {
 		let input = input.trim();
-		let marked = input.strip_prefix('=');
-		let (lane, value) = split_lane(marked.unwrap_or(input));
-		(lane, (!value.is_empty()).then(|| Self::_parse(value, marked.is_some())))
+		let exact = input.strip_prefix('=');
+		let (lane, value) = split_lane(exact.unwrap_or(input));
+		(lane, (!value.is_empty()).then(|| Self::_parse(value, exact.is_some())))
 	}
 
 	pub(crate) fn display_with_lane(&self, lane: &str) -> String {
@@ -53,8 +53,8 @@ impl fmt::Display for Version {
 		match self {
 			Self::Latest => f.write_str("latest"),
 			Self::Prefix(prefix) => write!(f, "{prefix}"),
-			// print = when the value alone would read back as latest or a prefix
-			Self::Exact(value) if value == "latest" || Prefix::parse(value).is_some() => write!(f, "={value}"),
+			// print = when the value alone would read back as a different version
+			Self::Exact(value) if Self::parse(value) != *self => write!(f, "={value}"),
 			Self::Exact(value) => f.write_str(value),
 		}
 	}
@@ -173,10 +173,11 @@ mod tests {
 
 	#[test]
 	fn parses_and_displays_exact_versions() {
-		// the marker is printed only when the value alone would read back as latest or a prefix
+		// the marker is printed only when the value alone would read back as a different version
 		for (input, value, displayed) in [
 			("+2", "+2", "+2"),
 			("=2.20.1", "2.20.1", "=2.20.1"),
+			("==2.20.1", "=2.20.1", "==2.20.1"),
 			("=latest", "latest", "=latest"),
 			("=v2", "v2", "v2"),
 			("2.20.1-rc.1", "2.20.1-rc.1", "2.20.1-rc.1"),
