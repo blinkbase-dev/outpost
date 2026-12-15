@@ -196,13 +196,31 @@ impl RequestedTool {
 				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || python::search_paths(variant))?,
 			})),
-			(ToolKey::Pypi { name }, ToolOptions::Pypi(table)) => Ok(Self::Pypi(PypiRequest {
-				identity: PypiIdentity {
-					name: name.clone(),
-					requested: parse_whole_version(&table.version).map_err(invalid_version)?,
-				},
-				search_paths: _search_paths(path, key, table.search_paths.as_deref(), pypi::search_paths)?,
-			})),
+			(ToolKey::Pypi { name }, ToolOptions::Pypi(table)) => {
+				let mut extras = Vec::new();
+				// extras go into the requirement line so anything else could change its meaning
+				for extra in table.extras.iter().flatten() {
+					if !pypi::is_valid_name(extra) {
+						return Err(ToolRequestError::InvalidExtra {
+							path: path.to_path_buf(),
+							key: key.to_owned(),
+							extra: extra.clone(),
+						});
+					}
+					extras.push(pypi::normalize_name(extra));
+				}
+				// sorted so the order they are listed in does not change the identity
+				extras.sort();
+				extras.dedup();
+				Ok(Self::Pypi(PypiRequest {
+					identity: PypiIdentity {
+						name: name.clone(),
+						extras,
+						requested: parse_whole_version(&table.version).map_err(invalid_version)?,
+					},
+					search_paths: _search_paths(path, key, table.search_paths.as_deref(), pypi::search_paths)?,
+				}))
+			}
 			(ToolKey::Rust, ToolOptions::Rust(table)) => {
 				// sorted so the order they are listed in does not change the identity
 				let sorted = |names: &Option<Vec<String>>| {
@@ -307,6 +325,7 @@ pub(crate) struct RustRequest {
 #[derive(Debug)]
 pub(crate) enum ToolRequestError {
 	Version { path: PathBuf, key: String, error: ParseVersionError },
+	InvalidExtra { path: PathBuf, key: String, extra: String },
 	InvalidSearchPaths { path: PathBuf, key: String },
 	InvalidExposed { path: PathBuf, key: String },
 	InvalidRenameShims { path: PathBuf, key: String },
@@ -318,6 +337,7 @@ impl fmt::Display for ToolRequestError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}':\n{error}", path.display()),
+			Self::InvalidExtra { path, key, extra } => write!(f, "invalid extra '{extra}' for '{key}' from '{}'", path.display()),
 			Self::InvalidSearchPaths { path, key } => write!(
 				f,
 				"invalid 'search_paths' for '{key}' from '{}': expected relative paths inside the install folder",
@@ -726,5 +746,39 @@ mod python_tests {
 		// debug builds default to the install folder of the full archive
 		assert_eq!(requests[0].tool.search_paths(), [PathBuf::from("install")]);
 		assert_eq!(requests[1].tool.search_paths(), [PathBuf::from("install/bin")]);
+	}
+}
+
+#[cfg(test)]
+mod pypi_tests {
+	use indoc::{formatdoc, indoc};
+
+	use super::tests::_config;
+	use super::*;
+
+	#[test]
+	fn normalizes_extras() {
+		let body = indoc! {r#"
+		[tools]
+		"pypi:tool" = { version = "1", extras = ["socks", "Socks", "a_b"] }
+		"#};
+		let config = _config("outpost.toml", body);
+		let identity = requests(&[config]).unwrap().remove(0).tool.identity();
+		let Identity::Pypi(identity) = identity else {
+			panic!("expected a pypi identity");
+		};
+		assert_eq!(identity.extras, vec!["a-b".to_owned(), "socks".to_owned()]);
+	}
+
+	#[test]
+	fn rejects_invalid_extras() {
+		for extra in ["", "-socks", "socks,http2", "socks]"] {
+			let body = formatdoc! {r#"
+			[tools]
+			"pypi:tool" = {{ version = "1", extras = ["{extra}"] }}
+			"#};
+			let config = _config("outpost.toml", &body);
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidExtra { .. })), "{extra}");
+		}
 	}
 }

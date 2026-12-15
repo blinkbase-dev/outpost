@@ -115,7 +115,10 @@ fn _resolve(identity: &PypiIdentity, uv_dir: &Path, python_dir: &Path, python_ve
 
 // uv reads ==26 as 26.0.0, so a prefix needs the wildcard
 fn _requirement(identity: &PypiIdentity) -> String {
-	let name = &identity.name;
+	let name = match identity.extras.as_slice() {
+		[] => identity.name.clone(),
+		extras => format!("{}[{}]", identity.name, extras.join(",")),
+	};
 	match &identity.requested {
 		Version::Latest => name.clone(),
 		Version::Prefix(prefix) => format!("{name}=={prefix}.*"),
@@ -334,6 +337,11 @@ pub(crate) fn tool_binaries(lock: &PypiLock, install_dir: &Path) -> io::Result<V
 	Ok(binaries)
 }
 
+// package and extra names share these rules
+pub(crate) fn is_valid_name(name: &str) -> bool {
+	regex!(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-._]*[a-zA-Z0-9])?$").is_match(name)
+}
+
 // pypi treats foo-bar, foo_bar and Foo.Bar as the same package
 pub(crate) fn normalize_name(name: &str) -> String {
 	regex!(r"[._-]+").replace_all(name, "-").to_ascii_lowercase()
@@ -419,10 +427,17 @@ mod tests {
 		] {
 			let identity = PypiIdentity {
 				name: "tool".to_owned(),
+				extras: Vec::new(),
 				requested: Version::parse(input),
 			};
 			assert_eq!(_requirement(&identity), expected, "{input}");
 		}
+		let identity = PypiIdentity {
+			name: "tool".to_owned(),
+			extras: vec!["a".to_owned(), "b".to_owned()],
+			requested: Version::parse("26"),
+		};
+		assert_eq!(_requirement(&identity), "tool[a,b]==26.*");
 	}
 
 	#[test]

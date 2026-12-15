@@ -265,6 +265,7 @@ pub(crate) struct PythonIdentity {
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PypiIdentity {
 	pub(crate) name: String,
+	pub(crate) extras: Vec<String>,
 	pub(crate) requested: Version,
 }
 
@@ -323,7 +324,7 @@ impl ToolKey {
 				Ok(Self::Npm { name: name.to_owned() })
 			}
 			"pypi" => {
-				if !regex!(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-._]*[a-zA-Z0-9])?$").is_match(name) {
+				if !pypi::is_valid_name(name) {
 					return Err(ToolKeyError::InvalidPypiName);
 				}
 				Ok(Self::Pypi {
