@@ -323,7 +323,7 @@ pub(crate) fn search_paths() -> Vec<PathBuf> {
 }
 
 // the folder in search_paths also has python and the binaries of dependencies
-pub(crate) fn tool_binaries(lock: &PypiLock, install_dir: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn tool_binaries(lock: &PypiLock, install_dir: &Path, expose: &[&str]) -> io::Result<Vec<(String, PathBuf)>> {
 	let lib_dir = if cfg!(windows) {
 		install_dir.join("Lib")
 	} else {
@@ -332,17 +332,20 @@ pub(crate) fn tool_binaries(lock: &PypiLock, install_dir: &Path) -> io::Result<V
 	let mut binaries = Vec::new();
 	for entry in std::fs::read_dir(lib_dir.join("site-packages"))? {
 		let entry = entry?;
-		// find the tool's own info folder, such as black-26.12.0.dist-info
+		// find the info folders of the tool and the exposed packages, such as black-26.12.0.dist-info
 		let file_name = entry.file_name();
-		let name = file_name.to_str().and_then(|name| name.strip_suffix(".dist-info")?.split('-').next());
-		if name.is_none_or(|name| normalize_name(name) != lock.identity.name) {
+		let Some(name) = file_name.to_str().and_then(|name| name.strip_suffix(".dist-info")?.split('-').next()) else {
+			continue;
+		};
+		let name = normalize_name(name);
+		if name != lock.identity.name && !expose.contains(&name.as_str()) {
 			continue;
 		}
 		let record = std::fs::read_to_string(entry.path().join("RECORD"))?;
 		for line in record.lines() {
 			// ../../Scripts/black.exe,sha256=0b9k4oFR...,47104
 			if let Some((path, _)) = line.strip_prefix("../").and_then(|line| line.split_once(',')) {
-				binaries.push(PathBuf::from(path.trim_start_matches("../")));
+				binaries.push((name.clone(), PathBuf::from(path.trim_start_matches("../"))));
 			}
 		}
 	}

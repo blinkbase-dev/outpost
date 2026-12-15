@@ -89,8 +89,7 @@ mod pypi {
 
 	use super::*;
 
-	#[test]
-	fn creates_shims_only_for_tool_binaries() {
+	pub(super) fn _pypi_fixture(config: &str) -> Fixture {
 		let lock = indoc! {r#"
 		version = 1
 
@@ -106,7 +105,7 @@ mod pypi {
 		[tool.pypi_packages]
 		"my-tool==1.0.0" = ["sha256:aa"]
 		"#};
-		let fixture = Fixture::new("").with_lock(lock);
+		let fixture = Fixture::new(config).with_lock(lock);
 		let install_path = "pypi_my_tool/1.0.0_557ceb13";
 		let (parents, bin, extension, site_packages) = if cfg!(windows) {
 			("../..", "Scripts", ".exe", "Lib/site-packages")
@@ -117,11 +116,18 @@ mod pypi {
 			fixture.script(install_path, &format!("{bin}/{name}{extension}"), 7);
 		}
 		let site_packages = fixture.config_dir.join("tools").join(install_path).join(site_packages);
-		for (dist_info, command) in [("my_tool-1.0.0.dist-info", "tool"), ("dependency-1.0.0.dist-info", "dependency")] {
+		for (dist_info, command) in [("my_tool-1.0.0.dist-info", "tool"), ("my_dependency-1.0.0.dist-info", "dependency")] {
 			let dist_info = site_packages.join(dist_info);
 			std::fs::create_dir_all(&dist_info).unwrap();
 			std::fs::write(dist_info.join("RECORD"), format!("{parents}/{bin}/{command}{extension},sha256=aa,7\n")).unwrap();
 		}
+		fixture
+	}
+
+	#[test]
+	fn creates_shims_only_for_tool_binaries() {
+		let fixture = _pypi_fixture("");
+		let extension = if cfg!(windows) { ".exe" } else { "" };
 		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
@@ -549,9 +555,10 @@ mod search_paths {
 	}
 }
 
-mod exposed {
+mod expose {
 	use indoc::{formatdoc, indoc};
 
+	use super::pypi::_pypi_fixture;
 	use super::*;
 
 	const LOCK: &str = indoc! {r#"
@@ -573,7 +580,10 @@ mod exposed {
 
 	[binaries.'github_a_repo\1.0.0']
 	search_paths = [""]
-	exposed = ["tool.exe"]
+	expose = [
+	 "missing*",
+	 "tool.exe",
+	]
 	binaries = ["tool.exe"]
 
 	[[shims.tool]]
@@ -592,7 +602,10 @@ mod exposed {
 
 	[binaries."github_a_repo/1.0.0"]
 	search_paths = [""]
-	exposed = ["tool"]
+	expose = [
+	 "missing*",
+	 "tool",
+	]
 	binaries = ["tool"]
 
 	[[shims.tool]]
@@ -606,20 +619,21 @@ mod exposed {
 	"#};
 
 	#[test]
-	fn exposes_only_listed_binaries() {
+	fn exposes_only_listed_binaries_for_github() {
 		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
 		let hidden = if cfg!(windows) { "hidden.exe" } else { "hidden" };
-		let config = indoc! {r#"
+		let config = formatdoc! {r#"
 		[tools]
-		"github:a/repo" = { version = "1", exposed = ["{name}"] }
-		"#}
-		.replace("{name}", name);
+		"github:a/repo" = {{ version = "1", expose = ["{name}", "missing*"] }}
+		"#};
 		let fixture = Fixture::new(&config).with_lock(LOCK);
 		fixture.script("github_a_repo/1.0.0", name, 7);
 		fixture.script("github_a_repo/1.0.0", hidden, 7);
 		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
+		assert!(stderr.contains("warning: no binary matches 'missing*' in github:a/repo@1"), "{stderr}");
+		assert!(stderr.contains("from ") && stderr.contains("outpost.toml"), "{stderr}");
 		let state = fixture.state();
 		assert_eq!(state, INDEXED_STATE);
 		let shims = fixture.config_dir.join("shims");
@@ -628,7 +642,7 @@ mod exposed {
 	}
 
 	#[test]
-	fn exposes_listed_binaries_after_narrowing() {
+	fn exposes_listed_binaries_after_narrowing_for_github() {
 		let initial = indoc! {r#"
 		[tools]
 		"github:a/repo" = "1"
@@ -645,11 +659,10 @@ mod exposed {
 		assert!(shims.join(name).exists());
 		assert!(shims.join(hidden).exists());
 		// narrowing the list drops the binary from the next reindex
-		let config = indoc! {r#"
+		let config = formatdoc! {r#"
 		[tools]
-		"github:a/repo" = { version = "1", exposed = ["{name}"] }
-		"#}
-		.replace("{name}", name);
+		"github:a/repo" = {{ version = "1", expose = ["{name}", "missing*"] }}
+		"#};
 		std::fs::write(fixture.config_dir.join("outpost.toml"), &config).unwrap();
 		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
@@ -660,21 +673,21 @@ mod exposed {
 	}
 
 	#[test]
-	fn warns_when_a_pattern_matches_no_binary() {
-		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		let config = formatdoc! {r#"
+	fn exposes_binaries_of_listed_packages_for_pypi() {
+		let config = indoc! {r#"
 		[tools]
-		"github:a/repo" = {{ version = "1", exposed = ["{name}", "missing*"] }}
+		"pypi:my-tool" = { version = "1", expose = ["my.dependency", "missing"] }
 		"#};
-		let fixture = Fixture::new(&config).with_lock(LOCK);
-		fixture.script("github_a_repo/1.0.0", name, 7);
+		let fixture = _pypi_fixture(config);
+		let extension = if cfg!(windows) { ".exe" } else { "" };
 		let output = fixture.run(OP, &["shim"], &[]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(output.status.success(), "{stderr}");
-		assert!(stderr.contains("warning: no binary matches 'missing*' in github:a/repo@1"), "{stderr}");
-		assert!(stderr.contains("from ") && stderr.contains("outpost.toml"), "{stderr}");
-		let shims = fixture.config_dir.join("shims");
-		assert!(shims.join(name).exists());
+		assert!(stderr.contains("warning: no binary comes from 'missing' in pypi:my-tool@1"), "{stderr}");
+		let shims = std::fs::read_dir(fixture.config_dir.join("shims")).unwrap();
+		let mut names: Vec<_> = shims.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+		names.sort();
+		assert_eq!(names, vec![format!("dependency{extension}"), format!("tool{extension}")]);
 	}
 }
 

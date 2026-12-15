@@ -75,25 +75,25 @@ impl Default for State {
 pub(crate) struct IndexedBinaries {
 	pub(crate) search_paths: Vec<PathBuf>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) exposed: Option<Vec<String>>,
+	pub(crate) expose: Option<Vec<String>>,
 	pub(crate) binaries: Vec<PathBuf>,
 }
 
 impl IndexedBinaries {
-	pub(crate) fn new<T>(search_paths: &[&Path], exposed: Option<&[(T, &str)]>) -> Self {
+	pub(crate) fn new<T>(search_paths: &[&Path], expose: Option<&[(T, &str)]>) -> Self {
 		// sort search paths and exposed patterns so their order does not matter
 		let mut search_paths: Vec<PathBuf> = search_paths.iter().map(|search_path| search_path.to_path_buf()).collect();
 		search_paths.sort();
 		search_paths.dedup();
-		let exposed = exposed.map(|patterns| {
-			let mut exposed: Vec<String> = patterns.iter().map(|(_, pattern)| (*pattern).to_owned()).collect();
-			exposed.sort();
-			exposed.dedup();
-			exposed
+		let expose = expose.map(|patterns| {
+			let mut expose: Vec<String> = patterns.iter().map(|(_, pattern)| (*pattern).to_owned()).collect();
+			expose.sort();
+			expose.dedup();
+			expose
 		});
 		Self {
 			search_paths,
-			exposed,
+			expose,
 			binaries: Vec::new(),
 		}
 	}
@@ -274,7 +274,7 @@ mod tests {
 			registered_paths: vec![PathBuf::from("project/outpost.toml")],
 			binaries: BTreeMap::from([(PathBuf::from("github_owner_repo/1.2.3"), IndexedBinaries {
 				search_paths: vec![PathBuf::from("")],
-				exposed: Some(vec!["rg".to_owned()]),
+				expose: Some(vec!["rg".to_owned()]),
 				binaries: vec![PathBuf::from("rg"), PathBuf::from("doc/rg")],
 			})]),
 			shims: BTreeMap::from([("rg".to_owned(), vec![ShimEntry::Github(GithubShim {

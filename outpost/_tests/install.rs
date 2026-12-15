@@ -1187,7 +1187,7 @@ mod resolution_cache {
 	}
 }
 
-mod exposed {
+mod expose {
 	use super::*;
 
 	#[test]
@@ -1200,7 +1200,7 @@ mod exposed {
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["*"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", expose = ["*"] }}
 		"#};
 		let fixture = Fixture::new(&config);
 		let output = fixture.run(OP, &["install"], &[DEV]);
@@ -1215,7 +1215,7 @@ mod exposed {
 
 		[binaries.{install_path_toml}]
 		search_paths = [""]
-		exposed = ["*"]
+		expose = ["*"]
 		binaries = ["{binary}"]
 
 		[[shims.tool]]
@@ -1242,7 +1242,7 @@ mod exposed {
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["**/{helper}"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", expose = ["**/{helper}"] }}
 		"#};
 		let fixture = Fixture::new(&config);
 		let output = fixture.run(OP, &["install"], &[DEV]);
@@ -1258,7 +1258,7 @@ mod exposed {
 
 		[binaries.{install_path_toml}]
 		search_paths = [""]
-		exposed = ["**/{helper}"]
+		expose = ["**/{helper}"]
 		binaries = [{nested_binary}]
 
 		[[shims.helper]]
@@ -1286,11 +1286,11 @@ mod exposed {
 		// both requests resolve to the same artifact
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["{binary}"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", expose = ["{binary}"] }}
 		"#};
 		let env = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "v1.0.0", api_url = "{api_url}", exposed = ["bin/{helper}"] }}
+		"github:owner/repo" = {{ version = "v1.0.0", api_url = "{api_url}", expose = ["bin/{helper}"] }}
 		"#};
 		let fixture = Fixture::new(&config).with_env("dev", &env);
 		let output = fixture.run(OP, &["install"], &[DEV]);
@@ -1306,7 +1306,7 @@ mod exposed {
 
 		[binaries.{install_path_toml}]
 		search_paths = [""]
-		exposed = [
+		expose = [
 		 "bin/{helper}",
 		 "{binary}",
 		]
@@ -1374,7 +1374,7 @@ mod exposed {
 		// narrowing the list reindexes the installed tool without installing it again
 		let config = formatdoc! {r#"
 		[tools]
-		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", exposed = ["{binary}"] }}
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}", expose = ["{binary}"] }}
 		"#};
 		std::fs::write(fixture.config_dir.join("outpost.toml"), config).unwrap();
 		let output = fixture.run(OP, &["install"], &[DEV]);
@@ -1388,7 +1388,7 @@ mod exposed {
 
 		[binaries.{install_path_toml}]
 		search_paths = [""]
-		exposed = ["{binary}"]
+		expose = ["{binary}"]
 		binaries = ["{binary}"]
 
 		[[shims.tool]]
