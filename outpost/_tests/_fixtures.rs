@@ -88,21 +88,29 @@ impl Fixture {
 		path
 	}
 
-	pub fn run(&self, program: impl AsRef<OsStr>, args: &[&str], vars: &[(&str, &str)]) -> Output {
+	pub fn run(&self, program: impl AsRef<OsStr>, args: &[&str], env: &[(&str, &str)]) -> Output {
 		let mut command = Command::new(program);
 		command.current_dir(&self.cwd).env_clear();
-		#[cfg(windows)]
-		if let Some(value) = std::env::var_os("SystemRoot") {
-			command.env("SystemRoot", value);
+		let inherited = [
+			"SYSTEMROOT",
+			"LLVM_PROFILE_FILE", // coverage runs write profiles to the path this names
+			"GITHUB_TOKEN",      // github limits requests without a token
+		];
+		for key in inherited {
+			if let Some(value) = std::env::var_os(key) {
+				command.env(key, value);
+			}
 		}
 		// windows falls back to the unwritable C:\Windows when TEMP is unset
 		command.env("TEMP", self.dir.path());
-		// coverage runs write profiles to the path this names
-		if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
-			command.env("LLVM_PROFILE_FILE", value);
-		}
 		command.env("OUTPOST_CONFIG_DIR", &self.config_dir).env("OUTPOST_DATA_DIR", &self.config_dir);
-		command.args(args).envs(vars.iter().copied()).output().unwrap()
+		command.args(args).envs(env.iter().copied());
+		// uv's relocatable scripts find realpath and dirname in PATH
+		if cfg!(unix) {
+			let path = env.iter().find(|(name, _)| *name == "PATH").map(|(_, value)| format!("{value}:"));
+			command.env("PATH", path.unwrap_or_default() + "/usr/bin:/bin");
+		}
+		command.output().unwrap()
 	}
 
 	// a locked asset skips resolution, so without the lock the next install resolves via the cache

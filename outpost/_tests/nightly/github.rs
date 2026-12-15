@@ -11,8 +11,7 @@ fn installs_and_runs_gh() {
 	"github:cli/cli" = "=2.107.0"
 	"#};
 	let fixture = Fixture::new(config);
-	let token = std::env::var("GITHUB_TOKEN").unwrap_or_default();
-	let output = fixture.run(OP, &["install"], &[("GITHUB_TOKEN", &token)]);
+	let output = fixture.run(OP, &["install"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -97,8 +96,7 @@ fn installs_and_runs_nextest_lane() {
 	"github:nextest-rs/nextest" = "cargo-nextest-0.9.152"
 	"#};
 	let fixture = Fixture::new(config);
-	let token = std::env::var("GITHUB_TOKEN").unwrap_or_default();
-	let output = fixture.run(OP, &["install"], &[("GITHUB_TOKEN", &token)]);
+	let output = fixture.run(OP, &["install"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -190,8 +188,7 @@ fn installs_and_runs_qpdf() {
 	"github:qpdf/qpdf" = "12.4.3"
 	"#};
 	let fixture = Fixture::new(config);
-	let token = std::env::var("GITHUB_TOKEN").unwrap_or_default();
-	let output = fixture.run(OP, &["install"], &[("GITHUB_TOKEN", &token)]);
+	let output = fixture.run(OP, &["install"], &[]);
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	let stdout = String::from_utf8(output.stdout).unwrap();
