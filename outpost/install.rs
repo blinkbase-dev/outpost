@@ -13,7 +13,7 @@ use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
 use crate::backend::npm::{self, NpmBackend};
-use crate::backend::pypi::PypiBackend;
+use crate::backend::pypi::{self, PypiBackend};
 use crate::backend::python::{PythonBackend, PythonOptions, PythonVariant};
 use crate::backend::rust::{self, RustBackend, RustOptions};
 use crate::config::loader::{self, ConfigFile, ConfigScope};
@@ -491,6 +491,22 @@ async fn _install<'a>(
 				.collect()
 		}
 		Installer::Uv => {
+			let progress: pypi::PypiProgressFn = Arc::new(move |event| {
+				let packages: Vec<_> = event.downloads.into_iter().map(|(name, _)| name).collect();
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					component: None,
+					stage: match event.stage {
+						pypi::PypiStage::Download => progress::Stage::Download,
+						pypi::PypiStage::Install => progress::Stage::Install,
+					},
+					subject: packages.join(", "),
+					done: event.done,
+					total: 0,
+					unit: progress::Unit::Bytes,
+					finished: event.finished,
+				})
+			});
 			let tools: Vec<_> = tools
 				.iter()
 				.map(|&(lock_path, tool)| {
@@ -499,7 +515,7 @@ async fn _install<'a>(
 				})
 				.collect();
 			PypiBackend
-				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir)
+				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
 				.await
 				.into_iter()
 				.map(|result| result.map_err(Into::into))

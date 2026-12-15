@@ -1,63 +1,79 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::IsTerminal;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use console::Term;
 
 use super::_screen::Screen;
 
-const DRAW_INTERVAL: Duration = Duration::from_millis(100);
+// the ticker refreshes speeds before each draw, so they also fall while no bytes arrive
+const TICK_INTERVAL: Duration = Duration::from_millis(250);
+const RATE_WINDOW: Duration = Duration::from_secs(5);
 
 pub(crate) struct ProgressBar<S: Screen = Term> {
 	screen: Option<S>,
-	draw_interval: Duration,
-	inner: Mutex<Inner>,
+	inner: Arc<Mutex<Inner>>,
+	ticker: Option<JoinHandle<()>>,
 }
 
 struct Inner {
 	state: State,
 	drawn_lines: usize,
-	last_draw: Instant,
+	stopped: bool,
 }
 
 impl ProgressBar {
 	pub(crate) fn new(labels: Vec<String>) -> Self {
 		let screen = std::io::stderr().is_terminal().then(Term::stderr);
-		Self::with_screen(labels, screen, DRAW_INTERVAL)
+		Self::with_screen(labels, screen, TICK_INTERVAL)
+	}
+}
+
+impl<S: Screen + Clone + 'static> ProgressBar<S> {
+	// skip the ticker and events without a screen
+	fn with_screen(labels: Vec<String>, screen: Option<S>, tick_interval: Duration) -> Self {
+		let inner = Arc::new(Mutex::new(Inner {
+			state: State::new(labels),
+			drawn_lines: 0,
+			stopped: false,
+		}));
+		let ticker = screen.clone().map(|screen| {
+			let inner = Arc::clone(&inner);
+			thread::spawn(move || Self::_tick(&screen, &inner, tick_interval))
+		});
+		Self { screen, inner, ticker }
 	}
 }
 
 impl<S: Screen> ProgressBar<S> {
-	// skip events without a screen
-	fn with_screen(labels: Vec<String>, screen: Option<S>, draw_interval: Duration) -> Self {
-		Self {
-			screen,
-			draw_interval,
-			inner: Mutex::new(Inner {
-				state: State::new(labels),
-				drawn_lines: 0,
-				// backdate the last draw so the first record draws
-				last_draw: Instant::now().checked_sub(draw_interval).unwrap_or_else(Instant::now),
-			}),
+	pub(crate) fn record(&self, event: ProgressEvent) {
+		if self.screen.is_none() {
+			return;
 		}
+		self.inner.lock().unwrap().state.update(event, Instant::now());
 	}
 
-	pub(crate) fn record(&self, event: ProgressEvent) {
-		let Some(screen) = &self.screen else {
-			return;
-		};
-		let mut inner = self.inner.lock().unwrap();
-		// many packages can finish at once before a long wait, so only byte events are throttled
-		let throttled = event.unit == Unit::Bytes;
-		inner.state.update(event, Instant::now());
-		if throttled && inner.last_draw.elapsed() < self.draw_interval {
-			return;
+	fn _tick(screen: &S, inner: &Mutex<Inner>, tick_interval: Duration) {
+		loop {
+			thread::park_timeout(tick_interval);
+			let Ok(mut inner) = inner.lock() else {
+				return;
+			};
+			// stop once drop has cleared the lines
+			if inner.stopped {
+				return;
+			}
+			// draw nothing before the first record
+			if inner.state.rows.is_empty() && inner.state.finished_count == 0 {
+				continue;
+			}
+			inner.state.tick(Instant::now());
+			let (height, columns) = screen.size();
+			let lines = draw(&inner.state, columns as usize, height as usize);
+			inner.drawn_lines = Self::_write(screen, &lines, inner.drawn_lines);
 		}
-		let (height, columns) = screen.size();
-		let lines = draw(&inner.state, columns as usize, height as usize);
-		inner.drawn_lines = Self::_write(screen, &lines, inner.drawn_lines);
-		inner.last_draw = Instant::now();
 	}
 
 	fn _write(screen: &S, lines: &[String], drawn_lines: usize) -> usize {
@@ -75,15 +91,21 @@ impl<S: Screen> Drop for ProgressBar<S> {
 		let Some(screen) = &self.screen else {
 			return;
 		};
-		if let Ok(inner) = self.inner.lock() {
+		if let Ok(mut inner) = self.inner.lock() {
+			inner.stopped = true;
 			screen.clear_last_lines(inner.drawn_lines);
 			screen.flush();
+		}
+		if let Some(ticker) = self.ticker.take() {
+			// wake the ticker so it sees stopped without waiting out the interval
+			ticker.thread().unpark();
+			let _ = ticker.join();
 		}
 	}
 }
 
 fn draw(state: &State, width: usize, height: usize) -> Vec<String> {
-	let mut lines = vec![draw_header(&state.header())];
+	let mut lines = vec![draw_header(state)];
 	for (index, row) in &state.rows {
 		lines.push(draw_row(row, width));
 		if let Some(components) = state.components.get(index) {
@@ -107,8 +129,10 @@ struct State {
 	labels: Vec<String>,
 	rows: BTreeMap<usize, Row>,
 	components: BTreeMap<usize, BTreeMap<String, Row>>,
+	download_rate: f64,
+	extract_rate: f64,
 	finished: Vec<bool>,
-	done: usize,
+	finished_count: usize,
 }
 
 impl State {
@@ -118,8 +142,10 @@ impl State {
 			labels,
 			rows: BTreeMap::new(),
 			components: BTreeMap::new(),
+			download_rate: 0.0,
+			extract_rate: 0.0,
 			finished,
-			done: 0,
+			finished_count: 0,
 		}
 	}
 
@@ -138,28 +164,27 @@ impl State {
 			// a finished component leaves the screen but its tool row keeps counting its bytes as done
 			if let Some(component) = &event.component {
 				if let Some(row) = self.components.get_mut(&event.index).and_then(|rows| rows.get_mut(component)) {
-					row.rate = 0.0;
 					row.finished = true;
+					if let Some(metrics) = row.metrics.get_mut(&row.stage) {
+						metrics.end();
+					}
 				}
-				self._sum_components(event.index);
+				self._aggregate_progress(event.index);
 				return;
 			}
 			// tools that failed before reporting have no row but still count
 			self.rows.remove(&event.index);
 			self.components.remove(&event.index);
 			self.finished[event.index] = true;
-			self.done += 1;
+			self.finished_count += 1;
 			return;
 		}
 		let new_row = |label| Row {
 			label,
 			stage: event.stage,
 			subject: String::new(),
-			done: 0,
-			total: event.total,
 			unit: event.unit,
-			rate: 0.0,
-			last_update: now,
+			metrics: BTreeMap::new(),
 			finished: false,
 		};
 		let tool = self.rows.entry(event.index).or_insert_with(|| new_row(self.labels[event.index].clone()));
@@ -173,26 +198,32 @@ impl State {
 				.or_insert_with(|| new_row(format!("  {component}"))),
 			None => tool,
 		};
-		if row.stage != event.stage || (event.total > 0 && event.done >= event.total) {
-			row.rate = 0.0;
-		} else {
-			// compute the rate as an exponential moving average of the bytes per second between events
-			let elapsed = now.saturating_duration_since(row.last_update).as_secs_f64();
-			if elapsed > 0.0 {
-				let instant = event.done.saturating_sub(row.done) as f64 / elapsed;
-				row.rate = if row.rate == 0.0 { instant } else { row.rate * 0.7 + instant * 0.3 };
-			}
+		let moved = row.stage != event.stage;
+		if moved && let Some(metrics) = row.metrics.get_mut(&row.stage) {
+			metrics.end();
 		}
 		row.stage = event.stage;
 		row.subject = event.subject;
-		row.done = event.done;
-		row.total = event.total;
-		row.last_update = now;
-		self._sum_components(event.index);
+		let metrics = row.metrics.entry(event.stage).or_insert_with(|| Metrics {
+			done: 0,
+			total: 0,
+			rate: 0.0,
+			started_at: now,
+			ended: false,
+			samples: VecDeque::new(),
+		});
+		// the speed counts from the stage start, or from the last event before bytes arrived
+		if event.done == 0 {
+			metrics.started_at = now;
+			metrics.samples.clear();
+		}
+		metrics.done = event.done;
+		metrics.total = event.total;
+		self._aggregate_progress(event.index);
 	}
 
-	// overwrite the tool row with the combined stage, bytes and rate of its components
-	fn _sum_components(&mut self, index: usize) {
+	// overwrite the tool row with the combined stage and metrics of its components
+	fn _aggregate_progress(&mut self, index: usize) {
 		let Some(components) = self.components.get(&index) else {
 			return;
 		};
@@ -200,43 +231,62 @@ impl State {
 			debug_assert!(false, "components without a tool row at index {index}");
 			return;
 		};
-		// show the earliest stage of the unfinished components
-		tool.stage = components.values().filter(|row| !row.finished).map(|row| row.stage).min().unwrap_or(tool.stage);
-		tool.done = 0;
-		tool.total = 0;
-		tool.rate = 0.0;
-		// count components finished or past that stage as done
-		for component in components.values() {
-			tool.total += component.total;
-			if component.stage == tool.stage && !component.finished {
-				tool.done += component.done;
-				tool.rate += component.rate;
-			} else {
-				tool.done += component.total;
-			}
+		// show the earliest stage among unfinished components that are not queued
+		tool.stage = components
+			.values()
+			.filter(|row| !row.finished)
+			.min_by_key(|row| {
+				let metrics = &row.metrics[&row.stage];
+				let queued = row.stage == Stage::Download && metrics.total > 0 && metrics.done >= metrics.total;
+				(queued, row.stage)
+			})
+			.map_or(tool.stage, |row| row.stage);
+		// rebuild the tool's metrics from the components, retaining the previous samples
+		let mut previous = std::mem::take(&mut tool.metrics);
+		for (stage, metrics) in components.values().flat_map(|row| &row.metrics) {
+			let combined = tool.metrics.entry(*stage).or_insert_with(|| Metrics {
+				done: 0,
+				total: 0,
+				rate: 0.0,
+				started_at: metrics.started_at,
+				ended: true,
+				samples: previous.remove(stage).map(|metrics| metrics.samples).unwrap_or_default(),
+			});
+			combined.done += metrics.done;
+			combined.total += metrics.total;
+			combined.started_at = combined.started_at.min(metrics.started_at);
+			combined.ended &= metrics.ended;
 		}
 	}
 
-	fn header(&self) -> Header {
-		let mut download_rate = 0.0;
-		let mut extract_rate = 0.0;
-		// sum component rates instead of the tool row since components can be in different stages
-		let rows = self.rows.iter().flat_map(|(index, tool)| match self.components.get(index) {
-			Some(components) => components.values().collect(),
-			None => vec![tool],
-		});
-		for row in rows {
-			match row.stage {
-				Stage::Download => download_rate += row.rate,
-				Stage::Extract => extract_rate += row.rate,
-				Stage::Install => {}
+	fn tick(&mut self, now: Instant) {
+		// bytes per second over the last window, or since the stage started within it
+		for row in self.rows.values_mut().chain(self.components.values_mut().flat_map(BTreeMap::values_mut)) {
+			for metrics in row.metrics.values_mut() {
+				metrics.samples.push_back((now, metrics.done));
+				// keep the newest sample at least a window old as the reference
+				while metrics.samples.get(1).is_some_and(|&(at, _)| now.saturating_duration_since(at) >= RATE_WINDOW) {
+					metrics.samples.pop_front();
+				}
+				let (ref_at, ref_done) = match metrics.samples.front() {
+					Some(&(at, done)) if now.saturating_duration_since(at) >= RATE_WINDOW => (at, done),
+					_ => (metrics.started_at, 0),
+				};
+				let elapsed = now.saturating_duration_since(ref_at).as_secs_f64();
+				// ended and queued stages have no speed
+				let idle = metrics.ended || (metrics.total > 0 && metrics.done >= metrics.total) || elapsed == 0.0;
+				metrics.rate = if idle { 0.0 } else { metrics.done.saturating_sub(ref_done) as f64 / elapsed };
 			}
 		}
-		Header {
-			done: self.done,
-			total: self.labels.len(),
-			download_rate,
-			extract_rate,
+		// tool rows already combine their components
+		self.download_rate = 0.0;
+		self.extract_rate = 0.0;
+		for (stage, metrics) in self.rows.values().flat_map(|row| &row.metrics) {
+			match stage {
+				Stage::Download => self.download_rate += metrics.rate,
+				Stage::Extract => self.extract_rate += metrics.rate,
+				Stage::Install => {}
+			}
 		}
 	}
 }
@@ -253,22 +303,15 @@ pub(crate) struct ProgressEvent {
 }
 
 // 3/12  dl 8.1 MiB/s  ex 4.2 MiB/s
-fn draw_header(header: &Header) -> String {
-	let mut line = format!("{}/{}", header.done, header.total);
-	if header.download_rate > 0.0 {
-		line.push_str(&format!("  dl {}/s", _format_bytes(header.download_rate)));
+fn draw_header(state: &State) -> String {
+	let mut line = format!("{}/{}", state.finished_count, state.labels.len());
+	if state.download_rate > 0.0 {
+		line.push_str(&format!("  dl {}/s", _format_bytes(state.download_rate)));
 	}
-	if header.extract_rate > 0.0 {
-		line.push_str(&format!("  ex {}/s", _format_bytes(header.extract_rate)));
+	if state.extract_rate > 0.0 {
+		line.push_str(&format!("  ex {}/s", _format_bytes(state.extract_rate)));
 	}
 	line
-}
-
-struct Header {
-	done: usize,
-	total: usize,
-	download_rate: f64,
-	extract_rate: f64,
 }
 
 // github:a/b@v1.2.3  downloading  [##########----------]       2.6 MiB/5.2 MiB     6.1 MiB/s  00:03
@@ -297,13 +340,14 @@ struct Header {
 // rows without bytes done or a total
 // label, stage, subject filling the fixed cells of the base breakpoints
 fn draw_row(row: &Row, width: usize) -> String {
+	let metrics = &row.metrics[&row.stage];
 	let stage = match row.stage {
-		Stage::Download if row.total > 0 && row.done >= row.total => "queued",
+		Stage::Download if metrics.total > 0 && metrics.done >= metrics.total => "queued",
 		Stage::Download => "downloading",
 		Stage::Extract => "extracting",
 		Stage::Install => "installing",
 	};
-	if row.done == 0 && row.total == 0 {
+	if metrics.done == 0 && metrics.total == 0 {
 		// the tail takes the fixed cells of each breakpoint so the label lines up with the other rows
 		let tail_width = if width >= 108 {
 			80
@@ -323,14 +367,14 @@ fn draw_row(row: &Row, width: usize) -> String {
 		return format!("{label:<label_width$}{tail}").trim_end().to_owned();
 	}
 	let bar_cells = if width >= 108 { 20 } else { 10 };
-	let speed = format!("{}/s", _format_bytes(row.rate));
+	let speed = format!("{}/s", _format_bytes(metrics.rate));
 	let (amount, speed) = match row.unit {
-		Unit::Bytes if row.total == 0 => (_format_bytes(row.done as f64), speed),
-		Unit::Bytes => (format!("{}/{}", _format_bytes(row.done as f64), _format_bytes(row.total as f64)), speed),
-		Unit::Packages => (format!("{}/{}", row.done, row.total), String::new()),
+		Unit::Bytes if metrics.total == 0 => (_format_bytes(metrics.done as f64), speed),
+		Unit::Bytes => (format!("{}/{}", _format_bytes(metrics.done as f64), _format_bytes(metrics.total as f64)), speed),
+		Unit::Packages => (format!("{}/{}", metrics.done, metrics.total), String::new()),
 	};
 	// rows with an unknown total or a package count display the subject instead of a bar
-	if row.total == 0 || row.unit == Unit::Packages {
+	if metrics.total == 0 || row.unit == Unit::Packages {
 		let subject_width = bar_cells + 2;
 		let subject = _truncate(&row.subject, subject_width);
 		let tail = if width >= 96 {
@@ -346,10 +390,10 @@ fn draw_row(row: &Row, width: usize) -> String {
 		let label = _truncate(&row.label, label_width);
 		return format!("{label:<label_width$}{tail}").trim_end().to_owned();
 	}
-	let ratio = row.done.min(row.total) as f64 / row.total as f64;
+	let ratio = metrics.done.min(metrics.total) as f64 / metrics.total as f64;
 	let filled = (ratio * bar_cells as f64).round() as usize;
 	let bar = format!("[{}{}]", "#".repeat(filled), "-".repeat(bar_cells - filled));
-	let eta = _format_eta(row.total.saturating_sub(row.done) as f64 / row.rate);
+	let eta = _format_eta(metrics.total.saturating_sub(metrics.done) as f64 / metrics.rate);
 	let tail = if width >= 96 {
 		format!("  {stage:<11}  {bar} {amount:>21}  {speed:>12}  {eta:>5}")
 	} else if width >= 80 {
@@ -369,11 +413,8 @@ struct Row {
 	label: String,
 	stage: Stage,
 	subject: String,
-	done: u64,
-	total: u64,
 	unit: Unit,
-	rate: f64,
-	last_update: Instant,
+	metrics: BTreeMap<Stage, Metrics>,
 	finished: bool,
 }
 
@@ -382,6 +423,24 @@ pub(crate) enum Stage {
 	Download,
 	Extract,
 	Install,
+}
+
+#[derive(Clone)]
+struct Metrics {
+	done: u64,
+	total: u64,
+	rate: f64,
+	started_at: Instant,
+	ended: bool,
+	samples: VecDeque<(Instant, u64)>,
+}
+
+impl Metrics {
+	// a stage the row moved past is complete and has no speed
+	fn end(&mut self) {
+		self.done = self.done.max(self.total);
+		self.ended = true;
+	}
 }
 
 // the unit of measurement for done and total
@@ -431,110 +490,72 @@ mod screen_tests {
 	use std::time::Duration;
 
 	use super::*;
-	use crate::ui::_fixtures::{bar_event, bar_finished};
+	use crate::ui::_fixtures::{bar_event, bar_finished, wait_for_screen};
 	use crate::ui::_screen::FakeScreen;
 
-	fn _assert_downloading(line: &str, label: &str) {
-		assert!(line.starts_with(label), "expected {label}, got {line:?}");
-		assert!(line.contains("downloading"), "expected downloading, got {line:?}");
-	}
-
 	#[test]
-	fn redraws_each_record_in_place() {
+	fn redraws_each_tick_in_place() {
 		let screen = FakeScreen::new(24, 80);
 		let labels = vec!["github:owner/zero@v1".to_owned(), "github:owner/one@v1".to_owned()];
-		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::ZERO);
+		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::from_millis(1));
 		let total = 1000;
-		// start both downloads and finish extracting tool 0
+		// start both downloads
 		bar.record(bar_event(0, Stage::Download, 0, total));
 		bar.record(bar_event(1, Stage::Download, 0, total));
-		bar.record(bar_finished(0));
-		let frames = screen.frames();
-		assert_eq!(frames.len(), 3);
-		// starting tool 0 draws the header and its row
-		assert_eq!(frames[0].len(), 2);
-		assert_eq!(frames[0][0], "0/2");
-		_assert_downloading(&frames[0][1], "github:owner/zero@v1");
-		// starting tool 1 adds its row below tool 0
-		assert_eq!(frames[1].len(), 3);
-		assert_eq!(frames[1][0], "0/2");
-		_assert_downloading(&frames[1][1], "github:owner/zero@v1");
-		_assert_downloading(&frames[1][2], "github:owner/one@v1");
+		wait_for_screen(&screen, |lines| {
+			lines.len() == 3 && lines[0] == "0/2" && lines[1].starts_with("github:owner/zero@v1") && lines[2].starts_with("github:owner/one@v1")
+		});
 		// finishing tool 0 shrinks the frame so a stale row means the clear count was wrong
-		assert_eq!(frames[2].len(), 2);
-		assert_eq!(frames[2][0], "1/2");
-		_assert_downloading(&frames[2][1], "github:owner/one@v1");
+		bar.record(bar_finished(0));
+		wait_for_screen(&screen, |lines| {
+			lines.len() == 2 && lines[0] == "1/2" && lines[1].starts_with("github:owner/one@v1")
+		});
 		// drop clears the last frame
 		drop(bar);
 		assert!(screen.lines().is_empty(), "screen not cleared: {:?}", screen.lines());
 		assert_eq!(screen.frames().last(), Some(&Vec::new()));
 	}
-
-	#[test]
-	fn throttles_only_byte_records() {
-		let screen = FakeScreen::new(24, 80);
-		let labels = vec!["github:owner/zero@v1".to_owned(), "npm:eslint@9.39.3".to_owned()];
-		let bar = ProgressBar::with_screen(labels, Some(screen.clone()), Duration::MAX);
-		let total = 1000;
-		// carry tool 0 through both stages
-		bar.record(bar_event(0, Stage::Download, 0, total));
-		bar.record(bar_event(0, Stage::Download, total, total));
-		bar.record(bar_finished(0));
-		assert!(screen.frames().is_empty(), "drew {:?}", screen.frames());
-		// install two packages of tool 1
-		for done in [1, 2] {
-			let mut event = bar_event(1, Stage::Install, done, 86);
-			event.unit = Unit::Packages;
-			bar.record(event);
-		}
-		let frames = screen.frames();
-		assert_eq!(frames.len(), 2);
-		// the skipped records still counted tool 0 as done
-		assert_eq!(frames[0][0], "1/2");
-		assert!(frames[0][1].contains(" 1/86"), "expected 1/86, got {:?}", frames[0][1]);
-		assert!(frames[1][1].contains(" 2/86"), "expected 2/86, got {:?}", frames[1][1]);
-	}
 }
 
 #[cfg(test)]
 mod draw_tests {
-	use std::time::{Duration, Instant};
+	use std::time::Instant;
 
 	use indoc::indoc;
 
 	use super::*;
 	use crate::ui::_fixtures::{bar_event, bar_finished};
 
-	fn _row() -> Row {
+	fn _row(stage: Stage, done: u64, total: u64) -> Row {
+		let metrics = Metrics {
+			done,
+			total,
+			rate: 6.0 * 1024.0 * 1024.0,
+			started_at: Instant::now(),
+			ended: false,
+			samples: VecDeque::new(),
+		};
 		Row {
 			label: "github:owner/repo@v1.2.3".to_owned(),
-			stage: Stage::Download,
+			stage,
 			subject: String::new(),
-			done: 1024 * 1024,
-			total: 2 * 1024 * 1024,
 			unit: Unit::Bytes,
-			rate: 6.0 * 1024.0 * 1024.0,
-			last_update: Instant::now(),
+			metrics: BTreeMap::from([(stage, metrics)]),
 			finished: false,
 		}
 	}
 
 	#[test]
 	fn draws_at_exact_width_boundaries() {
-		let mut subject_row = _row();
+		let bar_row = _row(Stage::Download, 1024 * 1024, 2 * 1024 * 1024);
+		let mut subject_row = _row(Stage::Download, 1024 * 1024, 0);
 		subject_row.subject = "subject".to_owned();
-		subject_row.total = 0;
-		let mut package_row = _row();
-		package_row.stage = Stage::Install;
+		let mut package_row = _row(Stage::Install, 42, 86);
 		package_row.subject = "@eslint/js".to_owned();
-		package_row.done = 42;
-		package_row.total = 86;
 		package_row.unit = Unit::Packages;
-		let mut sizeless_row = _row();
+		let mut sizeless_row = _row(Stage::Download, 0, 0);
 		sizeless_row.subject = "subject".to_owned();
-		sizeless_row.done = 0;
-		sizeless_row.total = 0;
-		let rows = [_row(), subject_row, package_row, sizeless_row];
+		let rows = [bar_row, subject_row, package_row, sizeless_row];
 		let columns_108 = indoc! {r#"
 		downloading  [##########----------]       1.0 MiB/2.0 MiB     6.0 MiB/s  00:01
 		downloading  subject                              1.0 MiB     6.0 MiB/s
@@ -588,56 +609,27 @@ mod draw_tests {
 	}
 
 	#[test]
-	fn draws_header_first_and_index_order() {
-		let mut state = State::new(vec![
-			"github:owner/zero@v1".to_owned(),
-			"github:owner/one@v1".to_owned(),
-			"github:owner/two@v1".to_owned(),
-		]);
-		let total = 1000;
+	fn draws_rows_in_index_order_within_height() {
+		let mut state = State::new((0..6).map(|index| format!("github:owner/{index}@v1")).collect());
 		let t0 = Instant::now();
-		// start tools 0 and 2 and leave tool 1 inactive
-		state.update(bar_event(0, Stage::Download, 0, total), t0);
-		state.update(bar_event(2, Stage::Download, 0, total), t0);
-		let lines = draw(&state, 80, 24);
-		assert_eq!(lines.len(), 3);
-		assert_eq!(lines[0], "0/3");
-		assert!(lines[1].starts_with("github:owner/zero@v1"));
-		assert!(lines[2].starts_with("github:owner/two@v1"));
-		assert!(lines.iter().all(|line| !line.contains("github:owner/one@v1")));
-		// finishing tool 0 removes it and increments done
-		state.update(bar_finished(0), t0 + Duration::from_secs(1));
-		let lines = draw(&state, 80, 24);
-		assert_eq!(lines.len(), 2);
-		assert_eq!(lines[0], "1/3");
-		assert!(lines[1].starts_with("github:owner/two@v1"));
-		assert!(lines.iter().all(|line| !line.contains("github:owner/zero@v1")));
-		// finishing tool 1 without a row still counts it
-		state.update(bar_finished(1), t0 + Duration::from_secs(2));
-		let lines = draw(&state, 80, 24);
-		assert_eq!(lines.len(), 2);
-		assert_eq!(lines[0], "2/3");
-		assert!(lines[1].starts_with("github:owner/two@v1"));
-	}
-
-	#[test]
-	fn draws_capped_rows_and_hidden_count() {
-		let mut state = State::new((0..5).map(|index| format!("github:owner/{index}@v1")).collect());
-		let total = 1000;
-		let t0 = Instant::now();
-		// start all five tools
-		for index in 0..5 {
-			state.update(bar_event(index, Stage::Download, 0, total), t0);
+		// start every tool but 1
+		for index in [0, 2, 3, 4, 5] {
+			state.update(bar_event(index, Stage::Download, 0, 1000), t0);
 		}
-		// a height of five draws four lines: the header, two rows, and the count
-		let lines = draw(&state, 80, 5);
-		assert_eq!(lines.len(), 4);
-		assert_eq!(lines[0], "0/5");
-		assert!(lines[1].starts_with("github:owner/0@v1"));
-		assert!(lines[2].starts_with("github:owner/1@v1"));
-		assert_eq!(lines[3], "+3 more");
-		// three lines fit only the header and the hidden row count
-		assert_eq!(draw(&state, 80, 3), ["0/5", "+5 more"]);
+		// tool 0 finishes with a row and tool 1 without one, both leave no row and count as done
+		state.update(bar_finished(0), t0);
+		state.update(bar_finished(1), t0);
+		#[rustfmt::skip]
+		let cases = [
+			(24, vec!["2/6", "github:owner/2@v1", "github:owner/3@v1", "github:owner/4@v1", "github:owner/5@v1"]),
+			(5, vec!["2/6", "github:owner/2@v1", "github:owner/3@v1", "+2 more"]), // the header, two rows, and the count
+			(3, vec!["2/6", "+4 more"]), // only the header and the count fit
+		];
+		for (height, starts) in cases {
+			let lines = draw(&state, 80, height);
+			let matches = lines.len() == starts.len() && lines.iter().zip(&starts).all(|(line, start)| line.starts_with(start));
+			assert!(matches, "expected lines starting with {starts:?}, got {lines:?}");
+		}
 	}
 }
 
@@ -652,6 +644,12 @@ mod state_tests {
 		assert!((rate - expected).abs() < 1e-6, "expected {expected} B/s, got {rate}");
 	}
 
+	fn _component(name: &str, stage: Stage, done: u64, total: u64) -> ProgressEvent {
+		let mut event = bar_event(0, stage, done, total);
+		event.component = Some(name.to_owned());
+		event
+	}
+
 	#[test]
 	fn tracks_one_tool_through_both_stages() {
 		let mut state = State::new(vec!["github:owner/repo@v1.2.3".to_owned()]);
@@ -659,48 +657,73 @@ mod state_tests {
 		let t0 = Instant::now();
 		// create the download row
 		state.update(bar_event(0, Stage::Download, 0, total), t0);
+		state.tick(t0);
 		let row = &state.rows[&0];
 		assert_eq!(row.label, "github:owner/repo@v1.2.3");
 		assert_eq!(row.stage, Stage::Download);
-		assert_eq!(row.done, 0);
-		assert_eq!(row.total, total);
-		_assert_rate(row.rate, 0.0);
-		// samples are one second apart, so each rate is a byte delta
-		state.update(bar_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
-		let row = &state.rows[&0];
-		assert_eq!(row.done, 500);
-		_assert_rate(row.rate, 500.0);
-		// the exponential average smooths the next sample
-		state.update(bar_event(0, Stage::Download, 1500, total), t0 + Duration::from_secs(2));
-		let row = &state.rows[&0];
-		assert_eq!(row.done, 1500);
-		_assert_rate(row.rate, 650.0);
+		let download = &row.metrics[&Stage::Download];
+		assert_eq!((download.done, download.total), (0, total));
+		_assert_rate(download.rate, 0.0);
+		// a later event without bytes restarts the clock
+		state.update(bar_event(0, Stage::Download, 0, total), t0 + Duration::from_secs(1));
+		// the rate is the average since the last event without bytes
+		state.update(bar_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(2));
+		state.tick(t0 + Duration::from_secs(2));
+		let download = &state.rows[&0].metrics[&Stage::Download];
+		assert_eq!(download.done, 500);
+		_assert_rate(download.rate, 500.0);
+		state.update(bar_event(0, Stage::Download, 1500, total), t0 + Duration::from_secs(3));
+		state.tick(t0 + Duration::from_secs(3));
+		let download = &state.rows[&0].metrics[&Stage::Download];
+		assert_eq!(download.done, 1500);
+		_assert_rate(download.rate, 750.0);
 		// a completed download has no rate
-		state.update(bar_event(0, Stage::Download, total, total), t0 + Duration::from_secs(3));
-		let row = &state.rows[&0];
-		assert_eq!(row.stage, Stage::Download);
-		assert_eq!(row.done, total);
-		_assert_rate(row.rate, 0.0);
-		// the stage change resets the row
-		state.update(bar_event(0, Stage::Extract, 0, total), t0 + Duration::from_secs(4));
+		state.update(bar_event(0, Stage::Download, total, total), t0 + Duration::from_secs(4));
+		state.tick(t0 + Duration::from_secs(4));
+		let download = &state.rows[&0].metrics[&Stage::Download];
+		assert_eq!(download.done, total);
+		_assert_rate(download.rate, 0.0);
+		// the stage change ends the download and starts new metrics
+		state.update(bar_event(0, Stage::Extract, 0, total), t0 + Duration::from_secs(5));
+		state.tick(t0 + Duration::from_secs(5));
 		let row = &state.rows[&0];
 		assert_eq!(row.stage, Stage::Extract);
-		assert_eq!(row.done, 0);
-		assert_eq!(row.total, total);
-		_assert_rate(row.rate, 0.0);
-		// the extraction rate is the byte delta
-		state.update(bar_event(0, Stage::Extract, 500, total), t0 + Duration::from_secs(5));
-		let row = &state.rows[&0];
-		assert_eq!(row.done, 500);
-		_assert_rate(row.rate, 500.0);
+		assert!(row.metrics[&Stage::Download].ended);
+		let extract = &row.metrics[&Stage::Extract];
+		assert_eq!((extract.done, extract.total), (0, total));
+		_assert_rate(extract.rate, 0.0);
+		// the extraction rate counts from the stage change
+		state.update(bar_event(0, Stage::Extract, 500, total), t0 + Duration::from_secs(6));
+		state.tick(t0 + Duration::from_secs(6));
+		let extract = &state.rows[&0].metrics[&Stage::Extract];
+		assert_eq!(extract.done, 500);
+		_assert_rate(extract.rate, 500.0);
 		// finishing removes the row
-		state.update(bar_finished(0), t0 + Duration::from_secs(6));
+		state.update(bar_finished(0), t0 + Duration::from_secs(7));
+		state.tick(t0 + Duration::from_secs(7));
 		assert!(state.rows.is_empty());
-		let header = state.header();
-		assert_eq!(header.done, 1);
-		assert_eq!(header.total, 1);
-		assert_eq!(header.download_rate, 0.0);
-		assert_eq!(header.extract_rate, 0.0);
+		assert_eq!(state.finished_count, 1);
+		assert_eq!(state.download_rate, 0.0);
+		assert_eq!(state.extract_rate, 0.0);
+	}
+
+	#[test]
+	fn measures_rate_over_sliding_window() {
+		let mut state = State::new(vec!["github:owner/repo@v1.2.3".to_owned()]);
+		let total = 10000;
+		let t0 = Instant::now();
+		state.update(bar_event(0, Stage::Download, 0, total), t0);
+		state.tick(t0);
+		let cases = [
+			(5, 1000, 200.0),   // a full window since the start
+			(10, 6000, 1000.0), // only the last window, where the average since the start is 600
+		];
+		for (seconds, done, rate) in cases {
+			let now = t0 + Duration::from_secs(seconds);
+			state.update(bar_event(0, Stage::Download, done, total), now);
+			state.tick(now);
+			_assert_rate(state.rows[&0].metrics[&Stage::Download].rate, rate);
+		}
 	}
 
 	#[test]
@@ -713,19 +736,53 @@ mod state_tests {
 		state.update(bar_event(0, Stage::Download, 500, total), t0 + Duration::from_secs(1));
 		state.update(bar_event(1, Stage::Extract, 0, total), t0);
 		state.update(bar_event(1, Stage::Extract, 300, total), t0 + Duration::from_secs(1));
-		let header = state.header();
-		assert_eq!(header.done, 0);
-		assert_eq!(header.total, 2);
-		_assert_rate(header.download_rate, 500.0);
-		_assert_rate(header.extract_rate, 300.0);
+		state.tick(t0 + Duration::from_secs(1));
+		assert_eq!(state.finished_count, 0);
+		_assert_rate(state.download_rate, 500.0);
+		_assert_rate(state.extract_rate, 300.0);
 		assert_eq!(state.rows.len(), 2);
-		// tool 1 completes and leaves the extraction rate empty
+		// tool 1 completes and leaves the extraction rate empty, tool 0 averages over two seconds
 		state.update(bar_finished(1), t0 + Duration::from_secs(2));
-		let header = state.header();
-		assert_eq!(header.done, 1);
-		assert_eq!(header.total, 2);
-		_assert_rate(header.download_rate, 500.0);
-		_assert_rate(header.extract_rate, 0.0);
+		state.tick(t0 + Duration::from_secs(2));
+		assert_eq!(state.finished_count, 1);
+		_assert_rate(state.download_rate, 250.0);
+		_assert_rate(state.extract_rate, 0.0);
 		assert_eq!(state.rows.len(), 1);
+	}
+
+	#[test]
+	fn combines_component_metrics_by_stage() {
+		let mut state = State::new(vec!["core:rust@1.100.1".to_owned()]);
+		let total = 1000;
+		let t0 = Instant::now();
+		// the tool's own event at 0s does not start its download clock, cargo's start at 1s does
+		state.update(bar_event(0, Stage::Download, 0, 0), t0);
+		state.update(_component("cargo", Stage::Download, 0, total), t0 + Duration::from_secs(1));
+		state.update(_component("rustc", Stage::Download, 0, total), t0 + Duration::from_secs(2));
+		// cargo moves on to extracting while rustc still downloads
+		state.update(_component("cargo", Stage::Extract, 0, total), t0 + Duration::from_secs(3));
+		state.update(_component("rustc", Stage::Download, 500, total), t0 + Duration::from_secs(3));
+		state.tick(t0 + Duration::from_secs(3));
+		let tool = &state.rows[&0];
+		assert_eq!(tool.stage, Stage::Download);
+		// the download counts from cargo's start and includes its completed bytes
+		let download = &tool.metrics[&Stage::Download];
+		assert_eq!((download.done, download.total), (1500, 2000));
+		_assert_rate(download.rate, 750.0);
+		_assert_rate(state.download_rate, 750.0);
+		// the tool shows the extract stage of cargo because rustc is queued
+		state.update(_component("cargo", Stage::Extract, 600, total), t0 + Duration::from_secs(4));
+		state.update(_component("rustc", Stage::Download, total, total), t0 + Duration::from_secs(4));
+		assert_eq!(state.rows[&0].stage, Stage::Extract);
+		// when rustc starts extracting, the tool's extract rate still counts from cargo's start
+		state.update(_component("rustc", Stage::Extract, 0, total), t0 + Duration::from_secs(5));
+		state.tick(t0 + Duration::from_secs(5));
+		let tool = &state.rows[&0];
+		assert_eq!(tool.stage, Stage::Extract);
+		let extract = &tool.metrics[&Stage::Extract];
+		assert_eq!((extract.done, extract.total), (600, 2000));
+		_assert_rate(extract.rate, 300.0);
+		_assert_rate(state.download_rate, 0.0);
+		_assert_rate(state.extract_rate, 300.0);
 	}
 }

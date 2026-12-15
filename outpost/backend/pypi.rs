@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::{fmt, io};
 
@@ -43,9 +44,10 @@ impl PypiBackend {
 		target: LockTarget,
 		semaphore: &Arc<Semaphore>,
 		tools_dir: &Path,
+		progress: PypiProgressFn,
 	) -> Vec<Result<(), PypiError>> {
 		let mut handles = Vec::with_capacity(tools.len());
-		for (tool, uv_dir, python_dir, env) in tools {
+		for (index, (tool, uv_dir, python_dir, env)) in tools.iter().enumerate() {
 			let LockedTool::Pypi(lock) = tool else {
 				unreachable!("only pypi entries are installed with uv");
 			};
@@ -55,9 +57,20 @@ impl PypiBackend {
 			let python_dir = python_dir.clone();
 			let env = (*env).clone();
 			let install_dir = tools_dir.join(tool.install_path(target));
-			handles.push(tokio::task::spawn_blocking(move || match permit {
-				Ok(_permit) => _install(&lock, uv_dir.as_deref(), python_dir.as_deref(), &env, &install_dir),
-				Err(error) => Err(io::Error::other(error).into()),
+			let progress = Arc::clone(&progress);
+			handles.push(tokio::task::spawn_blocking(move || {
+				let result = match permit {
+					Ok(_permit) => _install(&lock, uv_dir.as_deref(), python_dir.as_deref(), &env, &install_dir, index, &progress),
+					Err(error) => Err(io::Error::other(error).into()),
+				};
+				progress(PypiProgress {
+					index,
+					stage: PypiStage::Install,
+					downloads: Vec::new(),
+					done: 0,
+					finished: true,
+				});
+				result
 			}));
 		}
 		// results keep spawn order so they zip with the tools
@@ -78,8 +91,8 @@ fn _resolve(identity: &PypiIdentity, uv_dir: &Path, python_dir: &Path, python_ve
 	environments = ["python_version == '{python_version}'"]
 	"#};
 	std::fs::write(temp_dir.path().join("pyproject.toml"), project)?;
-	let output = _run_uv("pip compile", uv_dir, env, temp_dir.path(), |uv| {
-		uv.arg("requirements.in")
+	let output = _run_uv(uv_dir, env, temp_dir.path(), |uv| {
+		uv.args(["pip", "compile", "requirements.in"])
 			.args(["--no-annotate", "--no-header", "--generate-hashes", "--no-build"])
 			.arg("--universal") // the lock is shared with other platforms
 			.arg("--python")
@@ -130,7 +143,15 @@ fn _parse_requirements(text: &str) -> BTreeMap<String, Vec<String>> {
 	pypi_packages
 }
 
-fn _install(lock: &PypiLock, uv_dir: Option<&Path>, python_dir: Option<&Path>, env: &BTreeMap<String, String>, install_dir: &Path) -> Result<(), PypiError> {
+fn _install(
+	lock: &PypiLock,
+	uv_dir: Option<&Path>,
+	python_dir: Option<&Path>,
+	env: &BTreeMap<String, String>,
+	install_dir: &Path,
+	index: usize,
+	progress: &PypiProgressFn,
+) -> Result<(), PypiError> {
 	let uv_dir = uv_dir.ok_or(PypiError::MissingUv)?;
 	let python_dir = python_dir.ok_or(PypiError::MissingPython)?;
 	// an existing install_dir counts as installed, so it is only created by the rename at the end
@@ -149,16 +170,26 @@ fn _install(lock: &PypiLock, uv_dir: Option<&Path>, python_dir: Option<&Path>, e
 		requirements.push('\n');
 	}
 	std::fs::write(temp_dir.join("requirements.txt"), requirements)?;
-	let result = _run_uv("venv", uv_dir, env, &temp_dir, |uv| {
-		uv.arg(".")
+	let mut state = PypiProgress {
+		index,
+		stage: PypiStage::Download,
+		downloads: Vec::new(),
+		done: 0,
+		finished: false,
+	};
+	progress(state.clone());
+	let result = _run_uv(uv_dir, env, &temp_dir, |uv| {
+		uv.args(["venv", "."])
 			.arg("--allow-existing") // the folder already has requirements.txt
 			.arg("--relocatable") // the folder is renamed below
 			.arg("--python")
 			.arg(_python(python_dir))
 	})
 	.and_then(|_| {
-		_run_uv("pip sync", uv_dir, env, &temp_dir, |uv| {
-			uv.arg("requirements.txt").args(["--require-hashes", "--no-build", "--python", "."])
+		_run_pip_sync(uv_dir, env, &temp_dir, |line| {
+			if _parse_uv_line(&mut state, line) {
+				progress(state.clone());
+			}
 		})
 	});
 	if let Err(error) = result {
@@ -170,27 +201,93 @@ fn _install(lock: &PypiLock, uv_dir: Option<&Path>, python_dir: Option<&Path>, e
 }
 
 fn _run_uv(
-	command: &'static str,
 	uv_dir: &Path,
 	env: &BTreeMap<String, String>,
 	current_dir: &Path,
 	configure: impl FnOnce(&mut Command) -> &mut Command,
 ) -> Result<Output, PypiError> {
-	let path = uv_dir.join(format!("uv{EXE_SUFFIX}"));
-	if !path.is_file() {
-		return Err(PypiError::MissingUvExecutable(path));
-	}
-	let mut uv = Command::new(path);
-	uv.args(command.split(' ')).envs(env).current_dir(current_dir);
+	let mut uv = _uv(uv_dir, env, current_dir)?;
 	let output = configure(&mut uv).output()?;
 	if !output.status.success() {
 		return Err(PypiError::Uv {
-			command,
 			status: output.status,
 			stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
 		});
 	}
 	Ok(output)
+}
+
+fn _run_pip_sync(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path, mut on_line: impl FnMut(&str)) -> Result<(), PypiError> {
+	let mut uv = _uv(uv_dir, env, current_dir)?;
+	uv.args(["pip", "sync", "requirements.txt"])
+		.args(["--require-hashes", "--no-build", "--python", "."])
+		.args(["--color", "never"]); // overrides FORCE_COLOR, colored lines cannot be parsed
+	let mut child = uv.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+	let mut stderr = String::new();
+	let read = child.stderr.take().map_or(Ok(()), |pipe| {
+		for line in BufReader::new(pipe).split(b'\n') {
+			let line = line?;
+			let line = String::from_utf8_lossy(&line);
+			on_line(&line);
+			stderr.push_str(&line);
+			stderr.push('\n');
+		}
+		Ok::<_, io::Error>(())
+	});
+	// wait for uv to exit even when reading failed
+	let status = child.wait()?;
+	read?;
+	if !status.success() {
+		return Err(PypiError::Uv {
+			status,
+			stderr: stderr.trim().to_owned(),
+		});
+	}
+	Ok(())
+}
+
+fn _uv(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path) -> Result<Command, PypiError> {
+	let path = uv_dir.join(format!("uv{EXE_SUFFIX}"));
+	if !path.is_file() {
+		return Err(PypiError::MissingUvExecutable(path));
+	}
+	let mut uv = Command::new(path);
+	uv.envs(env).current_dir(current_dir);
+	Ok(uv)
+}
+
+fn _parse_uv_line(state: &mut PypiProgress, line: &str) -> bool {
+	let line = line.trim();
+	// the size is missing when uv does not know it
+	if let Some(captures) = regex!(r"^Downloading (?<name>\S+)(?: \((?<value>[\d.]+)(?<unit>\w+)\))?$").captures(line) {
+		let size = captures.name("value").map_or(0, |value| _parse_size(value.as_str(), &captures["unit"]));
+		state.downloads.push((captures["name"].to_owned(), size));
+	} else if let Some(name) = line.strip_prefix("Downloaded ") {
+		let Some(position) = state.downloads.iter().position(|(download, _)| download == name) else {
+			return false;
+		};
+		let (_, size) = state.downloads.remove(position);
+		state.done += size;
+	} else if line.starts_with("Prepared ") {
+		state.stage = PypiStage::Install;
+		state.downloads.clear();
+		state.done = 0;
+	} else {
+		return false;
+	}
+	true
+}
+
+fn _parse_size(value: &str, unit: &str) -> u64 {
+	let scale: u64 = match unit {
+		"B" => 1,
+		"KiB" => 1 << 10,
+		"MiB" => 1 << 20,
+		"GiB" => 1 << 30,
+		"TiB" => 1 << 40,
+		_ => 0,
+	};
+	(value.parse::<f64>().unwrap_or(0.0) * scale as f64) as u64
 }
 
 fn _python(python_dir: &Path) -> PathBuf {
@@ -242,6 +339,23 @@ pub(crate) fn normalize_name(name: &str) -> String {
 	regex!(r"[._-]+").replace_all(name, "-").to_ascii_lowercase()
 }
 
+pub(crate) type PypiProgressFn = Arc<dyn Fn(PypiProgress) + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct PypiProgress {
+	pub(crate) index: usize,
+	pub(crate) stage: PypiStage,
+	pub(crate) downloads: Vec<(String, u64)>,
+	pub(crate) done: u64,
+	pub(crate) finished: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PypiStage {
+	Download,
+	Install,
+}
+
 #[derive(Debug)]
 pub(crate) enum PypiError {
 	Io(io::Error),
@@ -249,11 +363,7 @@ pub(crate) enum PypiError {
 	MissingPython,
 	MissingUvExecutable(PathBuf),
 	MissingVersion,
-	Uv {
-		command: &'static str,
-		status: ExitStatus,
-		stderr: String,
-	},
+	Uv { status: ExitStatus, stderr: String },
 }
 
 impl From<io::Error> for PypiError {
@@ -270,8 +380,8 @@ impl fmt::Display for PypiError {
 			Self::MissingPython => write!(f, "pypi tools need python, add 'core:python' to the config"),
 			Self::MissingUvExecutable(path) => write!(f, "uv not found at '{}'", path.display()),
 			Self::MissingVersion => write!(f, "uv output has no version for this package"),
-			Self::Uv { command, status, stderr } if stderr.is_empty() => write!(f, "uv {command} failed with {status}"),
-			Self::Uv { command, status, stderr } => write!(f, "uv {command} failed with {status}:\n{stderr}"),
+			Self::Uv { status, stderr } if stderr.is_empty() => write!(f, "uv failed with {status}"),
+			Self::Uv { status, stderr } => write!(f, "uv failed with {status}:\n{stderr}"),
 		}
 	}
 }
@@ -336,5 +446,55 @@ mod tests {
 			(tqdm.to_owned(), vec!["sha256:c293e525".to_owned(), "sha256:cefd0eca".to_owned()]),
 		]);
 		assert_eq!(_parse_requirements(text), expected);
+	}
+
+	#[test]
+	fn parses_uv_progress_lines() {
+		const MIB: f64 = (1 << 20) as f64;
+		let mut state = PypiProgress {
+			index: 0,
+			stage: PypiStage::Download,
+			downloads: Vec::new(),
+			done: 0,
+			finished: false,
+		};
+		let output = indoc! {r#"
+		Using Python 3.12.16 environment at: .
+		Resolved 9 packages in 12ms
+		Downloading black (1.5MiB)
+		Downloading ruff (10.0MiB)
+		Downloading numpy (12.0MiB)
+		 Downloaded black
+		 Downloaded ruff
+		 Downloaded numpy
+		Prepared 9 packages in 1.44s
+		Installed 9 packages in 1.09s
+		 + black==26.12.0
+		 + click==8.5.1
+		 + mypy-extensions==1.2.0
+		 + numpy==2.5.5
+		 + packaging==26.4
+		 + pathspec==1.1.1
+		 + platformdirs==4.15.0
+		 + pytokens==0.4.1
+		 + ruff==0.17.7
+		"#};
+		let mut updates = Vec::new();
+		for line in output.lines() {
+			if _parse_uv_line(&mut state, line) {
+				let names: Vec<_> = state.downloads.iter().map(|(name, _)| name.as_str()).collect();
+				updates.push((state.stage, names.join(", "), state.done as f64 / MIB));
+			}
+		}
+		let expected = [
+			(PypiStage::Download, "black", 0.0),
+			(PypiStage::Download, "black, ruff", 0.0),
+			(PypiStage::Download, "black, ruff, numpy", 0.0),
+			(PypiStage::Download, "ruff, numpy", 1.5),
+			(PypiStage::Download, "numpy", 11.5),
+			(PypiStage::Download, "", 23.5),
+			(PypiStage::Install, "", 0.0),
+		];
+		assert_eq!(updates, expected.map(|(stage, names, done)| (stage, names.to_owned(), done)));
 	}
 }
