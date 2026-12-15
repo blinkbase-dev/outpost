@@ -189,7 +189,7 @@ pub(crate) struct GithubOptionsTable {
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
-	pub(crate) exposed: Option<Vec<String>>,
+	pub(crate) expose: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
 	#[serde(default)]
@@ -250,6 +250,8 @@ pub(crate) struct PypiOptionsTable {
 	pub(crate) index: Option<Url>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) expose: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) env: Option<IndexMap<String, String>>,
 }
@@ -393,7 +395,7 @@ mod tests {
 	#[test]
 	fn loads_table_form() {
 		let tools = indoc! {r#"
-		"github:owner/repo" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/api/v3/ ", search_paths = ["bin"], exposed = ["tool"], rename_shims = { "tool_*" = "tool" } }
+		"github:owner/repo" = { version = "0.26.0", api_url = " http://127.0.0.1:8080/api/v3/ ", search_paths = ["bin"], expose = ["tool"], rename_shims = { "tool_*" = "tool" } }
 		"core:java" = { version = "temurin-21", search_paths = ["home"] }
 		"core:node" = { version = "26", search_paths = ["bin"] }
 		"core:python+freethreaded+debug" = { version = "3.14", x86_64_level = "v3", search_paths = ["install"] }
@@ -407,7 +409,7 @@ mod tests {
 					version: "0.26.0".to_owned(),
 					api_url: Some("http://127.0.0.1:8080/api/v3".parse().unwrap()),
 					search_paths: Some(vec!["bin".to_owned()]),
-					exposed: Some(vec!["tool".to_owned()]),
+					expose: Some(vec!["tool".to_owned()]),
 					rename_shims: Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())])),
 					env: None,
 				}),

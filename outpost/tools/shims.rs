@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use super::catalog::PinnedInstalls;
-use super::lock::LockedTool;
+use super::lock::{LockedTool, PypiLock};
 use super::tool_request::{RequestedTool, ToolRequest};
 use crate::backend::pypi;
 use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PypiShim, PythonShim, RustShim, ShimEntry, State, StateError};
@@ -38,23 +38,23 @@ pub(crate) fn index_binaries_at(
 	let mut indices_by_path = HashMap::new();
 	let mut options = Vec::new();
 	let mut search_paths = Vec::new();
-	let mut exposed_patterns = Vec::new();
+	let mut expose_patterns = Vec::new();
 	for (index, (install_path, pinned)) in installs.iter().enumerate() {
 		indices_by_path.insert(*install_path, index);
 		let paths = _search_paths(&pinned.requests);
-		let exposed = _exposed_patterns(pinned.requests.iter().copied());
-		let indexed = IndexedBinaries::new(&paths, exposed.as_deref());
+		let expose = _expose_patterns(pinned.requests.iter().copied());
+		let indexed = IndexedBinaries::new(&paths, expose.as_deref());
 		// installs with no index or changed options are indexed again
 		let changed = state
 			.binaries
 			.get(*install_path)
-			.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.exposed != indexed.exposed);
+			.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.expose != indexed.expose);
 		if changed {
 			selected_indices.insert(index);
 		}
 		options.push(indexed);
 		search_paths.push(paths);
-		exposed_patterns.push(exposed);
+		expose_patterns.push(expose);
 	}
 	// index the given installs or every install when none are given
 	match install_paths {
@@ -72,13 +72,19 @@ pub(crate) fn index_binaries_at(
 			continue;
 		};
 		let (install_path, pinned) = installs[index];
-		if let Some((_, LockedTool::Pypi(lock))) = pinned.locks.first() {
-			let tool_binaries = pypi::tool_binaries(lock, &tools_dir.join(install_path))?;
-			binaries.retain(|binary| tool_binaries.contains(binary));
-		}
-		// a request without a list keeps every binary
-		if let Some(patterns) = &exposed_patterns[index] {
-			_exposed_binaries(patterns, &mut binaries)?;
+		let expose = &expose_patterns[index];
+		match pinned.locks.first() {
+			Some((_, LockedTool::Github(_))) => {
+				// a missing list keeps every binary and an empty list keeps none
+				if let Some(patterns) = expose {
+					_expose_binaries(patterns, &mut binaries)?;
+				}
+			}
+			Some((_, LockedTool::Pypi(lock))) => {
+				// an empty or missing list keeps only the tool's own binaries
+				_expose_pypi_binaries(lock, &tools_dir.join(install_path), expose.as_deref().unwrap_or_default(), &mut binaries)?;
+			}
+			Some((_, LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Rust(_))) | None => {}
 		}
 		let mut indexed = std::mem::take(&mut options[index]);
 		indexed.binaries = binaries;
@@ -100,32 +106,32 @@ fn _search_paths<'a>(requests: &[&'a ToolRequest]) -> Vec<&'a Path> {
 	search_paths
 }
 
-fn _exposed_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> Option<Vec<(&'a ToolRequest, &'a str)>> {
-	// a request without a list neither contributes nor clears the allowlist
+fn _expose_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> Option<Vec<(&'a ToolRequest, &'a str)>> {
+	// a request without a list neither contributes nor clears the list
 	let mut specified = false;
 	let mut patterns = Vec::new();
 	for request in requests {
-		match &request.tool {
-			RequestedTool::Github(req) => {
-				let Some(exposed) = &req.exposed else {
-					continue;
-				};
-				specified = true;
-				patterns.extend(exposed.iter().map(|pattern| (request, pattern.as_str())));
-			}
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Pypi(_) | RequestedTool::Rust(_) => {}
-		}
+		let expose = match &request.tool {
+			RequestedTool::Github(req) => &req.expose,
+			RequestedTool::Pypi(req) => &req.expose,
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => continue,
+		};
+		let Some(expose) = expose else {
+			continue;
+		};
+		specified = true;
+		patterns.extend(expose.iter().map(|pattern| (request, pattern.as_str())));
 	}
 	specified.then_some(patterns)
 }
 
-fn _exposed_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
+fn _expose_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
 	let mut builder = GlobSetBuilder::new();
 	for (_, pattern) in patterns {
 		// '*' stays within one path segment, '**' crosses them
-		builder.add(GlobBuilder::new(pattern).literal_separator(true).build().map_err(ShimError::Exposed)?);
+		builder.add(GlobBuilder::new(pattern).literal_separator(true).build().map_err(ShimError::Expose)?);
 	}
-	let globset = builder.build().map_err(ShimError::Exposed)?;
+	let globset = builder.build().map_err(ShimError::Expose)?;
 	let mut matched = vec![false; patterns.len()];
 	let mut unmatched = matched.len();
 	let mut hits = Vec::new();
@@ -152,6 +158,22 @@ fn _exposed_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathB
 		let identity = request.tool.identity();
 		if warned.insert((request.config_path.clone(), identity.clone(), *pattern)) {
 			eprintln!("warning: no binary matches '{pattern}' in {identity}\n  from {}", request.config_path.display());
+		}
+	}
+	Ok(())
+}
+
+fn _expose_pypi_binaries(lock: &PypiLock, install_dir: &Path, packages: &[(&ToolRequest, &str)], binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
+	let names: Vec<&str> = packages.iter().map(|(_, package)| *package).collect();
+	let tool_binaries = pypi::tool_binaries(lock, install_dir, &names)?;
+	binaries.retain(|binary| tool_binaries.iter().any(|(_, tool_binary)| tool_binary == binary));
+	for (request, package) in packages {
+		if !tool_binaries.iter().any(|(name, _)| name == package) {
+			eprintln!(
+				"warning: no binary comes from '{package}' in {}\n  from {}",
+				request.tool.identity(),
+				request.config_path.display()
+			);
 		}
 	}
 	Ok(())
@@ -443,7 +465,7 @@ pub(crate) struct ShimConflict {
 pub(crate) enum ShimError {
 	Io(std::io::Error),
 	State(StateError),
-	Exposed(globset::Error),
+	Expose(globset::Error),
 	Rename(globset::Error),
 	RenameConflict {
 		name: String,
@@ -476,7 +498,7 @@ impl fmt::Display for ShimError {
 		match self {
 			Self::Io(error) => fmt::Display::fmt(error, f),
 			Self::State(error) => fmt::Display::fmt(error, f),
-			Self::Exposed(error) => write!(f, "invalid exposed pattern:\n{error}"),
+			Self::Expose(error) => write!(f, "invalid expose pattern:\n{error}"),
 			Self::Rename(error) => write!(f, "invalid rename_shims pattern:\n{error}"),
 			Self::RenameConflict { name, targets } => write!(f, "conflicting rename for '{name}':\n  {}", targets.join("\n  ")),
 			Self::Conflict(conflicts) => {
@@ -508,7 +530,7 @@ impl std::error::Error for ShimError {
 		match self {
 			Self::Io(error) => Some(error),
 			Self::State(error) => Some(error),
-			Self::Exposed(error) => Some(error),
+			Self::Expose(error) => Some(error),
 			Self::Rename(error) => Some(error),
 			Self::RenameConflict { .. } => None,
 			Self::Conflict(_) => None,

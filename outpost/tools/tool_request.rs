@@ -136,9 +136,9 @@ impl RequestedTool {
 				let version = version.ok_or_else(|| invalid_version(ParseVersionError::EmptyVersion))?;
 				let search_paths = _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?;
 				// reject blank patterns since they cannot match a binary
-				for pattern in table.exposed.iter().flatten() {
+				for pattern in table.expose.iter().flatten() {
 					if pattern.trim().is_empty() {
-						return Err(ToolRequestError::InvalidExposed {
+						return Err(ToolRequestError::InvalidExpose {
 							path: path.to_path_buf(),
 							key: key.to_owned(),
 						});
@@ -161,7 +161,7 @@ impl RequestedTool {
 						requested: version,
 					},
 					search_paths,
-					exposed: table.exposed.clone(),
+					expose: table.expose.clone(),
 					rename_shims: table.rename_shims.clone(),
 				}))
 			}
@@ -241,6 +241,7 @@ impl RequestedTool {
 						requested: parse_whole_version(&table.version).map_err(invalid_version)?,
 					},
 					search_paths: _search_paths(path, key, table.search_paths.as_deref(), pypi::search_paths)?,
+					expose: table.expose.as_ref().map(|names| names.iter().map(|name| pypi::normalize_name(name)).collect()),
 				}))
 			}
 			(ToolKey::Rust, ToolOptions::Rust(table)) => {
@@ -304,7 +305,7 @@ fn _is_plain_name(name: &str) -> bool {
 pub(crate) struct GithubRequest {
 	pub(crate) identity: GithubIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
-	pub(crate) exposed: Option<Vec<String>>,
+	pub(crate) expose: Option<Vec<String>>,
 	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
 }
 
@@ -336,6 +337,7 @@ pub(crate) struct PythonRequest {
 pub(crate) struct PypiRequest {
 	pub(crate) identity: PypiIdentity,
 	pub(crate) search_paths: Vec<PathBuf>,
+	pub(crate) expose: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,7 +352,7 @@ pub(crate) enum ToolRequestError {
 	InvalidPypiExtra { path: PathBuf, key: String, extra: String },
 	InvalidPypiIndex { path: PathBuf, key: String },
 	InvalidSearchPaths { path: PathBuf, key: String },
-	InvalidExposed { path: PathBuf, key: String },
+	InvalidExpose { path: PathBuf, key: String },
 	InvalidRenameShims { path: PathBuf, key: String },
 	InvalidEnv { path: PathBuf, name: String },
 	UndefinedEnv { path: PathBuf, name: String, variable: String },
@@ -371,7 +373,7 @@ impl fmt::Display for ToolRequestError {
 				"invalid 'search_paths' for '{key}' from '{}': expected relative paths inside the install folder",
 				path.display()
 			),
-			Self::InvalidExposed { path, key } => write!(f, "invalid 'exposed' for '{key}' from '{}': expected non-empty patterns", path.display()),
+			Self::InvalidExpose { path, key } => write!(f, "invalid 'expose' for '{key}' from '{}': expected non-empty patterns", path.display()),
 			Self::InvalidRenameShims { path, key } => write!(
 				f,
 				"invalid 'rename_shims' for '{key}' from '{}': expected non-empty path patterns and plain shim names",
@@ -464,7 +466,7 @@ mod tests {
 		let body = indoc! {r#"
 		[tools]
 		"github:owner/repo" = { version = "=0.26.0" }
-		"github:owner/other" = { version = "=0.26.0", api_url = "http://127.0.0.1:8080", exposed = ["tool", "bin/*"], rename_shims = { "tool_*" = "tool" } }
+		"github:owner/other" = { version = "=0.26.0", api_url = "http://127.0.0.1:8080", expose = ["tool", "bin/*"], rename_shims = { "tool_*" = "tool" } }
 		"#};
 		let config = _config("outpost.toml", body);
 		let mut other = gh_request(gh_identity("owner/other", "=0.26.0"));
@@ -472,7 +474,7 @@ mod tests {
 			panic!("expected a github request");
 		};
 		req.identity.api_url = Some("http://127.0.0.1:8080".parse().unwrap());
-		req.exposed = Some(vec!["tool".to_owned(), "bin/*".to_owned()]);
+		req.expose = Some(vec!["tool".to_owned(), "bin/*".to_owned()]);
 		req.rename_shims = Some(BTreeMap::from([("tool_*".to_owned(), "tool".to_owned())]));
 		assert_eq!(requests(&[config]).unwrap(), vec![other, gh_request(gh_identity("owner/repo", "=0.26.0"))]);
 	}
@@ -530,13 +532,13 @@ mod tests {
 	}
 
 	#[test]
-	fn rejects_invalid_exposed() {
+	fn rejects_invalid_expose() {
 		let body = indoc! {r#"
 		[tools]
-		"github:owner/repo" = { version = "1", exposed = ["tool", ""] }
+		"github:owner/repo" = { version = "1", expose = ["tool", ""] }
 		"#};
 		let config = _config("outpost.toml", body);
-		assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidExposed { .. })));
+		assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidExpose { .. })));
 	}
 
 	#[test]

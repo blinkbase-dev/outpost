@@ -69,7 +69,7 @@ pub(crate) fn gh_request(identity: GithubIdentity) -> ToolRequest {
 		tool: RequestedTool::Github(GithubRequest {
 			identity,
 			search_paths: vec![PathBuf::new()],
-			exposed: None,
+			expose: None,
 			rename_shims: None,
 		}),
 	}
