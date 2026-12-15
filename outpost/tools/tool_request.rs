@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
+use reqwest::Url;
 
 use super::tool_spec::{
 	GithubIdentity,
@@ -38,12 +39,13 @@ pub(crate) fn requests(files: &[ConfigFile]) -> Result<Vec<ToolRequest>, ToolReq
 			if let Some(tool_env) = tool.options.env() {
 				_merge_env(&file.path, tool_env, &mut env)?;
 			}
+			let tool = RequestedTool::parse(&file.path, key, tool, &env)?;
 			requests.push(ToolRequest {
 				config_path: file.path.clone(),
 				scope: file.scope,
 				lock_path: file.lock_path.clone(),
 				env,
-				tool: RequestedTool::parse(&file.path, key, tool)?,
+				tool,
 			});
 		}
 	}
@@ -122,7 +124,7 @@ impl RequestedTool {
 		}
 	}
 
-	fn parse(path: &Path, key: &str, tool: &ToolTable) -> Result<Self, ToolRequestError> {
+	fn parse(path: &Path, key: &str, tool: &ToolTable, env: &BTreeMap<String, String>) -> Result<Self, ToolRequestError> {
 		let invalid_version = |error| ToolRequestError::Version {
 			path: path.to_path_buf(),
 			key: key.to_owned(),
@@ -201,7 +203,7 @@ impl RequestedTool {
 				// extras go into the requirement line so anything else could change its meaning
 				for extra in table.extras.iter().flatten() {
 					if !pypi::is_valid_name(extra) {
-						return Err(ToolRequestError::InvalidExtra {
+						return Err(ToolRequestError::InvalidPypiExtra {
 							path: path.to_path_buf(),
 							key: key.to_owned(),
 							extra: extra.clone(),
@@ -212,8 +214,28 @@ impl RequestedTool {
 				// sorted so the order they are listed in does not change the identity
 				extras.sort();
 				extras.dedup();
+				// an index set in [env] is recorded too because uv is always given the locked one
+				let mut index = match (&table.index, env.get("UV_DEFAULT_INDEX")) {
+					(Some(url), _) => Some(url.clone()),
+					(None, Some(value)) => {
+						let invalid = || ToolRequestError::InvalidPypiIndex {
+							path: path.to_path_buf(),
+							key: key.to_owned(),
+						};
+						let mut url = Url::parse(value).map_err(|_| invalid())?;
+						url.path_segments_mut().map_err(|()| invalid())?.pop_if_empty();
+						Some(url)
+					}
+					(None, None) => None,
+				};
+				// the lock never holds credentials, uv reads them from UV_INDEX_OUTPOST_*
+				if let Some(url) = &mut index {
+					let _ = url.set_username("");
+					let _ = url.set_password(None);
+				}
 				Ok(Self::Pypi(PypiRequest {
 					identity: PypiIdentity {
+						index,
 						name: name.clone(),
 						extras,
 						requested: parse_whole_version(&table.version).map_err(invalid_version)?,
@@ -325,7 +347,8 @@ pub(crate) struct RustRequest {
 #[derive(Debug)]
 pub(crate) enum ToolRequestError {
 	Version { path: PathBuf, key: String, error: ParseVersionError },
-	InvalidExtra { path: PathBuf, key: String, extra: String },
+	InvalidPypiExtra { path: PathBuf, key: String, extra: String },
+	InvalidPypiIndex { path: PathBuf, key: String },
 	InvalidSearchPaths { path: PathBuf, key: String },
 	InvalidExposed { path: PathBuf, key: String },
 	InvalidRenameShims { path: PathBuf, key: String },
@@ -337,7 +360,12 @@ impl fmt::Display for ToolRequestError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}':\n{error}", path.display()),
-			Self::InvalidExtra { path, key, extra } => write!(f, "invalid extra '{extra}' for '{key}' from '{}'", path.display()),
+			Self::InvalidPypiExtra { path, key, extra } => write!(f, "invalid extra '{extra}' for '{key}' from '{}'", path.display()),
+			Self::InvalidPypiIndex { path, key } => write!(
+				f,
+				"invalid 'UV_DEFAULT_INDEX' for '{key}' from '{}': expected a url with a scheme such as https://",
+				path.display()
+			),
 			Self::InvalidSearchPaths { path, key } => write!(
 				f,
 				"invalid 'search_paths' for '{key}' from '{}': expected relative paths inside the install folder",
@@ -757,6 +785,29 @@ mod pypi_tests {
 	use super::*;
 
 	#[test]
+	fn reads_index_from_option_then_env() {
+		let body = indoc! {r#"
+		[tools]
+		"pypi:one" = "1"
+		"pypi:two" = { version = "1", index = "https://other.example.com/simple" }
+
+		[env]
+		UV_DEFAULT_INDEX = "https://user:token@mirror.example.com/simple/"
+		"#};
+		let config = _config("outpost.toml", body);
+		let indexes: Vec<_> = requests(&[config])
+			.unwrap()
+			.into_iter()
+			.map(|request| match request.tool.identity() {
+				Identity::Pypi(identity) => identity.index.map(String::from),
+				_ => panic!("expected a pypi identity"),
+			})
+			.collect();
+		let expected = ["https://mirror.example.com/simple", "https://other.example.com/simple"];
+		assert_eq!(indexes, expected.map(|url| Some(url.to_owned())));
+	}
+
+	#[test]
 	fn normalizes_extras() {
 		let body = indoc! {r#"
 		[tools]
@@ -778,7 +829,7 @@ mod pypi_tests {
 			"pypi:tool" = {{ version = "1", extras = ["{extra}"] }}
 			"#};
 			let config = _config("outpost.toml", &body);
-			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidExtra { .. })), "{extra}");
+			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidPypiExtra { .. })), "{extra}");
 		}
 	}
 }

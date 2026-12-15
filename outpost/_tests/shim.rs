@@ -96,6 +96,7 @@ mod pypi {
 
 		[[tool]]
 		backend = "pypi"
+		index = ""
 		name = "my-tool"
 		extras = []
 		requested = "1"

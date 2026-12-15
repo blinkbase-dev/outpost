@@ -40,7 +40,11 @@ pub(crate) fn list() -> Result<(), Error> {
 				identity.requested.to_string(),
 				String::new(),
 			),
-			Identity::Pypi(identity) => (format!("pypi:{}", identity.name), identity.requested.to_string(), String::new()),
+			Identity::Pypi(identity) => (
+				format!("pypi:{}", identity.name),
+				identity.requested.to_string(),
+				identity.index.map(String::from).unwrap_or_default(),
+			),
 			Identity::Rust(identity) => ("core:rust".to_owned(), identity.requested.to_string(), String::new()),
 		};
 		let version = match &entry.version {
@@ -73,7 +77,11 @@ pub(crate) fn list() -> Result<(), Error> {
 				lock.version.clone(),
 				String::new(),
 			),
-			LockedTool::Pypi(lock) => (format!("pypi:{}", lock.identity.name), lock.version.clone(), String::new()),
+			LockedTool::Pypi(lock) => (
+				format!("pypi:{}", lock.identity.name),
+				lock.version.clone(),
+				lock.identity.index.clone().map(String::from).unwrap_or_default(),
+			),
 			LockedTool::Rust(lock) => ("core:rust".to_owned(), lock.version.clone(), String::new()),
 		};
 		let version = if tools_dir.join(entry.install_path(target)).exists() {

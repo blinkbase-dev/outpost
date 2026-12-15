@@ -222,7 +222,13 @@ impl fmt::Display for Identity {
 			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
 			Self::Npm(identity) => write!(f, "npm:{}@{}", identity.name, identity.requested),
 			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
-			Self::Pypi(identity) => write!(f, "pypi:{}@{}", identity.name, identity.requested),
+			Self::Pypi(identity) => {
+				write!(f, "pypi:{}@{}", identity.name, identity.requested)?;
+				if let Some(url) = &identity.index {
+					write!(f, " ({url})")?;
+				}
+				Ok(())
+			}
 			Self::Rust(identity) => write!(f, "core:rust@{}", identity.requested),
 		}
 	}
@@ -264,6 +270,8 @@ pub(crate) struct PythonIdentity {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PypiIdentity {
+	#[serde(with = "empty_as_none")]
+	pub(crate) index: Option<Url>,
 	pub(crate) name: String,
 	pub(crate) extras: Vec<String>,
 	pub(crate) requested: Version,
