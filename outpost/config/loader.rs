@@ -111,7 +111,10 @@ impl Config {
 					table => table.try_into().map_err(invalid)?,
 				}),
 				ToolKey::Npm { .. } => ToolOptions::Npm(match value {
-					toml::Value::String(version) => NpmOptionsTable { version, ..Default::default() },
+					toml::Value::String(version) => NpmOptionsTable {
+						version: Some(version),
+						..Default::default()
+					},
 					table => table.try_into().map_err(invalid)?,
 				}),
 				ToolKey::Python { .. } => ToolOptions::Python(match value {
@@ -219,11 +222,14 @@ pub(crate) struct NodeOptionsTable {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NpmOptionsTable {
-	pub(crate) version: String,
 	#[serde(default)]
-	pub(crate) allow_scripts: bool,
+	pub(crate) version: Option<String>,
+	#[serde(default, with = "empty_as_none")]
+	pub(crate) git: Option<Url>,
 	#[serde(default, with = "empty_as_none")]
 	pub(crate) registry: Option<Url>,
+	#[serde(default)]
+	pub(crate) allow_scripts: bool,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
@@ -246,10 +252,10 @@ pub(crate) struct PythonOptionsTable {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PypiOptionsTable {
 	pub(crate) version: String,
-	#[serde(default)]
-	pub(crate) extras: Option<Vec<String>>,
 	#[serde(default, with = "empty_as_none")]
 	pub(crate) index: Option<Url>,
+	#[serde(default)]
+	pub(crate) extras: Option<Vec<String>>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]
@@ -335,7 +341,7 @@ mod tests {
 			ToolOptions::Github(table) => &table.version,
 			ToolOptions::Java(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,
-			ToolOptions::Npm(table) => &table.version,
+			ToolOptions::Npm(table) => table.version.as_deref().unwrap_or_default(),
 			ToolOptions::Python(table) => &table.version,
 			ToolOptions::Pypi(table) => &table.version,
 			ToolOptions::Rust(table) => &table.version,

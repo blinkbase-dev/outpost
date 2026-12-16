@@ -37,7 +37,7 @@ pub(crate) fn list() -> Result<(), Error> {
 			Identity::Npm(identity) => (
 				format!("npm:{}", identity.name),
 				identity.requested.to_string(),
-				identity.registry.map(String::from).unwrap_or_default(),
+				identity.git.or(identity.registry).map(String::from).unwrap_or_default(),
 			),
 			Identity::Python(identity) => (
 				python::display_name(identity.variant, None, identity.x86_64_level),
@@ -78,7 +78,13 @@ pub(crate) fn list() -> Result<(), Error> {
 			LockedTool::Npm(lock) => (
 				format!("npm:{}", lock.identity.name),
 				lock.version.clone(),
-				lock.identity.registry.clone().map(String::from).unwrap_or_default(),
+				lock
+					.identity
+					.git
+					.as_ref()
+					.or(lock.identity.registry.as_ref())
+					.map(ToString::to_string)
+					.unwrap_or_default(),
 			),
 			LockedTool::Python(lock) => (
 				python::display_name(lock.identity.variant, None, lock.identity.x86_64_level),

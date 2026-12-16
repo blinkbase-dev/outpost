@@ -76,10 +76,15 @@ impl NpmBackend {
 fn _resolve(identity: &NpmIdentity, node_dir: &Path, env: &BTreeMap<String, String>) -> Result<NpmLock, NpmError> {
 	let mut npm = _npm(node_dir, env)?;
 	let temp_dir = tempfile::tempdir()?;
-	// npm reads a bare version as exact
-	let requested = match &identity.requested {
-		Version::Exact(value) | Version::Native(value) => value.clone(),
-		requested => requested.to_string(),
+	let requested = match &identity.git {
+		Some(url) if url.scheme().starts_with("git") => url.to_string(),
+		// npm reads a plain https url as a tarball
+		Some(url) => format!("git+{url}"),
+		// npm reads a bare version as exact
+		None => match &identity.requested {
+			Version::Exact(value) | Version::Native(value) => value.clone(),
+			requested => requested.to_string(),
+		},
 	};
 	let package = json!({ "dependencies": { (identity.name.as_str()): requested } });
 	std::fs::write(temp_dir.path().join("package.json"), package.to_string())?;
@@ -91,6 +96,7 @@ fn _resolve(identity: &NpmIdentity, node_dir: &Path, env: &BTreeMap<String, Stri
 		.arg("--install-strategy=shallow")
 		.arg("--package-lock-only")
 		.arg("--ignore-scripts")
+		.arg(_allow_git(identity))
 		.arg("--no-audit")
 		.arg("--no-legacy-peer-deps") // overrides legacy-peer-deps=true in npmrc, which skips required peers
 		.arg("--lockfile-version=3")
@@ -149,7 +155,13 @@ fn _install(
 			package.bin.clear();
 		}
 	}
-	let package = json!({ "dependencies": { (lock.identity.name.as_str()): lock.version } });
+	// git tools install the locked commit from the resolved url
+	let requested = lock
+		.npm_packages
+		.get(&tool_path)
+		.and_then(|package| package.resolved.as_deref())
+		.unwrap_or(&lock.version);
+	let package = json!({ "dependencies": { (lock.identity.name.as_str()): requested } });
 	let package_lock = json!({ "lockfileVersion": lock.lockfile_version, "packages": npm_packages });
 	std::fs::write(temp_dir.join("package.json"), package.to_string())?;
 	std::fs::write(temp_dir.join("package-lock.json"), package_lock.to_string())?;
@@ -159,6 +171,7 @@ fn _install(
 		.arg("--install-strategy=shallow")
 		.arg("--include=optional") // overrides omit=optional in npmrc, native binaries are often optional
 		.arg("--include=peer") // overrides omit=peer in npmrc, tools can fail without required peers
+		.arg(_allow_git(&lock.identity))
 		.arg("--no-audit")
 		.arg("--bin-links") // overrides bin-links=false in npmrc, which skips node_modules/.bin
 		.arg("--no-color") // overrides color=always in npmrc, colored lines cannot be parsed
@@ -267,6 +280,11 @@ fn _npm(node_dir: &Path, env: &BTreeMap<String, String>) -> Result<Command, NpmE
 	let path = std::env::join_paths(paths).map_err(io::Error::other)?;
 	command.arg(npm_cli).envs(env).env("PATH", path);
 	Ok(command)
+}
+
+// a git dependency can run code through its own npmrc even with --ignore-scripts
+fn _allow_git(identity: &NpmIdentity) -> &str {
+	if identity.git.is_some() { "--allow-git=root" } else { "--allow-git=none" }
 }
 
 // always passed so the locked registry beats npmrc and env, and the lock has no tarball urls

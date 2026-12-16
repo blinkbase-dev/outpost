@@ -21,6 +21,7 @@ use super::tool_spec::{
 	parse_native_version,
 	parse_plain_version,
 };
+use super::version::Version;
 use crate::backend::{java, npm, pypi, python, rust};
 use crate::config::loader::{ConfigFile, ConfigScope, ToolOptions, ToolTable};
 
@@ -182,15 +183,29 @@ impl RequestedTool {
 				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?,
 			})),
-			(ToolKey::Npm { name }, ToolOptions::Npm(table)) => Ok(Self::Npm(NpmRequest {
-				identity: NpmIdentity {
-					registry: _registry_url(path, key, table.registry.as_ref(), env.get_key_value("NPM_CONFIG_REGISTRY"))?,
-					name: name.clone(),
-					allow_scripts: table.allow_scripts,
-					requested: parse_native_version(&table.version).map_err(invalid_version)?,
-				},
-				search_paths: _search_paths(path, key, table.search_paths.as_deref(), npm::search_paths)?,
-			})),
+			(ToolKey::Npm { name }, ToolOptions::Npm(table)) => {
+				// a git url carries its own ref, so git tools have no version
+				let requested = match (&table.git, &table.version) {
+					(Some(_), None) => Version::Latest,
+					(Some(_), Some(_)) => {
+						return Err(ToolRequestError::VersionWithGit {
+							path: path.to_path_buf(),
+							key: key.to_owned(),
+						});
+					}
+					(None, version) => parse_native_version(version.as_deref().unwrap_or_default()).map_err(invalid_version)?,
+				};
+				Ok(Self::Npm(NpmRequest {
+					identity: NpmIdentity {
+						git: _git_url(table.git.as_ref()),
+						registry: _registry_url(path, key, table.registry.as_ref(), env.get_key_value("NPM_CONFIG_REGISTRY"))?,
+						name: name.clone(),
+						allow_scripts: table.allow_scripts,
+						requested,
+					},
+					search_paths: _search_paths(path, key, table.search_paths.as_deref(), npm::search_paths)?,
+				}))
+			}
 			(&ToolKey::Python { variant }, ToolOptions::Python(table)) => Ok(Self::Python(PythonRequest {
 				identity: PythonIdentity {
 					variant,
@@ -247,6 +262,17 @@ impl RequestedTool {
 			_ => unreachable!("the loader picks the options from the key"),
 		}
 	}
+}
+
+// the lock never holds credentials, git reads them from its own settings
+fn _git_url(option: Option<&Url>) -> Option<Url> {
+	let mut url = option?.clone();
+	// an ssh user such as git is the login name the server expects, not a secret
+	if !url.scheme().ends_with("ssh") {
+		let _ = url.set_username("");
+	}
+	let _ = url.set_password(None);
+	Some(url)
 }
 
 // a url set in env is recorded too because the package manager is always given the locked one
@@ -353,6 +379,7 @@ pub(crate) struct RustRequest {
 #[derive(Debug)]
 pub(crate) enum ToolRequestError {
 	Version { path: PathBuf, key: String, error: ParseVersionError },
+	VersionWithGit { path: PathBuf, key: String },
 	InvalidPypiExtra { path: PathBuf, key: String, extra: String },
 	InvalidRegistryUrl { path: PathBuf, key: String, variable: String },
 	InvalidSearchPaths { path: PathBuf, key: String },
@@ -366,6 +393,11 @@ impl fmt::Display for ToolRequestError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}':\n{error}", path.display()),
+			Self::VersionWithGit { path, key } => write!(
+				f,
+				"'version' and 'git' cannot be set together for '{key}' from '{}': put the ref in the git url instead",
+				path.display()
+			),
 			Self::InvalidPypiExtra { path, key, extra } => write!(f, "invalid extra '{extra}' for '{key}' from '{}'", path.display()),
 			Self::InvalidRegistryUrl { path, key, variable } => write!(
 				f,
@@ -516,6 +548,7 @@ mod tests {
 		let tools = indoc! {r#"
 		"github:owner/repo" = ""
 		"core:java" = "temurin-"
+		"npm:tool" = { allow_scripts = true }
 		"#};
 		for tool in tools.lines() {
 			let config = _config("outpost.toml", &format!("[tools]\n{tool}"));
@@ -677,7 +710,6 @@ mod java_tests {
 	use super::tests::_config;
 	use super::*;
 	use crate::backend::java::JavaDistribution;
-	use crate::tools::version::Version;
 
 	fn _request(version: Version) -> ToolRequest {
 		ToolRequest {
@@ -721,6 +753,36 @@ mod npm_tests {
 	use super::*;
 
 	#[test]
+	fn reads_git_without_credentials() {
+		let body = indoc! {r#"
+		[tools]
+		"npm:one" = { git = "https://user:token@github.com/o/r#v1" }
+		"npm:two" = { git = "git+ssh://git@github.com/o/r.git#v1" }
+		"#};
+		let config = _config("outpost.toml", body);
+		let identities: Vec<_> = requests(&[config])
+			.unwrap()
+			.into_iter()
+			.map(|request| match request.tool.identity() {
+				Identity::Npm(identity) => (identity.git.map(String::from), identity.requested),
+				_ => panic!("expected an npm identity"),
+			})
+			.collect();
+		let expected = ["https://github.com/o/r#v1", "git+ssh://git@github.com/o/r.git#v1"];
+		assert_eq!(identities, expected.map(|url| (Some(url.to_owned()), Version::Latest)));
+	}
+
+	#[test]
+	fn rejects_version_with_git() {
+		let body = indoc! {r#"
+		[tools]
+		"npm:tool" = { version = "1", git = "https://github.com/o/r" }
+		"#};
+		let config = _config("outpost.toml", body);
+		assert!(matches!(requests(&[config]), Err(ToolRequestError::VersionWithGit { .. })));
+	}
+
+	#[test]
 	fn reads_registry_from_option_then_env() {
 		let body = indoc! {r#"
 		[tools]
@@ -751,7 +813,6 @@ mod python_tests {
 	use super::tests::_config;
 	use super::*;
 	use crate::backend::python::{PythonVariant, PythonX86_64Level};
-	use crate::tools::version::Version;
 
 	fn _request(variant: PythonVariant, version: Version) -> ToolRequest {
 		ToolRequest {

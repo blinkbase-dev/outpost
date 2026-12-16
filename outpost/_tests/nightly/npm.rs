@@ -24,6 +24,7 @@ fn installs_and_runs_npm_tool() {
 	let npm_lock = lock.split("[[tool]]\n").last().unwrap();
 	let expected_npm_lock = indoc! {r#"
 	backend = "npm"
+	git = ""
 	registry = ""
 	name = "@biomejs/biome"
 	allow_scripts = false
@@ -79,4 +80,47 @@ fn installs_and_runs_npm_tool_with_install_script() {
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	assert!(stdout.contains("2.1.346"), "{stdout}");
+}
+
+#[test]
+fn installs_and_runs_npm_tool_from_git() {
+	let config = indoc! {r#"
+	[tools]
+	"core:node" = "26.15.0"
+	"npm:semver" = { git = "https://github.com/npm/node-semver#v7.8.6" }
+
+	[env]
+	NPM_CONFIG_CACHE = "${OUTPOST_CONFIG_DIR}/npm_cache"
+	"#};
+	let fixture = Fixture::new(config);
+	// npm runs git from PATH to turn the tag into a commit
+	let path = std::env::var("PATH").unwrap();
+	let output = fixture.run(OP, &["install"], &[("PATH", path.as_str())]);
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	assert!(stdout.contains("npm:semver@7.8.6 (https://github.com/npm/node-semver#v7.8.6)"), "{stdout}");
+	let lock = fixture.lock();
+	let npm_lock = lock.split("[[tool]]\n").last().unwrap();
+	let expected_npm_lock = indoc! {r#"
+	backend = "npm"
+	git = "https://github.com/npm/node-semver#v7.8.6"
+	registry = ""
+	name = "semver"
+	allow_scripts = false
+	requested = "latest"
+	version = "7.8.6"
+	lockfile_version = 3
+
+	[tool.npm_packages]
+	"node_modules/semver" = { version = "7.8.6", resolved = "git+ssh://git@github.com/npm/node-semver.git#b37b033b585ad5e575afeccadb426ea41bc6cea4", bin = { semver = "bin/semver.js" } }
+	"#};
+	assert_eq!(npm_lock, expected_npm_lock);
+	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "semver.exe" } else { "semver" });
+	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
+	let output = fixture.run(shim, &["--help"], &[("PATH", op_dir)]);
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	assert!(stdout.contains("SemVer 7.8.6"), "{stdout}");
 }
