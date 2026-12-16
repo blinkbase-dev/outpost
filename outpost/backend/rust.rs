@@ -489,6 +489,7 @@ impl RustClient {
 				None => return Err(RustError::NoMatchingVersion(requested.to_string())),
 			},
 			Version::Prefix(_) => return Err(RustError::NoMatchingVersion(requested.to_string())),
+			Version::Native(_) => unreachable!("this backend never parses native versions"),
 		};
 		let mut url = self.options.dist_url.clone();
 		url

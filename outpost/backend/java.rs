@@ -86,6 +86,7 @@ impl TemurinBackend {
 				Some(body) => Some(serde_json::from_str(&body)?),
 				None => None,
 			},
+			Version::Native(_) => unreachable!("this backend never parses native versions"),
 		};
 		let release = release.ok_or_else(|| JavaError::NoMatchingVersion(identity.requested.to_string()))?;
 		// strips jdk- from jdk-21.0.13.1+2 and jdk from jdk8u514-b01

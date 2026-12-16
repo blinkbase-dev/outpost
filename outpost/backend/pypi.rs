@@ -124,9 +124,9 @@ fn _requirement(identity: &PypiIdentity) -> String {
 	match &identity.requested {
 		Version::Latest => name.clone(),
 		Version::Prefix(prefix) => format!("{name}=={prefix}.*"),
-		// ranges such as >=24,<25 already have an operator
-		Version::Exact(value) if value.starts_with(['<', '>', '!', '~']) => format!("{name}{value}"),
 		Version::Exact(value) => format!("{name}=={value}"),
+		// the space keeps a bare value from joining the name into another package, as in toolnext
+		Version::Native(value) => format!("{name} {value}"),
 	}
 }
 
@@ -435,16 +435,19 @@ mod tests {
 			("26", "tool==26.*"),
 			("26.12.0", "tool==26.12.0.*"),
 			("=26.12.0", "tool==26.12.0"),
-			("26.*", "tool==26.*"),
-			("26.12.0b1", "tool==26.12.0b1"),
-			(">=24,<25", "tool>=24,<25"),
-			("~=24.1", "tool~=24.1"),
+			("=26.12.0b1", "tool==26.12.0b1"),
+			("==26.*", "tool ==26.*"),
+			("==26.12.0", "tool ==26.12.0"),
+			(">=24,<25", "tool >=24,<25"),
+			("~=24.1", "tool ~=24.1"),
+			("!=26.1", "tool !=26.1"),
+			("next", "tool next"),
 		] {
 			let identity = PypiIdentity {
 				index: None,
 				name: "tool".to_owned(),
 				extras: Vec::new(),
-				requested: Version::parse(input),
+				requested: Version::parse_native(input),
 			};
 			assert_eq!(_requirement(&identity), expected, "{input}");
 		}

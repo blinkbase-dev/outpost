@@ -427,7 +427,7 @@ mod rust {
 			profile = "default"
 			components = []
 			targets = []
-			requested = "stable"
+			requested = "=stable"
 			version = "{version}"
 			"#}
 		};
