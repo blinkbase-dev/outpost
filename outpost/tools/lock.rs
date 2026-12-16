@@ -469,7 +469,13 @@ impl fmt::Display for LockedTool {
 			}
 			Self::Java(lock) => write!(f, "core:java@{}-{}", lock.identity.distribution, lock.version),
 			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
-			Self::Npm(lock) => write!(f, "npm:{}@{}", lock.identity.name, lock.version),
+			Self::Npm(lock) => {
+				write!(f, "npm:{}@{}", lock.identity.name, lock.version)?;
+				if let Some(url) = &lock.identity.registry {
+					write!(f, " ({url})")?;
+				}
+				Ok(())
+			}
 			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
 			Self::Pypi(lock) => {
 				write!(f, "pypi:{}@{}", lock.identity.name, lock.version)?;
@@ -1371,6 +1377,7 @@ mod tests {
 
 		[[tool]]
 		backend = "npm"
+		registry = ""
 		name = "@scope/tool"
 		allow_scripts = false
 		requested = "2"

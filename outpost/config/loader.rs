@@ -222,6 +222,8 @@ pub(crate) struct NpmOptionsTable {
 	pub(crate) version: String,
 	#[serde(default)]
 	pub(crate) allow_scripts: bool,
+	#[serde(default, with = "empty_as_none")]
+	pub(crate) registry: Option<Url>,
 	#[serde(default)]
 	pub(crate) search_paths: Option<Vec<String>>,
 	#[serde(default)]

@@ -184,6 +184,7 @@ impl RequestedTool {
 			})),
 			(ToolKey::Npm { name }, ToolOptions::Npm(table)) => Ok(Self::Npm(NpmRequest {
 				identity: NpmIdentity {
+					registry: _registry_url(path, key, table.registry.as_ref(), env.get_key_value("NPM_CONFIG_REGISTRY"))?,
 					name: name.clone(),
 					allow_scripts: table.allow_scripts,
 					requested: parse_native_version(&table.version).map_err(invalid_version)?,
@@ -214,28 +215,9 @@ impl RequestedTool {
 				// sorted so the order they are listed in does not change the identity
 				extras.sort();
 				extras.dedup();
-				// an index set in [env] is recorded too because uv is always given the locked one
-				let mut index = match (&table.index, env.get("UV_DEFAULT_INDEX")) {
-					(Some(url), _) => Some(url.clone()),
-					(None, Some(value)) => {
-						let invalid = || ToolRequestError::InvalidPypiIndex {
-							path: path.to_path_buf(),
-							key: key.to_owned(),
-						};
-						let mut url = Url::parse(value).map_err(|_| invalid())?;
-						url.path_segments_mut().map_err(|()| invalid())?.pop_if_empty();
-						Some(url)
-					}
-					(None, None) => None,
-				};
-				// the lock never holds credentials, uv reads them from UV_INDEX_OUTPOST_*
-				if let Some(url) = &mut index {
-					let _ = url.set_username("");
-					let _ = url.set_password(None);
-				}
 				Ok(Self::Pypi(PypiRequest {
 					identity: PypiIdentity {
-						index,
+						index: _registry_url(path, key, table.index.as_ref(), env.get_key_value("UV_DEFAULT_INDEX"))?,
 						name: name.clone(),
 						extras,
 						requested: parse_native_version(&table.version).map_err(invalid_version)?,
@@ -265,6 +247,28 @@ impl RequestedTool {
 			_ => unreachable!("the loader picks the options from the key"),
 		}
 	}
+}
+
+// a url set in env is recorded too because the package manager is always given the locked one
+fn _registry_url(path: &Path, key: &str, option: Option<&Url>, variable: Option<(&String, &String)>) -> Result<Option<Url>, ToolRequestError> {
+	let mut url = match (option, variable) {
+		(Some(url), _) => url.clone(),
+		(None, Some((name, value))) => {
+			let invalid = || ToolRequestError::InvalidRegistryUrl {
+				path: path.to_path_buf(),
+				key: key.to_owned(),
+				variable: name.clone(),
+			};
+			let mut url = Url::parse(value).map_err(|_| invalid())?;
+			url.path_segments_mut().map_err(|()| invalid())?.pop_if_empty();
+			url
+		}
+		(None, None) => return Ok(None),
+	};
+	// the lock never holds credentials, package managers read them from their own settings
+	let _ = url.set_username("");
+	let _ = url.set_password(None);
+	Ok(Some(url))
 }
 
 // search paths stay inside the install folder and dots are dropped so found paths stay plain
@@ -350,7 +354,7 @@ pub(crate) struct RustRequest {
 pub(crate) enum ToolRequestError {
 	Version { path: PathBuf, key: String, error: ParseVersionError },
 	InvalidPypiExtra { path: PathBuf, key: String, extra: String },
-	InvalidPypiIndex { path: PathBuf, key: String },
+	InvalidRegistryUrl { path: PathBuf, key: String, variable: String },
 	InvalidSearchPaths { path: PathBuf, key: String },
 	InvalidExpose { path: PathBuf, key: String },
 	InvalidRenameShims { path: PathBuf, key: String },
@@ -363,9 +367,9 @@ impl fmt::Display for ToolRequestError {
 		match self {
 			Self::Version { path, key, error } => write!(f, "invalid version for '{key}' from '{}':\n{error}", path.display()),
 			Self::InvalidPypiExtra { path, key, extra } => write!(f, "invalid extra '{extra}' for '{key}' from '{}'", path.display()),
-			Self::InvalidPypiIndex { path, key } => write!(
+			Self::InvalidRegistryUrl { path, key, variable } => write!(
 				f,
-				"invalid 'UV_DEFAULT_INDEX' for '{key}' from '{}': expected a url with a scheme such as https://",
+				"invalid '{variable}' for '{key}' from '{}': expected a url with a scheme such as https://",
 				path.display()
 			),
 			Self::InvalidSearchPaths { path, key } => write!(
@@ -706,6 +710,37 @@ mod java_tests {
 			let config = _config("outpost.toml", &body);
 			assert_eq!(requests(&[config]).unwrap(), vec![_request(version)], "{input}");
 		}
+	}
+}
+
+#[cfg(test)]
+mod npm_tests {
+	use indoc::indoc;
+
+	use super::tests::_config;
+	use super::*;
+
+	#[test]
+	fn reads_registry_from_option_then_env() {
+		let body = indoc! {r#"
+		[tools]
+		"npm:one" = "1"
+		"npm:two" = { version = "1", registry = "https://other.example.com/" }
+
+		[env]
+		NPM_CONFIG_REGISTRY = "https://user:token@mirror.example.com/npm/"
+		"#};
+		let config = _config("outpost.toml", body);
+		let registries: Vec<_> = requests(&[config])
+			.unwrap()
+			.into_iter()
+			.map(|request| match request.tool.identity() {
+				Identity::Npm(identity) => identity.registry.map(String::from),
+				_ => panic!("expected an npm identity"),
+			})
+			.collect();
+		let expected = ["https://mirror.example.com/npm", "https://other.example.com/"];
+		assert_eq!(registries, expected.map(|url| Some(url.to_owned())));
 	}
 }
 

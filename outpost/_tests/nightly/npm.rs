@@ -24,6 +24,7 @@ fn installs_and_runs_npm_tool() {
 	let npm_lock = lock.split("[[tool]]\n").last().unwrap();
 	let expected_npm_lock = indoc! {r#"
 	backend = "npm"
+	registry = ""
 	name = "@biomejs/biome"
 	allow_scripts = false
 	requested = "2.6.11"
