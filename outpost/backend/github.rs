@@ -135,6 +135,7 @@ impl GithubBackend {
 					tag: if lane.is_empty() { value.clone() } else { format!("{lane}{value}") },
 				})
 			}
+			Version::Native(_) => unreachable!("this backend never parses native versions"),
 		}
 	}
 }

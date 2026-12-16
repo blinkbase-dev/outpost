@@ -9,41 +9,53 @@ pub(crate) enum Version {
 	Latest,
 	Prefix(Prefix),
 	Exact(String),
+	Native(String), // a package manager's own syntax such as ^1.2 or >=24,<25, passed to it as written
 }
 
 impl Version {
+	// bare numbers are prefixes so only the marker pins a numeric version
 	pub(crate) fn parse(input: &str) -> Self {
 		let input = input.trim();
-		let exact = input.strip_prefix('=');
-		Self::_parse(exact.unwrap_or(input), exact.is_some())
+		match input.strip_prefix('=') {
+			Some(value) => Self::Exact(value.to_owned()),
+			None if input == "latest" => Self::Latest,
+			None => match Prefix::parse(input) {
+				Some(prefix) => Self::Prefix(prefix),
+				None => Self::Exact(input.to_owned()),
+			},
+		}
 	}
 
 	// the exact marker leads the whole value, as in =cli/1.2.3
 	pub(crate) fn parse_with_lane(input: &str) -> (&str, Option<Self>) {
 		let input = input.trim();
-		let exact = input.strip_prefix('=');
-		let (lane, value) = split_lane(exact.unwrap_or(input));
-		(lane, (!value.is_empty()).then(|| Self::_parse(value, exact.is_some())))
+		let marked = input.strip_prefix('=');
+		let (lane, value) = split_lane(marked.unwrap_or(input));
+		let version = match marked {
+			Some(_) => Self::Exact(value.to_owned()),
+			None => Self::parse(value),
+		};
+		(lane, (!value.is_empty()).then_some(version))
 	}
 
-	pub(crate) fn display_with_lane(&self, lane: &str) -> String {
-		let version = self.to_string();
-		match version.strip_prefix('=') {
-			Some(value) => format!("={lane}{value}"),
-			None => format!("{lane}{version}"),
+	pub(crate) fn parse_native(input: &str) -> Self {
+		let input = input.trim();
+		match input.strip_prefix('=') {
+			// == and === are pypi operators, not the marker
+			Some(value) if value.starts_with('=') => Self::Native(input.to_owned()),
+			Some(value) => Self::Exact(value.to_owned()),
+			None if input == "latest" => Self::Latest,
+			None => match Prefix::parse(input) {
+				Some(prefix) => Self::Prefix(prefix),
+				None => Self::Native(input.to_owned()),
+			},
 		}
 	}
 
-	// bare numbers are prefixes so only the marker pins a numeric version
-	fn _parse(value: &str, exact: bool) -> Self {
-		if exact {
-			Self::Exact(value.to_owned())
-		} else if value == "latest" {
-			Self::Latest
-		} else if let Some(prefix) = Prefix::parse(value) {
-			Self::Prefix(prefix)
-		} else {
-			Self::Exact(value.to_owned())
+	pub(crate) fn display_with_lane(&self, lane: &str) -> String {
+		match self {
+			Self::Exact(value) => format!("={lane}{value}"),
+			_ => format!("{lane}{self}"),
 		}
 	}
 }
@@ -53,9 +65,8 @@ impl fmt::Display for Version {
 		match self {
 			Self::Latest => f.write_str("latest"),
 			Self::Prefix(prefix) => write!(f, "{prefix}"),
-			// print = when the value alone would read back as a different version
-			Self::Exact(value) if Self::parse(value) != *self => write!(f, "={value}"),
-			Self::Exact(value) => f.write_str(value),
+			Self::Exact(value) => write!(f, "={value}"),
+			Self::Native(value) => f.write_str(value),
 		}
 	}
 }
@@ -78,6 +89,14 @@ impl<'de> Deserialize<'de> for Version {
 	}
 }
 
+// package manager rows read back with their own syntax
+pub(crate) fn deserialize_native<'de, D>(deserializer: D) -> Result<Version, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(Version::parse_native(&String::deserialize(deserializer)?))
+}
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Prefix {
 	parts: Vec<u64>,
@@ -85,18 +104,9 @@ pub(crate) struct Prefix {
 
 impl Prefix {
 	fn parse(input: &str) -> Option<Self> {
-		input
-			.split('.')
-			.map(|part| {
-				// u64 parsing accepts +2, so a part must be all digits to count as a number
-				if part.bytes().all(|byte| byte.is_ascii_digit()) {
-					part.parse().ok()
-				} else {
-					None
-				}
-			})
-			.collect::<Option<Vec<_>>>()
-			.map(|parts| Self { parts })
+		// u64 parsing accepts a leading +, as in +2
+		let parts = input.split('.').map(|part| part.parse::<u64>().ok().filter(|_| !part.starts_with('+')));
+		parts.collect::<Option<_>>().map(|parts| Self { parts })
 	}
 
 	// java fetches releases by the first part and matches all parts against version data
@@ -173,19 +183,18 @@ mod tests {
 
 	#[test]
 	fn parses_and_displays_exact_versions() {
-		// the marker is printed only when the value alone would read back as a different version
 		for (input, value, displayed) in [
-			("+2", "+2", "+2"),
+			("+2", "+2", "=+2"),
 			("=2.20.1", "2.20.1", "=2.20.1"),
 			("==2.20.1", "=2.20.1", "==2.20.1"),
 			("=latest", "latest", "=latest"),
-			("=v2", "v2", "v2"),
-			("2.20.1-rc.1", "2.20.1-rc.1", "2.20.1-rc.1"),
-			("2.x", "2.x", "2.x"),
-			("nightly", "nightly", "nightly"),
-			("release-2.20.1", "release-2.20.1", "release-2.20.1"),
-			("v2.20.1", "v2.20.1", "v2.20.1"),
-			("v2", "v2", "v2"),
+			("=v2", "v2", "=v2"),
+			("2.20.1-rc.1", "2.20.1-rc.1", "=2.20.1-rc.1"),
+			("2.x", "2.x", "=2.x"),
+			("nightly", "nightly", "=nightly"),
+			("release-2.20.1", "release-2.20.1", "=release-2.20.1"),
+			("v2.20.1", "v2.20.1", "=v2.20.1"),
+			("v2", "v2", "=v2"),
 		] {
 			let version = Version::parse(input);
 			assert_eq!(version, Version::Exact(value.to_owned()), "{input}");
@@ -202,7 +211,7 @@ mod tests {
 			("=1.2.3", "", "1.2.3", "=1.2.3"),
 			("=cli/latest", "cli/", "latest", "=cli/latest"),
 			("=cli/1.2.3", "cli/", "1.2.3", "=cli/1.2.3"),
-			("cli/v1.2.3", "cli/", "v1.2.3", "cli/v1.2.3"),
+			("cli/v1.2.3", "cli/", "v1.2.3", "=cli/v1.2.3"),
 		] {
 			let version = Version::Exact(value.to_owned());
 			assert_eq!(Version::parse_with_lane(input), (lane, Some(version.clone())), "{input}");
@@ -212,6 +221,24 @@ mod tests {
 		}
 		// a marker or lane without a version has nothing to parse
 		assert_eq!(Version::parse_with_lane("=cli/"), ("cli/", None));
+	}
+
+	#[test]
+	fn parses_and_displays_native_versions() {
+		for (input, version) in [
+			("latest", Version::Latest),
+			("26", Version::Prefix(Prefix { parts: vec![26] })),
+			("=26.12.0", Version::Exact("26.12.0".to_owned())),
+			("==26.12.0", Version::Native("==26.12.0".to_owned())),
+			(">=24,<25", Version::Native(">=24,<25".to_owned())),
+			("26.*", Version::Native("26.*".to_owned())),
+			("^1.2", Version::Native("^1.2".to_owned())),
+			("next", Version::Native("next".to_owned())),
+		] {
+			assert_eq!(Version::parse_native(input), version, "{input}");
+			// the lock stores the printed form, so it must parse back to the same version
+			assert_eq!(version.to_string(), input, "{input}");
+		}
 	}
 
 	#[test]

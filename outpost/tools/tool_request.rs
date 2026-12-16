@@ -18,8 +18,8 @@ use super::tool_spec::{
 	ToolKey,
 	parse_github_version,
 	parse_java_version,
+	parse_native_version,
 	parse_plain_version,
-	parse_whole_version,
 };
 use crate::backend::{java, npm, pypi, python, rust};
 use crate::config::loader::{ConfigFile, ConfigScope, ToolOptions, ToolTable};
@@ -186,7 +186,7 @@ impl RequestedTool {
 				identity: NpmIdentity {
 					name: name.clone(),
 					allow_scripts: table.allow_scripts,
-					requested: parse_whole_version(&table.version).map_err(invalid_version)?,
+					requested: parse_native_version(&table.version).map_err(invalid_version)?,
 				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), npm::search_paths)?,
 			})),
@@ -238,7 +238,7 @@ impl RequestedTool {
 						index,
 						name: name.clone(),
 						extras,
-						requested: parse_whole_version(&table.version).map_err(invalid_version)?,
+						requested: parse_native_version(&table.version).map_err(invalid_version)?,
 					},
 					search_paths: _search_paths(path, key, table.search_paths.as_deref(), pypi::search_paths)?,
 					expose: table.expose.as_ref().map(|names| names.iter().map(|name| pypi::normalize_name(name)).collect()),
@@ -257,7 +257,7 @@ impl RequestedTool {
 						profile: table.profile.unwrap_or_default(),
 						components: sorted(&table.components),
 						targets: sorted(&table.targets),
-						requested: parse_whole_version(&table.version).map_err(invalid_version)?,
+						requested: parse_plain_version(&table.version).map_err(invalid_version)?,
 					},
 					search_paths: _search_paths(path, key, table.search_paths.as_deref(), rust::search_paths)?,
 				}))
@@ -505,18 +505,6 @@ mod tests {
 		nested_request.config_path = PathBuf::from("project/nested/outpost.toml");
 		let expected = vec![system_request, project_request, nested_request];
 		assert_eq!(requests(&[system, project, nested]).unwrap(), expected);
-	}
-
-	#[test]
-	fn rejects_lane_for_core_tools() {
-		let tools = indoc! {r#"
-		"core:node" = "lts-20"
-		"core:python" = "lts-20"
-		"#};
-		for tool in tools.lines() {
-			let config = _config("outpost.toml", &format!("[tools]\n{tool}"));
-			assert_eq!(_version_error(config), Some(ParseVersionError::UnexpectedLane), "{tool}");
-		}
 	}
 
 	#[test]

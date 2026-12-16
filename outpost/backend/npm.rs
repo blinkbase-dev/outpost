@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 use super::github::tag_component;
 use crate::tools::lock::{LockTarget, LockedTool, NpmLock, NpmPackage};
 use crate::tools::tool_spec::NpmIdentity;
-use crate::tools::version::tag_version;
+use crate::tools::version::{Version, tag_version};
 
 #[derive(Clone, Copy)]
 pub(crate) struct NpmBackend;
@@ -75,7 +75,12 @@ impl NpmBackend {
 fn _resolve(identity: &NpmIdentity, node_dir: &Path, env: &BTreeMap<String, String>) -> Result<NpmLock, NpmError> {
 	let mut npm = _npm(node_dir, env)?;
 	let temp_dir = tempfile::tempdir()?;
-	let package = json!({ "dependencies": { (identity.name.as_str()): identity.requested.to_string() } });
+	// npm reads a bare version as exact
+	let requested = match &identity.requested {
+		Version::Exact(value) | Version::Native(value) => value.clone(),
+		requested => requested.to_string(),
+	};
+	let package = json!({ "dependencies": { (identity.name.as_str()): requested } });
 	std::fs::write(temp_dir.path().join("package.json"), package.to_string())?;
 	npm.current_dir(temp_dir.path()).args([
 		"install",

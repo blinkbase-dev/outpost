@@ -109,6 +109,7 @@ fn _pick_release<'a>(mut downloads: impl Iterator<Item = &'a PythonDownloadMetad
 		Version::Latest => _pick_highest(downloads, |_| true),
 		Version::Prefix(prefix) => _pick_highest(downloads, |download| prefix.matches_semver(&download.version()).is_some()),
 		Version::Exact(exact) => downloads.find(|download| download.version() == *exact),
+		Version::Native(_) => unreachable!("this backend never parses native versions"),
 	}
 }
 

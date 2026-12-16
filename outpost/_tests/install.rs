@@ -1320,7 +1320,7 @@ mod expose {
 		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "v1.0.0"
+		requested = "=v1.0.0"
 		install_path = {install_path_toml}
 		binary = {nested_binary}
 
@@ -1338,7 +1338,7 @@ mod expose {
 		api_url = "{api_url}/"
 		full_name = "owner/repo"
 		lane = ""
-		requested = "v1.0.0"
+		requested = "=v1.0.0"
 		install_path = {install_path_toml}
 		binary = "{binary}"
 

@@ -87,6 +87,7 @@ fn _pick_release(releases: Vec<NodeRelease>, version: &Version) -> Option<NodeRe
 			let exact = exact.strip_prefix('v').unwrap_or(exact);
 			releases.find(|release| release.version.strip_prefix('v').unwrap_or(&release.version) == exact)
 		}
+		Version::Native(_) => unreachable!("this backend never parses native versions"),
 	}
 }
 

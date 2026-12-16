@@ -4,7 +4,7 @@ use regex::regex;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
-use super::version::Version;
+use super::version::{Version, deserialize_native};
 use crate::backend::java::JavaDistribution;
 use crate::backend::pypi;
 use crate::backend::python::{self, PythonVariant, PythonX86_64Level};
@@ -61,7 +61,7 @@ impl ToolSpec {
 			}
 			ToolKey::Npm { name } => {
 				let version = version
-					.map(parse_whole_version)
+					.map(parse_native_version)
 					.transpose()
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Npm(NpmSpec { name, version })
@@ -75,14 +75,14 @@ impl ToolSpec {
 			}
 			ToolKey::Pypi { name } => {
 				let version = version
-					.map(parse_whole_version)
+					.map(parse_native_version)
 					.transpose()
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Pypi(PypiSpec { name, version })
 			}
 			ToolKey::Rust => {
 				let version = version
-					.map(parse_whole_version)
+					.map(parse_plain_version)
 					.transpose()
 					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
 				Self::Rust(RustSpec { version })
@@ -258,6 +258,7 @@ pub(crate) struct NodeIdentity {
 pub(crate) struct NpmIdentity {
 	pub(crate) name: String,
 	pub(crate) allow_scripts: bool,
+	#[serde(deserialize_with = "deserialize_native")]
 	pub(crate) requested: Version,
 }
 
@@ -274,6 +275,7 @@ pub(crate) struct PypiIdentity {
 	pub(crate) index: Option<Url>,
 	pub(crate) name: String,
 	pub(crate) extras: Vec<String>,
+	#[serde(deserialize_with = "deserialize_native")]
 	pub(crate) requested: Version,
 }
 
@@ -360,19 +362,16 @@ pub(crate) fn parse_java_version(input: &str) -> Result<(JavaDistribution, Optio
 	Ok((distribution, version))
 }
 
-// a lane on a tool without lanes is a mistake, not part of an exact version
 pub(crate) fn parse_plain_version(input: &str) -> Result<Version, ParseVersionError> {
-	match Version::parse_with_lane(input) {
-		(lane, _) if !lane.is_empty() => Err(ParseVersionError::UnexpectedLane),
-		(_, Some(version)) => Ok(version),
-		(_, None) => Err(ParseVersionError::EmptyVersion),
+	match Version::parse(input) {
+		Version::Exact(value) if value.is_empty() => Err(ParseVersionError::EmptyVersion),
+		version => Ok(version),
 	}
 }
 
-// prefixes in rust channels like nightly-2026-12-01 and npm tags like latest-10 are not lanes
-pub(crate) fn parse_whole_version(input: &str) -> Result<Version, ParseVersionError> {
-	match Version::parse(input) {
-		Version::Exact(value) if value.is_empty() => Err(ParseVersionError::EmptyVersion),
+pub(crate) fn parse_native_version(input: &str) -> Result<Version, ParseVersionError> {
+	match Version::parse_native(input) {
+		Version::Exact(value) | Version::Native(value) if value.is_empty() => Err(ParseVersionError::EmptyVersion),
 		version => Ok(version),
 	}
 }
@@ -408,7 +407,6 @@ impl std::error::Error for ToolKeyError {}
 pub(crate) enum ParseVersionError {
 	EmptyVersion,
 	InvalidDistribution,
-	UnexpectedLane,
 }
 
 impl fmt::Display for ParseVersionError {
@@ -416,7 +414,6 @@ impl fmt::Display for ParseVersionError {
 		match self {
 			Self::EmptyVersion => write!(f, "empty version"),
 			Self::InvalidDistribution => write!(f, "missing or unknown java distribution"),
-			Self::UnexpectedLane => write!(f, "this tool does not take a lane"),
 		}
 	}
 }
@@ -462,7 +459,6 @@ mod tests {
 			"pypi:tool[extra]@1",
 			"github:owner/repo@",
 			"core:node@=",
-			"core:node@lts-20",
 		];
 		let errors = vec![
 			_key_error("owner/repo@1", ToolKeyError::MissingBackend),
@@ -472,7 +468,6 @@ mod tests {
 			_key_error("pypi:tool[extra]@1", ToolKeyError::InvalidPypiName),
 			_version_error("github:owner/repo@", ParseVersionError::EmptyVersion),
 			_version_error("core:node@=", ParseVersionError::EmptyVersion),
-			_version_error("core:node@lts-20", ParseVersionError::UnexpectedLane),
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
@@ -610,7 +605,7 @@ mod npm_tests {
 	fn _spec(name: &str, version: Option<&str>) -> ToolSpec {
 		ToolSpec::Npm(NpmSpec {
 			name: name.to_owned(),
-			version: version.map(Version::parse),
+			version: version.map(Version::parse_native),
 		})
 	}
 
