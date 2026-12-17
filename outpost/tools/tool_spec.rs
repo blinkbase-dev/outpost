@@ -230,7 +230,7 @@ impl fmt::Display for Identity {
 			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
 			Self::Pypi(identity) => {
 				write!(f, "pypi:{}@{}", identity.name, identity.requested)?;
-				if let Some(url) = &identity.index {
+				if let Some(url) = identity.git.as_ref().or(identity.index.as_ref()) {
 					write!(f, " ({url})")?;
 				}
 				Ok(())
@@ -281,6 +281,8 @@ pub(crate) struct PythonIdentity {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct PypiIdentity {
+	#[serde(with = "empty_as_none")]
+	pub(crate) git: Option<Url>,
 	#[serde(with = "empty_as_none")]
 	pub(crate) index: Option<Url>,
 	pub(crate) name: String,

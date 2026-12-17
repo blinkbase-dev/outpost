@@ -23,6 +23,7 @@ fn installs_and_runs_pypi_tool() {
 	let lock = fixture.lock();
 	let expected_pypi_lock = indoc! {r#"
 	backend = "pypi"
+	git = ""
 	index = ""
 	name = "tqdm"
 	extras = []
@@ -42,4 +43,51 @@ fn installs_and_runs_pypi_tool() {
 	let stderr = String::from_utf8(output.stderr).unwrap();
 	assert!(output.status.success(), "{stderr}");
 	assert!(stdout.contains("4.70.1"), "{stdout}");
+}
+
+#[test]
+fn installs_and_runs_pypi_tool_from_git() {
+	let config = indoc! {r#"
+	[tools]
+	"core:python" = "3.14.10"
+	"github:astral-sh/uv" = "0.13.7"
+	"pypi:sampleproject" = { git = "https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc" }
+
+	[env]
+	UV_CACHE_DIR = "${OUTPOST_CONFIG_DIR}/uv_cache"
+	"#};
+	let fixture = Fixture::new(config);
+	// uv runs git from PATH to fetch the repo
+	let path = std::env::var("PATH").unwrap();
+	let output = fixture.run(OP, &["install"], &[("PATH", path.as_str())]);
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	assert!(
+		stdout.contains("pypi:sampleproject@621e497 (https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc)"),
+		"{stdout}"
+	);
+	let lock = fixture.lock();
+	let expected_pypi_lock = indoc! {r#"
+	backend = "pypi"
+	git = "https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc"
+	index = ""
+	name = "sampleproject"
+	extras = []
+	requested = "latest"
+	version = "621e497"
+	python_version = "3.14"
+
+	[tool.pypi_packages]
+	"peppercorn==0.6 ; python_full_version < '3.15'" = ["sha256:46125cad688a9cf3b08e463bcb797891ee73ece93602a8ea6f14e40d1042d454", "sha256:96d7681d7a04545cfbaf2c6fb66de67b29cfc42421aa263e4c78f2cbb85be4c6"]
+	"sampleproject @ git+https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc ; python_full_version < '3.15'" = []
+	"#};
+	assert!(lock.contains(expected_pypi_lock), "{lock}");
+	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "sample.exe" } else { "sample" });
+	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
+	let output = fixture.run(shim, &[], &[("PATH", op_dir)]);
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	assert!(stdout.contains("Call your main application code here"), "{stdout}");
 }
