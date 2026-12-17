@@ -471,7 +471,7 @@ impl fmt::Display for LockedTool {
 			Self::Node(lock) => write!(f, "core:node@{}", lock.version),
 			Self::Npm(lock) => {
 				write!(f, "npm:{}@{}", lock.identity.name, lock.version)?;
-				if let Some(url) = &lock.identity.registry {
+				if let Some(url) = lock.identity.git.as_ref().or(lock.identity.registry.as_ref()) {
 					write!(f, " ({url})")?;
 				}
 				Ok(())
@@ -1377,6 +1377,7 @@ mod tests {
 
 		[[tool]]
 		backend = "npm"
+		git = ""
 		registry = ""
 		name = "@scope/tool"
 		allow_scripts = false

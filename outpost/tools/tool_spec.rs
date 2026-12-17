@@ -222,7 +222,7 @@ impl fmt::Display for Identity {
 			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
 			Self::Npm(identity) => {
 				write!(f, "npm:{}@{}", identity.name, identity.requested)?;
-				if let Some(url) = &identity.registry {
+				if let Some(url) = identity.git.as_ref().or(identity.registry.as_ref()) {
 					write!(f, " ({url})")?;
 				}
 				Ok(())
@@ -262,6 +262,8 @@ pub(crate) struct NodeIdentity {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NpmIdentity {
+	#[serde(with = "empty_as_none")]
+	pub(crate) git: Option<Url>,
 	#[serde(with = "empty_as_none")]
 	pub(crate) registry: Option<Url>,
 	pub(crate) name: String,

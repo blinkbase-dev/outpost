@@ -304,6 +304,7 @@ mod npm {
 
 		[[tool]]
 		backend = "npm"
+		git = ""
 		registry = ""
 		name = "tool"
 		allow_scripts = false
