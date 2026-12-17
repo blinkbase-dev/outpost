@@ -123,7 +123,10 @@ impl Config {
 				}),
 				ToolKey::Pypi { .. } => {
 					let mut options: PypiOptionsTable = match value {
-						toml::Value::String(version) => PypiOptionsTable { version, ..Default::default() },
+						toml::Value::String(version) => PypiOptionsTable {
+							version: Some(version),
+							..Default::default()
+						},
 						table => table.try_into().map_err(invalid)?,
 					};
 					if let Some(url) = &mut options.index {
@@ -251,7 +254,10 @@ pub(crate) struct PythonOptionsTable {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PypiOptionsTable {
-	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) version: Option<String>,
+	#[serde(default, with = "empty_as_none")]
+	pub(crate) git: Option<Url>,
 	#[serde(default, with = "empty_as_none")]
 	pub(crate) index: Option<Url>,
 	#[serde(default)]
@@ -343,7 +349,7 @@ mod tests {
 			ToolOptions::Node(table) => &table.version,
 			ToolOptions::Npm(table) => table.version.as_deref().unwrap_or_default(),
 			ToolOptions::Python(table) => &table.version,
-			ToolOptions::Pypi(table) => &table.version,
+			ToolOptions::Pypi(table) => table.version.as_deref().unwrap_or_default(),
 			ToolOptions::Rust(table) => &table.version,
 		}
 	}

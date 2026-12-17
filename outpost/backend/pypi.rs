@@ -93,7 +93,8 @@ fn _resolve(identity: &PypiIdentity, uv_dir: &Path, python_dir: &Path, python_ve
 	std::fs::write(temp_dir.path().join("pyproject.toml"), project)?;
 	let output = _run_uv(uv_dir, env, temp_dir.path(), |uv| {
 		uv.args(["pip", "compile", "requirements.in"])
-			.args(["--no-annotate", "--no-header", "--generate-hashes", "--no-build"])
+			.args(["--no-annotate", "--no-header", "--generate-hashes"])
+			.args(_build_only_git(identity))
 			.arg("--universal") // the lock is shared with other platforms
 			.arg("--default-index")
 			.arg(_default_index(identity))
@@ -104,7 +105,11 @@ fn _resolve(identity: &PypiIdentity, uv_dir: &Path, python_dir: &Path, python_ve
 	let pypi_packages = _parse_requirements(&String::from_utf8_lossy(&output.stdout));
 	let version = pypi_packages
 		.keys()
-		.find_map(|requirement| requirement.strip_prefix(&identity.name)?.strip_prefix("==")?.split(' ').next())
+		.find_map(|requirement| {
+			// a git line has no version, its commit stands in: tool @ git+https://h/o/r@<commit>#subdirectory=x
+			let captures = regex!(r"^==(?<version>\S+)|^ @ \S+@(?<commit>[0-9a-f]{7})").captures(requirement.strip_prefix(&identity.name)?)?;
+			captures.name("version").or(captures.name("commit")).map(|value| value.as_str())
+		})
 		.ok_or(PypiError::MissingVersion)?
 		.to_owned();
 	Ok(PypiLock {
@@ -121,12 +126,15 @@ fn _requirement(identity: &PypiIdentity) -> String {
 		[] => identity.name.clone(),
 		extras => format!("{}[{}]", identity.name, extras.join(",")),
 	};
-	match &identity.requested {
-		Version::Latest => name.clone(),
-		Version::Prefix(prefix) => format!("{name}=={prefix}.*"),
-		Version::Exact(value) => format!("{name}=={value}"),
+	match (&identity.git, &identity.requested) {
+		(Some(url), _) if url.scheme().starts_with("git") => format!("{name} @ {url}"),
+		// uv reads a plain https url as an archive
+		(Some(url), _) => format!("{name} @ git+{url}"),
+		(None, Version::Latest) => name.clone(),
+		(None, Version::Prefix(prefix)) => format!("{name}=={prefix}.*"),
+		(None, Version::Exact(value)) => format!("{name}=={value}"),
 		// the space keeps a bare value from joining the name into another package, as in toolnext
-		Version::Native(value) => format!("{name} {value}"),
+		(None, Version::Native(value)) => format!("{name} {value}"),
 	}
 }
 
@@ -191,7 +199,7 @@ fn _install(
 			.arg(_python(python_dir))
 	})
 	.and_then(|_| {
-		_run_pip_sync(uv_dir, env, &temp_dir, &_default_index(&lock.identity), |line| {
+		_run_pip_sync(uv_dir, env, &temp_dir, &lock.identity, |line| {
 			if _parse_uv_line(&mut state, line) {
 				progress(state.clone());
 			}
@@ -205,11 +213,19 @@ fn _install(
 	Ok(())
 }
 
-fn _run_pip_sync(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path, index: &str, mut on_line: impl FnMut(&str)) -> Result<(), PypiError> {
+fn _run_pip_sync(
+	uv_dir: &Path,
+	env: &BTreeMap<String, String>,
+	current_dir: &Path,
+	identity: &PypiIdentity,
+	mut on_line: impl FnMut(&str),
+) -> Result<(), PypiError> {
 	let mut uv = _uv(uv_dir, env, current_dir)?;
 	uv.args(["pip", "sync", "requirements.txt"])
-		.args(["--require-hashes", "--no-build"])
-		.args(["--default-index", index])
+		// a git line has no hash, its commit pins it and the other lines are still checked
+		.arg(if identity.git.is_some() { "--verify-hashes" } else { "--require-hashes" })
+		.args(_build_only_git(identity))
+		.args(["--default-index", _default_index(identity).as_str()])
 		.args(["--python", "."])
 		.args(["--color", "never"]); // overrides FORCE_COLOR, colored lines cannot be parsed
 	let mut child = uv.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
@@ -248,6 +264,13 @@ fn _parse_uv_line(state: &mut PypiProgress, line: &str) -> bool {
 		};
 		let (_, size) = state.downloads.remove(position);
 		state.done += size;
+	// a git checkout and build have no size
+	} else if let Some(captures) = regex!(r"^(?<verb>Updating|Updated|Building|Built) (?:\S*/(?<repo>[^/\s]+?)(?:\.git)? \(|(?<tool>\S+) @ )").captures(line) {
+		let name = captures.name("repo").or(captures.name("tool")).map_or("", |name| name.as_str());
+		match &captures["verb"] {
+			"Updating" | "Building" => state.downloads.push((name.to_owned(), 0)),
+			_ => state.downloads.retain(|(download, _)| download != name),
+		}
 	} else if line.starts_with("Prepared ") {
 		state.stage = PypiStage::Install;
 		state.downloads.clear();
@@ -295,6 +318,15 @@ fn _uv(uv_dir: &Path, env: &BTreeMap<String, String>, current_dir: &Path) -> Res
 	let mut uv = Command::new(path);
 	uv.envs(env).current_dir(current_dir);
 	Ok(uv)
+}
+
+// only a git tool is built, uv rejects --no-build next to --no-binary so :all: stands in
+fn _build_only_git(identity: &PypiIdentity) -> Vec<&str> {
+	let mut args = vec!["--only-binary", ":all:"];
+	if identity.git.is_some() {
+		args.extend(["--no-binary", identity.name.as_str()]);
+	}
+	args
 }
 
 // always passed so the locked index wins and its name lets uv read UV_INDEX_OUTPOST_* credentials
@@ -425,8 +457,28 @@ impl std::error::Error for PypiError {
 #[cfg(test)]
 mod tests {
 	use indoc::indoc;
+	use reqwest::Url;
 
 	use super::*;
+
+	#[test]
+	fn translates_git_urls_to_requirements() {
+		#[rustfmt::skip]
+		let cases = [
+			("https://github.com/o/r@v1", "tool @ git+https://github.com/o/r@v1"),
+			("git+ssh://git@github.com/o/r@v1#subdirectory=cli", "tool @ git+ssh://git@github.com/o/r@v1#subdirectory=cli"),
+		];
+		for (git, expected) in cases {
+			let identity = PypiIdentity {
+				git: Some(Url::parse(git).unwrap()),
+				index: None,
+				name: "tool".to_owned(),
+				extras: Vec::new(),
+				requested: Version::Latest,
+			};
+			assert_eq!(_requirement(&identity), expected, "{git}");
+		}
+	}
 
 	#[test]
 	fn translates_versions_to_requirements() {
@@ -444,6 +496,7 @@ mod tests {
 			("next", "tool next"),
 		] {
 			let identity = PypiIdentity {
+				git: None,
 				index: None,
 				name: "tool".to_owned(),
 				extras: Vec::new(),
@@ -452,6 +505,7 @@ mod tests {
 			assert_eq!(_requirement(&identity), expected, "{input}");
 		}
 		let identity = PypiIdentity {
+			git: None,
 			index: None,
 			name: "tool".to_owned(),
 			extras: vec!["a".to_owned(), "b".to_owned()],
@@ -531,5 +585,43 @@ mod tests {
 			(PypiStage::Install, "", 0.0),
 		];
 		assert_eq!(updates, expected.map(|(stage, names, done)| (stage, names.to_owned(), done)));
+	}
+
+	#[test]
+	fn parses_uv_git_progress_lines() {
+		let mut state = PypiProgress {
+			index: 0,
+			stage: PypiStage::Download,
+			downloads: Vec::new(),
+			done: 0,
+			finished: false,
+		};
+		let output = indoc! {r#"
+		Using Python 3.12.16 environment at: .
+		Resolved 2 packages in 155ms
+		   Updating https://github.com/pypa/sampleproject (621e4974ca25ce531773def586ba3ed8e736b3fc)
+		    Updated https://github.com/pypa/sampleproject (621e4974ca25ce531773def586ba3ed8e736b3fc)
+		   Building sampleproject @ git+https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc
+		      Built sampleproject @ git+https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc
+		Prepared 2 packages in 9.77s
+		Installed 2 packages in 19ms
+		 + peppercorn==0.6
+		 + sampleproject==4.0.0 (from git+https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc)
+		"#};
+		let mut updates = Vec::new();
+		for line in output.lines() {
+			if _parse_uv_line(&mut state, line) {
+				let names: Vec<_> = state.downloads.iter().map(|(name, _)| name.as_str()).collect();
+				updates.push((state.stage, names.join(", ")));
+			}
+		}
+		let expected = [
+			(PypiStage::Download, "sampleproject"),
+			(PypiStage::Download, ""),
+			(PypiStage::Download, "sampleproject"),
+			(PypiStage::Download, ""),
+			(PypiStage::Install, ""),
+		];
+		assert_eq!(updates, expected.map(|(stage, names)| (stage, names.to_owned())));
 	}
 }

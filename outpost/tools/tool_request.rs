@@ -183,29 +183,16 @@ impl RequestedTool {
 				},
 				search_paths: _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?,
 			})),
-			(ToolKey::Npm { name }, ToolOptions::Npm(table)) => {
-				// a git url carries its own ref, so git tools have no version
-				let requested = match (&table.git, &table.version) {
-					(Some(_), None) => Version::Latest,
-					(Some(_), Some(_)) => {
-						return Err(ToolRequestError::VersionWithGit {
-							path: path.to_path_buf(),
-							key: key.to_owned(),
-						});
-					}
-					(None, version) => parse_native_version(version.as_deref().unwrap_or_default()).map_err(invalid_version)?,
-				};
-				Ok(Self::Npm(NpmRequest {
-					identity: NpmIdentity {
-						git: _git_url(table.git.as_ref()),
-						registry: _registry_url(path, key, table.registry.as_ref(), env.get_key_value("NPM_CONFIG_REGISTRY"))?,
-						name: name.clone(),
-						allow_scripts: table.allow_scripts,
-						requested,
-					},
-					search_paths: _search_paths(path, key, table.search_paths.as_deref(), npm::search_paths)?,
-				}))
-			}
+			(ToolKey::Npm { name }, ToolOptions::Npm(table)) => Ok(Self::Npm(NpmRequest {
+				identity: NpmIdentity {
+					git: _git_url(table.git.as_ref()),
+					registry: _registry_url(path, key, table.registry.as_ref(), env.get_key_value("NPM_CONFIG_REGISTRY"))?,
+					name: name.clone(),
+					allow_scripts: table.allow_scripts,
+					requested: _git_or_version(path, key, table.git.as_ref(), table.version.as_deref())?,
+				},
+				search_paths: _search_paths(path, key, table.search_paths.as_deref(), npm::search_paths)?,
+			})),
 			(&ToolKey::Python { variant }, ToolOptions::Python(table)) => Ok(Self::Python(PythonRequest {
 				identity: PythonIdentity {
 					variant,
@@ -232,10 +219,11 @@ impl RequestedTool {
 				extras.dedup();
 				Ok(Self::Pypi(PypiRequest {
 					identity: PypiIdentity {
+						git: _git_url(table.git.as_ref()),
 						index: _registry_url(path, key, table.index.as_ref(), env.get_key_value("UV_DEFAULT_INDEX"))?,
 						name: name.clone(),
 						extras,
-						requested: parse_native_version(&table.version).map_err(invalid_version)?,
+						requested: _git_or_version(path, key, table.git.as_ref(), table.version.as_deref())?,
 					},
 					search_paths: _search_paths(path, key, table.search_paths.as_deref(), pypi::search_paths)?,
 					expose: table.expose.as_ref().map(|names| names.iter().map(|name| pypi::normalize_name(name)).collect()),
@@ -273,6 +261,22 @@ fn _git_url(option: Option<&Url>) -> Option<Url> {
 	}
 	let _ = url.set_password(None);
 	Some(url)
+}
+
+// a git url carries its own ref, so git tools have no version
+fn _git_or_version(path: &Path, key: &str, git: Option<&Url>, version: Option<&str>) -> Result<Version, ToolRequestError> {
+	match (git, version) {
+		(Some(_), None) => Ok(Version::Latest),
+		(Some(_), Some(_)) => Err(ToolRequestError::VersionWithGit {
+			path: path.to_path_buf(),
+			key: key.to_owned(),
+		}),
+		(None, version) => parse_native_version(version.unwrap_or_default()).map_err(|error| ToolRequestError::Version {
+			path: path.to_path_buf(),
+			key: key.to_owned(),
+			error,
+		}),
+	}
 }
 
 // a url set in env is recorded too because the package manager is always given the locked one
@@ -549,6 +553,7 @@ mod tests {
 		"github:owner/repo" = ""
 		"core:java" = "temurin-"
 		"npm:tool" = { allow_scripts = true }
+		"pypi:tool" = { extras = ["socks"] }
 		"#};
 		for tool in tools.lines() {
 			let config = _config("outpost.toml", &format!("[tools]\n{tool}"));

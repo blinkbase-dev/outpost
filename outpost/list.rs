@@ -47,7 +47,7 @@ pub(crate) fn list() -> Result<(), Error> {
 			Identity::Pypi(identity) => (
 				format!("pypi:{}", identity.name),
 				identity.requested.to_string(),
-				identity.index.map(String::from).unwrap_or_default(),
+				identity.git.or(identity.index).map(String::from).unwrap_or_default(),
 			),
 			Identity::Rust(identity) => ("core:rust".to_owned(), identity.requested.to_string(), String::new()),
 		};
@@ -94,7 +94,13 @@ pub(crate) fn list() -> Result<(), Error> {
 			LockedTool::Pypi(lock) => (
 				format!("pypi:{}", lock.identity.name),
 				lock.version.clone(),
-				lock.identity.index.clone().map(String::from).unwrap_or_default(),
+				lock
+					.identity
+					.git
+					.as_ref()
+					.or(lock.identity.index.as_ref())
+					.map(ToString::to_string)
+					.unwrap_or_default(),
 			),
 			LockedTool::Rust(lock) => ("core:rust".to_owned(), lock.version.clone(), String::new()),
 		};

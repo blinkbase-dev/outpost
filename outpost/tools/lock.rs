@@ -479,7 +479,7 @@ impl fmt::Display for LockedTool {
 			Self::Python(lock) => f.write_str(&python::display_name(lock.identity.variant, Some(&lock.version), lock.identity.x86_64_level)),
 			Self::Pypi(lock) => {
 				write!(f, "pypi:{}@{}", lock.identity.name, lock.version)?;
-				if let Some(url) = &lock.identity.index {
+				if let Some(url) = lock.identity.git.as_ref().or(lock.identity.index.as_ref()) {
 					write!(f, " ({url})")?;
 				}
 				Ok(())
@@ -1406,6 +1406,7 @@ mod tests {
 
 		[[tool]]
 		backend = "pypi"
+		git = ""
 		index = ""
 		name = "my-tool"
 		extras = []

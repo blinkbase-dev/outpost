@@ -93,6 +93,7 @@ impl Fixture {
 		command.current_dir(&self.cwd).env_clear();
 		let inherited = [
 			"SYSTEMROOT",
+			"PATHEXT",           // uv finds git.exe in PATH only through these extensions
 			"LLVM_PROFILE_FILE", // coverage runs write profiles to the path this names
 			"GITHUB_TOKEN",      // github limits requests without a token
 		];
