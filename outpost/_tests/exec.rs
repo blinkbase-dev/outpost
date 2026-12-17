@@ -304,6 +304,7 @@ mod npm {
 
 		[[tool]]
 		backend = "npm"
+		registry = ""
 		name = "tool"
 		allow_scripts = false
 		requested = "1.0.0"

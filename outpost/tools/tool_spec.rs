@@ -220,7 +220,13 @@ impl fmt::Display for Identity {
 			}
 			Self::Java(identity) => write!(f, "core:java@{}", identity.requested.display_with_lane(&format!("{}-", identity.distribution))),
 			Self::Node(identity) => write!(f, "core:node@{}", identity.requested),
-			Self::Npm(identity) => write!(f, "npm:{}@{}", identity.name, identity.requested),
+			Self::Npm(identity) => {
+				write!(f, "npm:{}@{}", identity.name, identity.requested)?;
+				if let Some(url) = &identity.registry {
+					write!(f, " ({url})")?;
+				}
+				Ok(())
+			}
 			Self::Python(identity) => f.write_str(&python::display_name(identity.variant, Some(&identity.requested), identity.x86_64_level)),
 			Self::Pypi(identity) => {
 				write!(f, "pypi:{}@{}", identity.name, identity.requested)?;
@@ -256,6 +262,8 @@ pub(crate) struct NodeIdentity {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct NpmIdentity {
+	#[serde(with = "empty_as_none")]
+	pub(crate) registry: Option<Url>,
 	pub(crate) name: String,
 	pub(crate) allow_scripts: bool,
 	#[serde(deserialize_with = "deserialize_native")]

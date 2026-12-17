@@ -7,6 +7,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::{fmt, io};
 
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -82,20 +83,21 @@ fn _resolve(identity: &NpmIdentity, node_dir: &Path, env: &BTreeMap<String, Stri
 	};
 	let package = json!({ "dependencies": { (identity.name.as_str()): requested } });
 	std::fs::write(temp_dir.path().join("package.json"), package.to_string())?;
-	npm.current_dir(temp_dir.path()).args([
-		"install",
-		"--package-lock-only",
-		"--save",      // overrides save=false in npmrc, which prevents npm from writing the lock
-		"--no-global", // overrides global=true in npmrc, global installs cannot have a lock
-		"--lockfile-version=3",
-		"--omit-lockfile-registry-resolved",
-		"--install-strategy=shallow",
-		"--no-legacy-peer-deps", // overrides legacy-peer-deps=true in npmrc, which skips required peers
-		"--ignore-scripts",
-		"--no-audit",
-		"--no-update-notifier",
-		"--loglevel=error",
-	]);
+	npm
+		.current_dir(temp_dir.path())
+		.arg("install")
+		.arg("--save") // overrides save=false in npmrc, which prevents npm from writing the lock
+		.arg("--no-global") // overrides global=true in npmrc, global installs cannot have a lock
+		.arg("--install-strategy=shallow")
+		.arg("--package-lock-only")
+		.arg("--ignore-scripts")
+		.arg("--no-audit")
+		.arg("--no-legacy-peer-deps") // overrides legacy-peer-deps=true in npmrc, which skips required peers
+		.arg("--lockfile-version=3")
+		.arg("--loglevel=error")
+		.arg("--omit-lockfile-registry-resolved")
+		.args(["--registry", _default_registry(identity)])
+		.arg("--no-update-notifier");
 	let output = npm.output()?;
 	if !output.status.success() {
 		return Err(NpmError::Resolve {
@@ -151,20 +153,21 @@ fn _install(
 	let package_lock = json!({ "lockfileVersion": lock.lockfile_version, "packages": npm_packages });
 	std::fs::write(temp_dir.join("package.json"), package.to_string())?;
 	std::fs::write(temp_dir.join("package-lock.json"), package_lock.to_string())?;
-	npm.current_dir(&temp_dir).args([
-		"ci",
-		"--no-global", // overrides global=true in npmrc
-		"--install-strategy=shallow",
-		"--include=optional",    // overrides omit=optional in npmrc, native binaries are often optional
-		"--include=peer",        // overrides omit=peer in npmrc, tools can fail without required peers
-		"--no-legacy-peer-deps", // overrides legacy-peer-deps=true in npmrc, which skips required peers
-		"--bin-links",           // overrides bin-links=false in npmrc, which skips node_modules/.bin
-		"--no-audit",
-		"--no-update-notifier",
-		"--no-color", // overrides color=always in npmrc, colored lines cannot be parsed
-		"--loglevel=error",
-		"--timing", // prints a line for each installed package
-	]);
+	npm
+		.current_dir(&temp_dir)
+		.arg("ci")
+		.arg("--install-strategy=shallow")
+		.arg("--include=optional") // overrides omit=optional in npmrc, native binaries are often optional
+		.arg("--include=peer") // overrides omit=peer in npmrc, tools can fail without required peers
+		.arg("--no-audit")
+		.arg("--bin-links") // overrides bin-links=false in npmrc, which skips node_modules/.bin
+		.arg("--no-color") // overrides color=always in npmrc, colored lines cannot be parsed
+		.arg("--no-global") // overrides global=true in npmrc
+		.arg("--no-legacy-peer-deps") // overrides legacy-peer-deps=true in npmrc, which skips required peers
+		.arg("--loglevel=error")
+		.args(["--registry", _default_registry(&lock.identity)])
+		.arg("--timing") // prints a line for each installed package
+		.arg("--no-update-notifier");
 	if lock.identity.allow_scripts {
 		// npm 12 blocks install scripts without the second flag, older versions ignore it
 		npm.args(["--no-ignore-scripts", "--dangerously-allow-all-scripts"]);
@@ -264,6 +267,11 @@ fn _npm(node_dir: &Path, env: &BTreeMap<String, String>) -> Result<Command, NpmE
 	let path = std::env::join_paths(paths).map_err(io::Error::other)?;
 	command.arg(npm_cli).envs(env).env("PATH", path);
 	Ok(command)
+}
+
+// always passed so the locked registry beats npmrc and env, and the lock has no tarball urls
+fn _default_registry(identity: &NpmIdentity) -> &str {
+	identity.registry.as_ref().map_or("https://registry.npmjs.org/", Url::as_str)
 }
 
 #[derive(Deserialize)]
