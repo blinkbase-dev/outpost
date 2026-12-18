@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rayon::ThreadPool;
 use reqwest::Client;
 use sha2::digest::DynDigest;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
@@ -85,15 +85,18 @@ async fn _download_asset(http: &Client, asset: &ResolvedAsset, dir: &Path, name:
 			finished: false,
 		})
 	};
-	let checksum = asset.digest().map_or("", |(_, hex)| hex);
+	let (algorithm, checksum) = asset.digest().unwrap_or_default();
 	if checksum.is_empty() {
 		return download(http, &asset.url, dir, name, asset.size, None, &on_download).await;
 	}
-	let mut hasher = Sha256::new();
-	let path = download(http, &asset.url, dir, name, asset.size, Some(&mut hasher), &on_download).await?;
+	let mut hasher: Box<dyn DynDigest + Send> = match algorithm {
+		"sha512" => Box::new(Sha512::new()),
+		_ => Box::new(Sha256::new()),
+	};
+	let path = download(http, &asset.url, dir, name, asset.size, Some(hasher.as_mut()), &on_download).await?;
 	let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
 	if !digest.eq_ignore_ascii_case(checksum) {
-		return Err(format!("sha256 mismatch for {}: expected {checksum}, got {digest}", path.display()).into());
+		return Err(format!("{algorithm} mismatch for {}: expected {checksum}, got {digest}", path.display()).into());
 	}
 	Ok(path)
 }

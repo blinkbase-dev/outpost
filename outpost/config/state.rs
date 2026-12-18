@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::rust;
 use crate::config::toml::to_toml_string;
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PypiIdentity, PythonIdentity, RustIdentity};
+use crate::tools::tool_spec::{AquaIdentity, GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PypiIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) const VERSION: u32 = 1;
 
@@ -102,6 +102,7 @@ impl IndexedBinaries {
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum ShimEntry {
+	Aqua(AquaShim),
 	Github(GithubShim),
 	Java(JavaShim),
 	Node(NodeShim),
@@ -114,6 +115,7 @@ pub(crate) enum ShimEntry {
 impl ShimEntry {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
+			Self::Aqua(shim) => Identity::Aqua(shim.identity.clone()),
 			Self::Github(shim) => Identity::Github(shim.identity.clone()),
 			Self::Java(shim) => Identity::Java(shim.identity.clone()),
 			Self::Node(shim) => Identity::Node(shim.identity.clone()),
@@ -126,6 +128,7 @@ impl ShimEntry {
 
 	pub(crate) fn install_path(&self) -> &Path {
 		match self {
+			Self::Aqua(shim) => &shim.install_path,
 			Self::Github(shim) => &shim.install_path,
 			Self::Java(shim) => &shim.install_path,
 			Self::Node(shim) => &shim.install_path,
@@ -138,6 +141,7 @@ impl ShimEntry {
 
 	pub(crate) fn binary(&self) -> &Path {
 		match self {
+			Self::Aqua(shim) => &shim.binary,
 			Self::Github(shim) => &shim.binary,
 			Self::Java(shim) => &shim.binary,
 			Self::Node(shim) => &shim.binary,
@@ -150,10 +154,18 @@ impl ShimEntry {
 
 	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
 		match self {
-			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) | Self::Pypi(_) => BTreeMap::new(),
+			Self::Aqua(_) | Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) | Self::Pypi(_) => BTreeMap::new(),
 			Self::Rust(shim) => rust::env(install_dir, &shim.version),
 		}
 	}
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct AquaShim {
+	#[serde(flatten)]
+	pub(crate) identity: AquaIdentity,
+	pub(crate) install_path: PathBuf,
+	pub(crate) binary: PathBuf,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
