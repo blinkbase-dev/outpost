@@ -23,6 +23,7 @@ pub(crate) fn list() -> Result<(), Error> {
 	let mut rows = Vec::with_capacity(report.requested.len() + report.unrequested.len());
 	for entry in &report.requested {
 		let (tool, requested, origin) = match entry.tool.identity() {
+			Identity::Aqua(identity) => (format!("aqua:{}", identity.name), identity.requested.to_string(), String::new()),
 			Identity::Github(identity) => (
 				format!("github:{}", identity.full_name),
 				identity.requested.display_with_lane(&identity.lane),
@@ -68,6 +69,7 @@ pub(crate) fn list() -> Result<(), Error> {
 	}
 	for entry in &report.unrequested {
 		let (tool, version, origin) = match entry {
+			LockedTool::Aqua(lock) => (format!("aqua:{}", lock.identity.name), lock.version.clone(), String::new()),
 			LockedTool::Github(lock) => (
 				format!("github:{}", lock.identity.full_name),
 				lock.tag_name.clone(),

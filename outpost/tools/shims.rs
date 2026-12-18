@@ -5,11 +5,11 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
-use super::catalog::PinnedInstalls;
-use super::lock::{LockedTool, PypiLock};
+use super::catalog::{PinnedInstall, PinnedInstalls};
+use super::lock::{AquaLock, LockTarget, LockedTool, PypiLock};
 use super::tool_request::{RequestedTool, ToolRequest};
 use crate::backend::pypi;
-use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PypiShim, PythonShim, RustShim, ShimEntry, State, StateError};
+use crate::config::state::{AquaShim, GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PypiShim, PythonShim, RustShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -32,25 +32,27 @@ pub(crate) fn index_binaries_at(
 	tools_dir: &Path,
 	pinned_installs: &PinnedInstalls<'_>,
 	install_paths: Option<&[PathBuf]>,
+	target: LockTarget,
 ) -> Result<(), ShimError> {
 	let installs: Vec<_> = pinned_installs.iter().collect();
-	let mut selected_indices = BTreeSet::new();
-	let mut indices_by_path = HashMap::new();
+	let mut indices = BTreeSet::new();
+	let mut indices_by_install_path = HashMap::new();
 	let mut options = Vec::new();
 	let mut search_paths = Vec::new();
 	let mut expose_patterns = Vec::new();
 	for (index, (install_path, pinned)) in installs.iter().enumerate() {
-		indices_by_path.insert(*install_path, index);
+		indices_by_install_path.insert(*install_path, index);
 		let paths = _search_paths(&pinned.requests);
 		let expose = _expose_patterns(pinned.requests.iter().copied());
 		let indexed = IndexedBinaries::new(&paths, expose.as_deref());
-		// installs with no index or changed options are indexed again
-		let changed = state
-			.binaries
-			.get(*install_path)
-			.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.expose != indexed.expose);
+		// installs with no index or changed options are also indexed
+		let changed = install_paths.is_some()
+			&& state
+				.binaries
+				.get(*install_path)
+				.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.expose != indexed.expose);
 		if changed {
-			selected_indices.insert(index);
+			indices.insert(index);
 		}
 		options.push(indexed);
 		search_paths.push(paths);
@@ -58,15 +60,20 @@ pub(crate) fn index_binaries_at(
 	}
 	// index the given installs or every install when none are given
 	match install_paths {
-		Some(install_paths) => selected_indices.extend(install_paths.iter().filter_map(|install_path| indices_by_path.get(install_path).copied())),
-		None => selected_indices.extend(0..installs.len()),
+		Some(install_paths) => indices.extend(install_paths.iter().filter_map(|path| indices_by_install_path.get(path).copied())),
+		None => indices.extend(0..installs.len()),
 	}
 	let mut walks = Vec::new();
-	for &index in &selected_indices {
-		walks.push((installs[index].0.as_path(), std::mem::take(&mut search_paths[index])));
+	for &index in &indices {
+		// aqua locks the paths of its binaries, so the walk only checks that its install exists
+		let paths = match installs[index].1.locks.first() {
+			Some((_, LockedTool::Aqua(_))) => Vec::new(),
+			_ => std::mem::take(&mut search_paths[index]),
+		};
+		walks.push((installs[index].0.as_path(), paths));
 	}
 	let found = candidates::find_binaries_by_tool(tools_dir, &walks)?;
-	for (&index, binaries) in selected_indices.iter().zip(found) {
+	for (&index, binaries) in indices.iter().zip(found) {
 		// a missing install directory has nothing to index
 		let Some(mut binaries) = binaries else {
 			continue;
@@ -74,6 +81,9 @@ pub(crate) fn index_binaries_at(
 		let (install_path, pinned) = installs[index];
 		let expose = &expose_patterns[index];
 		match pinned.locks.first() {
+			Some((_, LockedTool::Aqua(lock))) => {
+				binaries = _aqua_binaries(lock, target, expose.as_deref())?;
+			}
 			Some((_, LockedTool::Github(_))) => {
 				// a missing list keeps every binary and an empty list keeps none
 				if let Some(patterns) = expose {
@@ -112,6 +122,7 @@ fn _expose_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> 
 	let mut patterns = Vec::new();
 	for request in requests {
 		let expose = match &request.tool {
+			RequestedTool::Aqua(req) => &req.expose,
 			RequestedTool::Github(req) => &req.expose,
 			RequestedTool::Pypi(req) => &req.expose,
 			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => continue,
@@ -123,6 +134,21 @@ fn _expose_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> 
 		patterns.extend(expose.iter().map(|pattern| (request, pattern.as_str())));
 	}
 	specified.then_some(patterns)
+}
+
+// aqua patterns match command names, which can differ from the file names
+fn _aqua_binaries(lock: &AquaLock, target: LockTarget, patterns: Option<&[(&ToolRequest, &str)]>) -> Result<Vec<PathBuf>, ShimError> {
+	let Some(asset) = lock.assets.iter().find(|asset| asset.targets.contains(&target)) else {
+		return Ok(Vec::new());
+	};
+	let mut names: Vec<PathBuf> = asset.binaries.keys().map(PathBuf::from).collect();
+	// a missing list keeps every binary and an empty list keeps none
+	if let Some(patterns) = patterns {
+		_expose_binaries(patterns, &mut names)?;
+	}
+	// dedupe the binary paths since several commands can be aliases of the same one
+	let paths: BTreeSet<&String> = names.iter().filter_map(|name| asset.binaries.get(name.to_str()?)).collect();
+	Ok(paths.into_iter().map(PathBuf::from).collect())
 }
 
 fn _expose_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
@@ -287,7 +313,7 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 		let Some(IndexedBinaries { binaries, .. }) = state.binaries.get(install_path) else {
 			continue;
 		};
-		let rules = _compile_rename_shims(&pinned.requests)?;
+		let rules = _compile_rename_shims(pinned)?;
 		// a version pinned by several lock files gets its shims once, not once per lock
 		let mut identities = HashSet::new();
 		let mut locked_tools = Vec::new();
@@ -321,6 +347,13 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 			};
 			for &locked in &locked_tools {
 				match locked {
+					LockedTool::Aqua(lock) => {
+						shims.entry(name.clone()).or_default().push(ShimEntry::Aqua(AquaShim {
+							identity: lock.identity.clone(),
+							install_path: install_path.to_path_buf(),
+							binary: binary.to_path_buf(),
+						}));
+					}
 					LockedTool::Github(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Github(GithubShim {
 							identity: lock.identity.clone(),
@@ -398,22 +431,38 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 	Ok(ShimIndex { shims, conflicts })
 }
 
-fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(GlobSet, Vec<String>)>, ShimError> {
+fn _compile_rename_shims<'a>(pinned: &PinnedInstall<'a>) -> Result<Option<(GlobSet, Vec<String>)>, ShimError> {
 	// requests sharing an install path contribute one set of rename rules
-	let mut pairs: BTreeSet<(&'a str, &'a str)> = BTreeSet::new();
-	for request in requests {
+	let mut pairs: BTreeSet<(String, &'a str)> = BTreeSet::new();
+	for request in &pinned.requests {
 		let rename_shims = match &request.tool {
 			RequestedTool::Github(req) => req.rename_shims.as_ref(),
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Pypi(_) | RequestedTool::Rust(_) => {
-				None
-			}
+			RequestedTool::Aqua(_)
+			| RequestedTool::Java(_)
+			| RequestedTool::Node(_)
+			| RequestedTool::Npm(_)
+			| RequestedTool::Python(_)
+			| RequestedTool::Pypi(_)
+			| RequestedTool::Rust(_) => None,
 		};
 		let Some(rename_shims) = rename_shims else {
 			continue;
 		};
 		for (source, target) in rename_shims {
-			pairs.insert((source.as_str(), target.as_str()));
+			pairs.insert((source.clone(), target.as_str()));
 		}
+	}
+	// aqua command names can differ from the file names, so the lock renames them
+	for (_, locked) in &pinned.locks {
+		let LockedTool::Aqua(lock) = locked else {
+			continue;
+		};
+		// aliases share a file, so the alphabetically first command names its shim
+		let mut commands = BTreeMap::new();
+		for (name, path) in lock.assets.iter().flat_map(|asset| &asset.binaries) {
+			commands.entry(path).or_insert(name.as_str());
+		}
+		pairs.extend(commands.into_iter().map(|(path, name)| (globset::escape(path), name)));
 	}
 	if pairs.is_empty() {
 		return Ok(None);
@@ -421,7 +470,7 @@ fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(Glo
 	let mut builder = GlobSetBuilder::new();
 	let mut targets = Vec::with_capacity(pairs.len());
 	for (source, target) in pairs {
-		builder.add(GlobBuilder::new(source).literal_separator(true).build().map_err(ShimError::Rename)?);
+		builder.add(GlobBuilder::new(&source).literal_separator(true).build().map_err(ShimError::Rename)?);
 		// windows shim names are lowercase
 		targets.push(if cfg!(windows) { target.to_ascii_lowercase() } else { target.to_owned() });
 	}

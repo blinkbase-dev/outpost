@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use reqwest::Url;
 
 use super::tool_spec::{
+	AquaIdentity,
 	GithubIdentity,
 	Identity,
 	JavaIdentity,
@@ -16,6 +17,7 @@ use super::tool_spec::{
 	PythonIdentity,
 	RustIdentity,
 	ToolKey,
+	parse_aqua_version,
 	parse_github_version,
 	parse_java_version,
 	parse_native_version,
@@ -91,6 +93,7 @@ pub(crate) struct ToolRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RequestedTool {
+	Aqua(AquaRequest),
 	Github(GithubRequest),
 	Java(JavaRequest),
 	Node(NodeRequest),
@@ -103,6 +106,7 @@ pub(crate) enum RequestedTool {
 impl RequestedTool {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
+			Self::Aqua(req) => Identity::Aqua(req.identity.clone()),
 			Self::Github(req) => Identity::Github(req.identity.clone()),
 			Self::Java(req) => Identity::Java(req.identity.clone()),
 			Self::Node(req) => Identity::Node(req.identity.clone()),
@@ -115,6 +119,7 @@ impl RequestedTool {
 
 	pub(crate) fn search_paths(&self) -> &[PathBuf] {
 		match self {
+			Self::Aqua(_) => &[],
 			Self::Github(req) => &req.search_paths,
 			Self::Java(req) => &req.search_paths,
 			Self::Node(req) => &req.search_paths,
@@ -132,19 +137,18 @@ impl RequestedTool {
 			error,
 		};
 		match (&tool.key, &tool.options) {
+			(ToolKey::Aqua { name }, ToolOptions::Aqua(table)) => Ok(Self::Aqua(AquaRequest {
+				identity: AquaIdentity {
+					name: name.clone(),
+					requested: parse_aqua_version(&table.version).map_err(invalid_version)?,
+				},
+				expose: _expose(path, key, table.expose.as_ref())?,
+			})),
 			(ToolKey::Github { full_name }, ToolOptions::Github(table)) => {
 				let (lane, version) = parse_github_version(&table.version).map_err(invalid_version)?;
 				let version = version.ok_or_else(|| invalid_version(ParseVersionError::EmptyVersion))?;
 				let search_paths = _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?;
-				// reject blank patterns since they cannot match a binary
-				for pattern in table.expose.iter().flatten() {
-					if pattern.trim().is_empty() {
-						return Err(ToolRequestError::InvalidExpose {
-							path: path.to_path_buf(),
-							key: key.to_owned(),
-						});
-					}
-				}
+				let expose = _expose(path, key, table.expose.as_ref())?;
 				// sources are globs matched against install-relative paths and targets are plain shim names
 				for (source, target) in table.rename_shims.iter().flatten() {
 					if source.trim().is_empty() || target.trim().is_empty() || !_is_plain_name(target) {
@@ -162,7 +166,7 @@ impl RequestedTool {
 						requested: version,
 					},
 					search_paths,
-					expose: table.expose.clone(),
+					expose,
 					rename_shims: table.rename_shims.clone(),
 				}))
 			}
@@ -330,9 +334,26 @@ fn _search_paths(path: &Path, key: &str, search_paths: Option<&[String]>, defaul
 	Ok(plain)
 }
 
+// reject blank patterns since they cannot match a binary
+fn _expose(path: &Path, key: &str, expose: Option<&Vec<String>>) -> Result<Option<Vec<String>>, ToolRequestError> {
+	if expose.into_iter().flatten().any(|pattern| pattern.trim().is_empty()) {
+		return Err(ToolRequestError::InvalidExpose {
+			path: path.to_path_buf(),
+			key: key.to_owned(),
+		});
+	}
+	Ok(expose.cloned())
+}
+
 fn _is_plain_name(name: &str) -> bool {
 	let mut components = Path::new(name).components();
 	matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AquaRequest {
+	pub(crate) identity: AquaIdentity,
+	pub(crate) expose: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -550,6 +571,7 @@ mod tests {
 	#[test]
 	fn rejects_empty_version() {
 		let tools = indoc! {r#"
+		"aqua:owner/repo" = ""
 		"github:owner/repo" = ""
 		"core:java" = "temurin-"
 		"npm:tool" = { allow_scripts = true }
@@ -704,6 +726,25 @@ mod search_paths_tests {
 			"#};
 			let config = _config("outpost.toml", &body);
 			assert!(matches!(requests(&[config]), Err(ToolRequestError::InvalidSearchPaths { .. })), "{search_paths}");
+		}
+	}
+}
+
+#[cfg(test)]
+mod aqua_tests {
+	use indoc::formatdoc;
+
+	use super::tests::{_config, _version_error};
+	use super::*;
+
+	#[test]
+	fn rejects_aqua_prefix_versions() {
+		for version in ["15", "15.1.0"] {
+			let body = formatdoc! {r#"
+			[tools]
+			"aqua:cli/cli" = "{version}"
+			"#};
+			assert_eq!(_version_error(_config("outpost.toml", &body)), Some(ParseVersionError::PrefixVersion), "{version}");
 		}
 	}
 }

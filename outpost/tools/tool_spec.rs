@@ -13,6 +13,7 @@ use crate::config::toml::empty_as_none;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolSpec {
+	Aqua(AquaSpec),
 	Github(GithubSpec),
 	Java(JavaSpec),
 	Node(NodeSpec),
@@ -31,6 +32,13 @@ impl ToolSpec {
 			None => (spec, None),
 		};
 		Ok(match ToolKey::parse(key).map_err(|error| ToolSpecError::Key { spec: spec.to_owned(), error })? {
+			ToolKey::Aqua { name } => {
+				let version = version
+					.map(parse_aqua_version)
+					.transpose()
+					.map_err(|error| ToolSpecError::Version { spec: spec.to_owned(), error })?;
+				Self::Aqua(AquaSpec { name, version })
+			}
 			ToolKey::Github { full_name } => {
 				let (lane, version) = version
 					.map(parse_github_version)
@@ -93,6 +101,7 @@ impl ToolSpec {
 	// ignores parts the spec leaves out, such as the version, instead of comparing whole identities
 	pub(crate) fn matches_loosely(&self, identity: &Identity) -> bool {
 		match (self, identity) {
+			(Self::Aqua(spec), Identity::Aqua(identity)) => spec.name == identity.name && spec.version.as_ref().is_none_or(|version| version == &identity.requested),
 			(Self::Github(spec), Identity::Github(identity)) => {
 				spec.full_name == identity.full_name
 					&& (spec.lane == identity.lane || (spec.lane.is_empty() && spec.version.is_none()))
@@ -112,6 +121,12 @@ impl ToolSpec {
 			_ => false,
 		}
 	}
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct AquaSpec {
+	name: String,
+	version: Option<Version>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -157,6 +172,7 @@ pub(crate) struct RustSpec {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Identity {
+	Aqua(AquaIdentity),
 	Github(GithubIdentity),
 	Java(JavaIdentity),
 	Node(NodeIdentity),
@@ -171,6 +187,7 @@ impl Identity {
 	// by two families is a conflict
 	pub(crate) fn family_key(&self) -> String {
 		match self {
+			Self::Aqua(identity) => format!("aqua:{}", identity.name),
 			Self::Github(identity) => {
 				let api_url = identity.api_url.as_ref().map_or("", Url::as_str);
 				format!("github:{api_url}:{}@{}", identity.full_name, identity.lane)
@@ -196,6 +213,7 @@ impl Identity {
 
 	pub(crate) fn install_prefix_matches(&self, other: &Self) -> bool {
 		match (self, other) {
+			(Self::Aqua(identity), Self::Aqua(other)) => identity.name == other.name,
 			(Self::Github(identity), Self::Github(other)) => identity.api_url == other.api_url && identity.full_name == other.full_name,
 			(Self::Java(_), Self::Java(_)) => true,
 			(Self::Node(_), Self::Node(_)) => true,
@@ -211,6 +229,7 @@ impl Identity {
 impl fmt::Display for Identity {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
+			Self::Aqua(identity) => write!(f, "aqua:{}@{}", identity.name, identity.requested),
 			Self::Github(identity) => {
 				write!(f, "github:{}@{}", identity.full_name, identity.requested.display_with_lane(&identity.lane))?;
 				if let Some(url) = &identity.api_url {
@@ -238,6 +257,12 @@ impl fmt::Display for Identity {
 			Self::Rust(identity) => write!(f, "core:rust@{}", identity.requested),
 		}
 	}
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct AquaIdentity {
+	pub(crate) name: String,
+	pub(crate) requested: Version,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -302,6 +327,7 @@ pub(crate) struct RustIdentity {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ToolKey {
+	Aqua { name: String },
 	Github { full_name: String },
 	Java,
 	Node,
@@ -317,6 +343,14 @@ impl ToolKey {
 			return Err(ToolKeyError::MissingBackend);
 		};
 		match backend {
+			"aqua" => {
+				// registry names have two or more parts, as in kubernetes/kubernetes/kubectl
+				if !regex!(r"^[a-zA-Z0-9_.~-]+(?:/[a-zA-Z0-9_.~-]+)+$").is_match(name) || name.split('/').any(|part| matches!(part, "." | "..")) {
+					return Err(ToolKeyError::InvalidAquaName);
+				}
+				// registry names are matched exactly so the case is kept
+				Ok(Self::Aqua { name: name.to_owned() })
+			}
 			"github" => {
 				if regex!(r"^(?:\.{1,2})?$|[^a-zA-Z0-9_./-]").is_match(name) {
 					return Err(ToolKeyError::InvalidGithubName);
@@ -358,6 +392,14 @@ impl ToolKey {
 	}
 }
 
+// aqua uses a tag as written, so a version is latest or an exact tag
+pub(crate) fn parse_aqua_version(input: &str) -> Result<Version, ParseVersionError> {
+	match parse_plain_version(input)? {
+		Version::Prefix(_) => Err(ParseVersionError::PrefixVersion),
+		version => Ok(version),
+	}
+}
+
 // a lane alone is a version while nothing at all is empty
 pub(crate) fn parse_github_version(input: &str) -> Result<(&str, Option<Version>), ParseVersionError> {
 	let (lane, version) = Version::parse_with_lane(input);
@@ -393,6 +435,7 @@ pub(crate) enum ToolKeyError {
 	MissingBackend,
 	UnsupportedBackend(String),
 	UnsupportedCoreTool(String),
+	InvalidAquaName,
 	InvalidGithubName,
 	InvalidNpmName,
 	InvalidPypiName,
@@ -405,6 +448,7 @@ impl fmt::Display for ToolKeyError {
 			Self::MissingBackend => write!(f, "missing backend, expected '<backend>:<tool>'"),
 			Self::UnsupportedBackend(backend) => write!(f, "unsupported backend '{backend}'"),
 			Self::UnsupportedCoreTool(name) => write!(f, "unsupported core tool '{name}'"),
+			Self::InvalidAquaName => write!(f, "invalid aqua package name"),
 			Self::InvalidGithubName => write!(f, "invalid github repository name"),
 			Self::InvalidNpmName => write!(f, "invalid npm package name"),
 			Self::InvalidPypiName => write!(f, "invalid pypi package name"),
@@ -418,6 +462,7 @@ impl std::error::Error for ToolKeyError {}
 #[derive(Debug, PartialEq)]
 pub(crate) enum ParseVersionError {
 	EmptyVersion,
+	PrefixVersion,
 	InvalidDistribution,
 }
 
@@ -425,6 +470,7 @@ impl fmt::Display for ParseVersionError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Self::EmptyVersion => write!(f, "empty version"),
+			Self::PrefixVersion => write!(f, "prefix versions are not supported, expected latest or an exact tag such as =1.2.3 or v1.2.3"),
 			Self::InvalidDistribution => write!(f, "missing or unknown java distribution"),
 		}
 	}
@@ -483,6 +529,51 @@ mod tests {
 		];
 		for (spec, error) in specs.into_iter().zip(errors) {
 			assert_eq!(ToolSpec::parse(spec), Err(error), "{spec}");
+		}
+	}
+}
+
+#[cfg(test)]
+mod aqua_tests {
+	use super::tests::{_key_error, _version_error};
+	use super::*;
+
+	fn _spec(name: &str, version: Option<Version>) -> ToolSpec {
+		ToolSpec::Aqua(AquaSpec {
+			name: name.to_owned(),
+			version,
+		})
+	}
+
+	#[test]
+	fn parses_aqua_specs() {
+		let exact = |value: &str| Some(Version::Exact(value.to_owned()));
+		for (spec, name, version) in [
+			("aqua:BurntSushi/ripgrep", "BurntSushi/ripgrep", None),
+			("aqua:kubernetes/kubernetes/kubectl", "kubernetes/kubernetes/kubectl", None),
+			("aqua:sr.ht/~charles/rq", "sr.ht/~charles/rq", None),
+			("aqua:cli/cli@latest", "cli/cli", Some(Version::Latest)),
+			("aqua:cli/cli@v2.108.0", "cli/cli", exact("v2.108.0")),
+			("aqua:BurntSushi/ripgrep@=15.1.0", "BurntSushi/ripgrep", exact("15.1.0")),
+		] {
+			assert_eq!(ToolSpec::parse(spec).unwrap(), _spec(name, version), "{spec}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_aqua_specs() {
+		for spec in [
+			"aqua:ripgrep",
+			"aqua:owner/",
+			"aqua:/repo",
+			"aqua:owner/../repo",
+			"aqua:owner repo/x",
+			"aqua:_go/x.org/y#cmd/z",
+		] {
+			assert_eq!(ToolSpec::parse(spec), Err(_key_error(spec, ToolKeyError::InvalidAquaName)), "{spec}");
+		}
+		for spec in ["aqua:cli/cli@2", "aqua:cli/cli@2.108.0"] {
+			assert_eq!(ToolSpec::parse(spec), Err(_version_error(spec, ParseVersionError::PrefixVersion)), "{spec}");
 		}
 	}
 }

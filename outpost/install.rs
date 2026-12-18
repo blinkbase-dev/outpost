@@ -9,6 +9,7 @@ use reqwest::Client;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
+use crate::backend::aqua::{self, AquaBackend};
 use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
@@ -37,15 +38,17 @@ pub(crate) fn install() -> Result<(), Error> {
 	// prune entries no longer requested by the config that owns the lock
 	let requested: HashSet<(&PathBuf, Identity)> = requests.iter().map(|request| (&request.lock_path, request.tool.identity())).collect();
 	session.locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
-	// npm tools need node on disk and pypi tools need uv and python, so these go first
+	// aqua, npm and pypi tools need aqua, node, uv and python on disk, so these go first
+	let mut has_aqua = false;
 	let mut has_npm = false;
 	let mut has_pypi = false;
 	for request in &selected {
+		has_aqua |= matches!(request.tool, RequestedTool::Aqua(_));
 		has_npm |= matches!(request.tool, RequestedTool::Npm(_));
 		has_pypi |= matches!(request.tool, RequestedTool::Pypi(_));
 	}
 	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| match &request.tool {
-		RequestedTool::Github(req) => has_pypi && req.identity.full_name == "astral-sh/uv",
+		RequestedTool::Github(req) => (has_aqua && req.identity.full_name == "aquaproj/aqua") || (has_pypi && req.identity.full_name == "astral-sh/uv"),
 		RequestedTool::Node(_) => has_npm,
 		RequestedTool::Python(req) => has_pypi && req.identity.variant == PythonVariant::Default,
 		_ => false,
@@ -136,7 +139,7 @@ impl InstallSession {
 				.map(|tool_requests| self.backend_tools.get(&tool_requests[0].lock_path).cloned().unwrap_or_default())
 				.collect();
 			let (list, sink) = _progress_list(&identities);
-			let resolving = resolve_parallel(identities.clone(), backend_tools, envs, &mut cache, self.http.clone(), sink);
+			let resolving = resolve_parallel(identities.clone(), backend_tools, envs, &mut cache, self.http.clone(), &self.tools_dir, sink);
 			let resolved = self.runtime.block_on(resolving)?;
 			drop(list);
 			// print after the progress clears so a redraw cannot erase the warning
@@ -200,7 +203,13 @@ impl InstallSession {
 		// index binaries of new installs and rebuild every shim so config changes apply
 		let catalog = Catalog::new(self.target, &self.locks, requests);
 		let pinned_installs = catalog.pinned_installs();
-		shims::index_binaries_at(&mut self.state, &self.tools_dir, pinned_installs, Some(self.installed_paths.as_slice()))?;
+		shims::index_binaries_at(
+			&mut self.state,
+			&self.tools_dir,
+			pinned_installs,
+			Some(self.installed_paths.as_slice()),
+			self.target,
+		)?;
 		let index_err = shims::index_shims(&mut self.state, pinned_installs).err();
 		state::register_config(&mut self.state, &self.paths.system, &self.paths.project);
 		state::write(&self.data_dir, &self.state, self.state_text.as_deref())?;
@@ -214,7 +223,7 @@ impl InstallSession {
 		if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
 	}
 
-	// a config without its own node, uv or python inherits it from the closest parent config
+	// a config without its own aqua, node, uv or python inherits it from the closest parent config
 	fn _backend_tools(&self) -> HashMap<PathBuf, BackendTools> {
 		let mut bt = BackendTools::default();
 		let mut bt_by_lock_path = HashMap::new();
@@ -223,6 +232,7 @@ impl InstallSession {
 			for tool in self.locks.get(&config.lock_path).into_iter().flat_map(|lock| &lock.tools) {
 				let install_dir = || self.tools_dir.join(tool.install_path(self.target));
 				match tool {
+					LockedTool::Github(lock) if lock.identity.full_name == "aquaproj/aqua" => bt.aqua = Some(install_dir()),
 					LockedTool::Github(lock) if lock.identity.full_name == "astral-sh/uv" => bt.uv = Some(install_dir()),
 					LockedTool::Node(_) => bt.node = Some(install_dir()),
 					LockedTool::Python(lock) if lock.identity.variant == PythonVariant::Default => {
@@ -238,9 +248,10 @@ impl InstallSession {
 	}
 }
 
-// npm tools need node, pypi tools need uv and python
+// aqua tools need aqua, npm tools need node, pypi tools need uv and python
 #[derive(Clone, Default)]
 struct BackendTools {
+	aqua: Option<PathBuf>,
 	node: Option<PathBuf>,
 	uv: Option<PathBuf>,
 	python: Option<PathBuf>,
@@ -290,11 +301,13 @@ async fn resolve_parallel(
 	envs: Vec<BTreeMap<String, String>>,
 	cache: &mut ResolutionCache,
 	http: Client,
+	tools_dir: &Path,
 	progress: ResolveProgressFn,
 ) -> Result<Vec<Result<LockedTool, Error>>, Error> {
 	let mut resolved: Vec<Option<Result<LockedTool, Error>>> = identities.iter().map(|_| None).collect();
 	let semaphore = Arc::new(Semaphore::new(8));
 	let mut handles = Vec::with_capacity(identities.len());
+	let aqua_backend = AquaBackend::new(tools_dir);
 	let github_options = Arc::new(GithubOptions::from_process());
 	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()?));
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()?));
@@ -320,6 +333,7 @@ async fn resolve_parallel(
 		}
 		let semaphore = Arc::clone(&semaphore);
 		let http = http.clone();
+		let aqua_backend = aqua_backend.clone();
 		let github_options = Arc::clone(&github_options);
 		let java_backend = Arc::clone(&java_backend);
 		let node_backend = Arc::clone(&node_backend);
@@ -336,6 +350,11 @@ async fn resolve_parallel(
 			});
 			let result = match permit {
 				Ok(_permit) => match &identity {
+					Identity::Aqua(identity) => aqua_backend
+						.resolve(identity, bt.aqua.as_deref(), &env)
+						.await
+						.map(LockedTool::Aqua)
+						.map_err(Error::from),
 					Identity::Github(identity) => {
 						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(identity.api_url.as_ref()));
 						backend.resolve(identity).await.map(LockedTool::Github).map_err(Error::from)
@@ -465,6 +484,30 @@ async fn _install<'a>(
 				progress,
 			)
 			.await
+		}
+		Installer::Aqua => {
+			let progress: aqua::AquaProgressFn = Arc::new(move |event| {
+				bar.record(progress::ProgressEvent {
+					index: offset + event.index,
+					component: None,
+					stage: progress::Stage::Install,
+					subject: String::new(),
+					done: 0,
+					total: 0,
+					unit: progress::Unit::Bytes,
+					finished: event.finished,
+				})
+			});
+			let tools: Vec<(&LockedTool, Option<PathBuf>, &BTreeMap<String, String>)> = tools
+				.iter()
+				.map(|&(lock_path, tool)| (tool, session.backend_tools[lock_path].aqua.clone(), env(lock_path, tool)))
+				.collect();
+			AquaBackend::new(&session.tools_dir)
+				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
+				.await
+				.into_iter()
+				.map(|result| result.map_err(Into::into))
+				.collect()
 		}
 		Installer::Npm => {
 			let progress: npm::NpmProgressFn = Arc::new(move |event| {
@@ -729,9 +772,17 @@ mod resolve_tests {
 		cache.flush().unwrap();
 		let mut cache = ResolutionCache::load(data_dir.path(), &identities);
 		let (progress, events) = progress_events();
-		let resolved = resolve_parallel(identities, vec![BackendTools::default(); 3], vec![BTreeMap::new(); 3], &mut cache, http(), progress)
-			.await
-			.unwrap();
+		let resolved = resolve_parallel(
+			identities,
+			vec![BackendTools::default(); 3],
+			vec![BTreeMap::new(); 3],
+			&mut cache,
+			http(),
+			data_dir.path(),
+			progress,
+		)
+		.await
+		.unwrap();
 		cache.flush().unwrap();
 		let checksum = |index: usize| {
 			let Ok(LockedTool::Github(lock)) = &resolved[index] else {
