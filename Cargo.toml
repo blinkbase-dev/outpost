@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
 	"outpost",
+	"outpost_aqua_registry",
 ]
 
 [workspace.dependencies]
@@ -20,6 +21,7 @@ reqwest = { version = "=0.13.5", features = ["json"] }
 semver = "=1.0.28"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+serde-saphyr = { version = "=3.1.0", default-features = false, features = ["deserialize"] }
 sha2 = "=0.11.1"
 shellexpand = { version = "=3.1.2", default-features = false, features = ["base-0"] }
 tar = "=0.4.46"
