@@ -37,7 +37,7 @@ impl AquaTemplate {
 #[derive(Default)]
 pub(crate) struct AquaTemplateInput<'a> {
 	pub(crate) version: Option<&'a str>,
-	pub(crate) sem_ver: Option<&'a str>,
+	pub(crate) semver: Option<&'a str>,
 	pub(crate) goos: Option<&'a str>,
 	pub(crate) goarch: Option<&'a str>,
 	pub(crate) os: Option<&'a str>,
@@ -54,7 +54,7 @@ impl<'a> AquaTemplateInput<'a> {
 	fn get(&self, key: &str) -> Value<'a> {
 		let value = match key {
 			"Version" => self.version,
-			"SemVer" => self.sem_ver,
+			"SemVer" => self.semver,
 			"GOOS" => self.goos,
 			"GOARCH" => self.goarch,
 			"OS" => self.os,
@@ -822,8 +822,8 @@ impl SemVer {
 			([0-9]+)
 			(?:\.([0-9]+))?
 			(?:\.([0-9]+))?
-			(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?
-			(?:\+([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?
+			(?:-([0-9A-Za-z\-]+(?:\.[0-9A-Za-z\-]+)*))?
+			(?:\+([0-9A-Za-z\-]+(?:\.[0-9A-Za-z\-]+)*))?
 			$"
 		)
 		.captures(value)?;
