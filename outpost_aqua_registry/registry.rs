@@ -62,6 +62,7 @@ pub struct AquaPackage {
 	pub(crate) format: Option<String>,
 	pub(crate) append_ext: Option<bool>,
 	pub(crate) replacements: Option<BTreeMap<String, String>>,
+	pub(crate) vars: Option<Vec<AquaVar>>,
 	pub(crate) format_overrides: Option<Vec<AquaFormatOverride>>,
 	pub(crate) overrides: Option<Vec<AquaOverride>>,
 	pub(crate) version_constraint: Option<String>,
@@ -97,8 +98,6 @@ pub struct AquaPackage {
 	_github_artifact_attestations: IgnoredAny,
 	#[serde(default, rename = "error_message")]
 	_error_message: IgnoredAny,
-	#[serde(default, rename = "vars")]
-	_vars: IgnoredAny,
 	#[serde(default, rename = "path")]
 	_path: IgnoredAny,
 	#[serde(default, rename = "crate")]
@@ -167,6 +166,14 @@ pub(crate) struct AquaFile {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct AquaVar {
+	pub(crate) name: String,
+	pub(crate) required: Option<bool>,
+	pub(crate) default: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AquaFormatOverride {
 	pub(crate) goos: String,
 	pub(crate) format: String,
@@ -187,6 +194,7 @@ pub(crate) struct AquaOverride {
 	pub(crate) format: Option<String>,
 	pub(crate) append_ext: Option<bool>,
 	pub(crate) replacements: Option<BTreeMap<String, String>>,
+	pub(crate) vars: Option<Vec<AquaVar>>,
 	pub(crate) complete_windows_ext: Option<bool>,
 	pub(crate) windows_ext: Option<String>,
 	pub(crate) checksum: Option<AquaChecksum>,
@@ -202,8 +210,6 @@ pub(crate) struct AquaOverride {
 	_packslip: IgnoredAny,
 	#[serde(default, rename = "github_artifact_attestations")]
 	_github_artifact_attestations: IgnoredAny,
-	#[serde(default, rename = "vars")]
-	_vars: IgnoredAny,
 	#[serde(default, rename = "path")]
 	_path: IgnoredAny,
 	#[serde(default, rename = "crate")]
@@ -284,6 +290,7 @@ pub(crate) struct AquaVersionOverride {
 	pub(crate) format: Option<String>,
 	pub(crate) append_ext: Option<bool>,
 	pub(crate) replacements: Option<BTreeMap<String, String>>,
+	pub(crate) vars: Option<Vec<AquaVar>>,
 	pub(crate) format_overrides: Option<Vec<AquaFormatOverride>>,
 	pub(crate) overrides: Option<Vec<AquaOverride>>,
 	pub(crate) version_constraint: Option<String>,
@@ -310,8 +317,6 @@ pub(crate) struct AquaVersionOverride {
 	_packslip: IgnoredAny,
 	#[serde(default, rename = "github_artifact_attestations")]
 	_github_artifact_attestations: IgnoredAny,
-	#[serde(default, rename = "vars")]
-	_vars: IgnoredAny,
 	#[serde(default, rename = "path")]
 	_path: IgnoredAny,
 	#[serde(default, rename = "crate")]
