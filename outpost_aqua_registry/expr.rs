@@ -5,14 +5,14 @@ use std::{fmt, iter};
 use regex::{Regex, regex};
 
 // the subset of expr-lang that the registry uses, anything else fails
-pub(crate) struct AquaExpr {
+pub struct AquaExpr {
 	source: String,
 	node: Node,
 }
 
 impl AquaExpr {
 	// parsing only reads which names the env has, so its values can be empty
-	pub(crate) fn parse(source: &str, env: &AquaExprEnv) -> Result<Self, AquaExprError> {
+	pub fn parse(source: &str, env: &AquaExprEnv) -> Result<Self, AquaExprError> {
 		let node = Parser::new(source, env.env()).parse().map_err(|message| AquaExprError::Parse {
 			expression: source.to_owned(),
 			message,
@@ -23,7 +23,7 @@ impl AquaExpr {
 		})
 	}
 
-	pub(crate) fn evaluate(&self, env: &AquaExprEnv) -> Result<bool, AquaExprError> {
+	pub fn evaluate(&self, env: &AquaExprEnv) -> Result<bool, AquaExprError> {
 		Evaluator::new(env)
 			.evaluate(&self.node)
 			.and_then(Value::into_bool)
@@ -35,7 +35,7 @@ impl AquaExpr {
 }
 
 // aqua compiles each kind of expression with its own env
-pub(crate) enum AquaExprEnv<'a> {
+pub enum AquaExprEnv<'a> {
 	VersionConstraint { version: &'a str, semver: &'a str },
 	VersionFilter { version: &'a str },
 }
@@ -845,7 +845,7 @@ impl GoVersion {
 }
 
 #[derive(Debug)]
-pub(crate) enum AquaExprError {
+pub enum AquaExprError {
 	Parse { expression: String, message: String },
 	Evaluate { expression: String, message: String },
 }
