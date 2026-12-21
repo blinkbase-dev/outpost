@@ -112,14 +112,14 @@ impl AquaPackage {
 			return Some(name.to_owned());
 		}
 		let (repo_owner, repo_name) = (_empty_as_none(self.repo_owner.as_deref())?, _empty_as_none(self.repo_name.as_deref())?);
-		Some(match self.host() {
+		Some(match self._host() {
 			Some(host) => format!("{host}/{repo_owner}/{repo_name}"),
 			None => format!("{repo_owner}/{repo_name}"),
 		})
 	}
 
 	// return the forge instance that hosts the package, or none for any other package type
-	pub(crate) fn host(&self) -> Option<&str> {
+	fn _host(&self) -> Option<&str> {
 		match self.r#type {
 			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => _empty_as_none(self.host.as_deref()),
 			AquaPackageType::GitlabRelease => _empty_as_none(self.host.as_deref()).or(Some("gitlab.com")),
@@ -318,13 +318,12 @@ pub(crate) struct AquaVersionOverride {
 	pub(crate) version_filter: Option<String>,
 	pub(crate) version_prefix: Option<String>,
 	pub(crate) version_source: Option<AquaVersionSource>,
+	pub(crate) go_version_path: Option<String>,
 	pub(crate) complete_windows_ext: Option<bool>,
 	pub(crate) windows_ext: Option<String>,
 	pub(crate) checksum: Option<AquaChecksum>,
 	pub(crate) no_asset: Option<bool>,
 	pub(crate) error_message: Option<String>,
-	#[serde(default, rename = "go_version_path")]
-	_go_version_path: IgnoredAny,
 	#[serde(default, rename = "cosign")]
 	_cosign: IgnoredAny,
 	#[serde(default, rename = "slsa_provenance")]
@@ -343,7 +342,7 @@ pub(crate) struct AquaVersionOverride {
 	_build: IgnoredAny,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AquaVersionSource {
 	GithubTag,
