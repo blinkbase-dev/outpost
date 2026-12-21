@@ -2,9 +2,14 @@
 name = "outpost_aqua_registry"
 version = "0.0.0"
 edition = "2024"
+autotests = false
 
 [lib]
 path = "lib.rs"
+
+[[test]]
+name = "registry"
+path = "_tests/main.rs"
 
 [dependencies]
 percent-encoding.workspace = true
@@ -12,3 +17,6 @@ regex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+indoc.workspace = true
