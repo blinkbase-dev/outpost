@@ -347,6 +347,8 @@ pub(crate) struct AquaVersionOverride {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AquaVersionSource {
 	GithubTag,
+	#[serde(rename = "")]
+	Empty,
 	#[serde(other)]
 	Unknown,
 }
