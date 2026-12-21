@@ -3,5 +3,16 @@ mod package;
 mod registry;
 mod template;
 
-pub use package::{AquaArch, AquaAsset, AquaAssetFile, AquaFormat, AquaOs, AquaPackageError, AquaPlatform, AquaVersionOrigin};
-pub use registry::{AquaPackage, AquaPackageType, AquaRegistry, AquaRegistryError};
+pub use package::{
+	AquaArch,
+	AquaAsset,
+	AquaAssetChecksum,
+	AquaAssetFile,
+	AquaChecksumError,
+	AquaFormat,
+	AquaOs,
+	AquaPackageError,
+	AquaPlatform,
+	AquaVersionOrigin,
+};
+pub use registry::{AquaChecksumAlgorithm, AquaChecksumFileFormat, AquaChecksumPattern, AquaPackage, AquaPackageType, AquaRegistry, AquaRegistryError};

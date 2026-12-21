@@ -269,18 +269,18 @@ pub(crate) enum AquaChecksumType {
 	Unknown,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum AquaChecksumFileFormat {
+pub enum AquaChecksumFileFormat {
 	Raw,
 	Regexp,
 	#[serde(other)]
 	Unknown,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum AquaChecksumAlgorithm {
+pub enum AquaChecksumAlgorithm {
 	Md5,
 	Sha1,
 	Sha256,
@@ -289,10 +289,10 @@ pub(crate) enum AquaChecksumAlgorithm {
 	Unknown,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct AquaChecksumPattern {
-	pub(crate) checksum: String,
-	pub(crate) file: Option<String>,
+#[derive(Clone, Debug, Deserialize)]
+pub struct AquaChecksumPattern {
+	pub checksum: String,
+	pub file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
