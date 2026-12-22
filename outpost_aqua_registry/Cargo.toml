@@ -7,5 +7,6 @@ edition = "2024"
 path = "lib.rs"
 
 [dependencies]
+regex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
