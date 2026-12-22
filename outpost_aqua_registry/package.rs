@@ -3,12 +3,17 @@ use std::path::Path;
 use std::{fmt, iter};
 
 use percent_encoding::percent_decode_str;
+use regex::Regex;
 use url::Url;
 
 use crate::expr::{AquaExpr, AquaExprEnv, AquaExprError};
 use crate::registry::{
 	_empty_as_none,
 	AquaChecksum,
+	AquaChecksumAlgorithm,
+	AquaChecksumFileFormat,
+	AquaChecksumPattern,
+	AquaChecksumType,
 	AquaFile,
 	AquaFormatOverride,
 	AquaOverride,
@@ -136,6 +141,7 @@ pub struct AquaAsset {
 	pub name: String,
 	pub format: AquaFormat,
 	pub files: Vec<AquaAssetFile>,
+	pub checksum: Option<AquaAssetChecksum>,
 }
 
 #[derive(Debug)]
@@ -157,6 +163,83 @@ pub enum AquaFormat {
 	Xz,
 	Zst,
 	Zip,
+}
+
+#[derive(Debug)]
+pub struct AquaAssetChecksum {
+	pub url: Url,
+	pub algorithm: AquaChecksumAlgorithm,
+	pub file_format: Option<AquaChecksumFileFormat>,
+	pub pattern: Option<AquaChecksumPattern>,
+}
+
+impl AquaAssetChecksum {
+	// find the checksum of an asset, by the name it is saved as, in the content of the checksum file
+	pub fn find(&self, content: &str, asset: &str) -> Result<String, AquaChecksumError> {
+		let file_name = asset.rsplit('/').next().unwrap_or(asset);
+		let checksum = match self.file_format {
+			Some(AquaChecksumFileFormat::Raw) => Some(content.trim()),
+			Some(AquaChecksumFileFormat::Regexp) => {
+				let pattern = self.pattern.as_ref().ok_or(AquaChecksumError::MissingPattern)?;
+				let checksum_regex = Regex::new(&pattern.checksum).map_err(|error| AquaChecksumError::InvalidPattern(error.to_string()))?;
+				match _empty_as_none(pattern.file.as_deref()) {
+					// without a file pattern, take the checksum from the first matching line and treat an empty capture as no match
+					None => {
+						let captures = content.lines().filter_map(|line| checksum_regex.captures(line)?.get(1));
+						captures.map(|capture| capture.as_str()).find(|checksum| !checksum.is_empty())
+					}
+					Some(file) => {
+						let file_regex = Regex::new(file).map_err(|error| AquaChecksumError::InvalidPattern(error.to_string()))?;
+						let checksums: BTreeMap<&str, &str> = content
+							.lines()
+							.filter_map(|line| {
+								let file = file_regex.captures(line)?.get(1)?.as_str();
+								let checksum = checksum_regex.captures(line)?.get(1)?.as_str();
+								(!file.is_empty() && !checksum.is_empty()).then_some((file, checksum))
+							})
+							.collect();
+						checksums.get(asset).or(checksums.get(file_name)).copied()
+					}
+				}
+			}
+			Some(AquaChecksumFileFormat::Unknown) => return Err(AquaChecksumError::UnknownFileFormat),
+			// a single line without a space or tab is the checksum itself
+			None if !content.trim().contains([' ', '\t', '\n']) => Some(content.trim()),
+			// without a file format, each line holds a checksum, then a space or tab, then the file name
+			None => {
+				let checksums: BTreeMap<&str, &str> = content
+					.trim()
+					.lines()
+					.filter_map(|line| {
+						let (checksum, name) = line.split_once([' ', '\t'])?;
+						// sha256sum marks a file it read in binary mode with a leading *
+						Some((name.trim().strip_prefix('*').unwrap_or(name.trim()), checksum))
+					})
+					.collect();
+				// if no line names the file exactly, use the only line whose path ends in that file name
+				let file_name_matches: Vec<_> = checksums.iter().filter(|(name, _)| name.rsplit('/').next() == Some(file_name)).collect();
+				let unique_file_name_match = match file_name_matches.as_slice() {
+					[(_, checksum)] => Some(*checksum),
+					_ => None,
+				};
+				checksums.get(asset).or(checksums.get(file_name)).or(unique_file_name_match).copied()
+			}
+		};
+		let Some(checksum) = checksum.filter(|checksum| !checksum.is_empty()) else {
+			return Err(AquaChecksumError::NotFound(asset.to_owned()));
+		};
+		let length = match self.algorithm {
+			AquaChecksumAlgorithm::Md5 => 32,
+			AquaChecksumAlgorithm::Sha1 => 40,
+			AquaChecksumAlgorithm::Sha256 => 64,
+			AquaChecksumAlgorithm::Sha512 => 128,
+			AquaChecksumAlgorithm::Unknown => return Err(AquaChecksumError::UnsupportedAlgorithm),
+		};
+		match checksum.len() == length && checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+			true => Ok(checksum.to_ascii_lowercase()),
+			false => Err(AquaChecksumError::InvalidChecksum(checksum.to_owned())),
+		}
+	}
 }
 
 // the package as it applies to one version and platform
@@ -323,8 +406,6 @@ impl<'a> AquaEffectivePackage<'a> {
 			true => "amd64",
 			false => platform.arch.as_str(),
 		};
-		// a key without a replacement, or with an empty one, stays as it is
-		let replace = |key: &'static str| self.replacements.get(key).copied().filter(|value| !value.is_empty()).unwrap_or(key);
 		// a github archive is always the tar.gz that github generates for the tag
 		let format_name = match self.r#type {
 			AquaPackageType::GithubArchive | AquaPackageType::GoBuild => "tar.gz",
@@ -335,8 +416,8 @@ impl<'a> AquaEffectivePackage<'a> {
 			semver: Some(semver),
 			goos: Some(platform.os.as_str()),
 			goarch: Some(platform.arch.as_str()),
-			os: Some(replace(platform.os.as_str())),
-			arch: Some(replace(arch)),
+			os: Some(_replace(&self.replacements, platform.os.as_str())),
+			arch: Some(_replace(&self.replacements, arch)),
 			format: Some(format_name),
 			vars: Some(vars),
 			..AquaTemplateInput::default()
@@ -361,7 +442,14 @@ impl<'a> AquaEffectivePackage<'a> {
 			format => return Err(AquaPackageError::UnsupportedFormat(format.to_owned())),
 		};
 		let files = self._locate_files(&input, &asset, format, version, platform)?;
-		Ok(AquaAsset { url, name, format, files })
+		let checksum = self._locate_checksum(&input, &url, &asset, version, platform, arch)?;
+		Ok(AquaAsset {
+			url,
+			name,
+			format,
+			files,
+			checksum,
+		})
 	}
 
 	// switching type drops the fields only the old type used, because an override cannot unset them
@@ -418,22 +506,9 @@ impl<'a> AquaEffectivePackage<'a> {
 		let repo_name = self.repo_name.ok_or(AquaPackageError::MissingField("repo_name"));
 		let template = self.asset.ok_or(AquaPackageError::MissingField("asset"));
 		let (url, asset) = match self.r#type {
-			// a github tag and asset may hold slashes that are part of the path
-			AquaPackageType::GithubRelease => {
+			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GithubRelease | AquaPackageType::GitlabRelease => {
 				let asset = self._append_exts(AquaTemplate::parse(template?)?.render(input)?, version, platform);
-				let segments = [repo_owner?, repo_name?, "releases", "download"].into_iter().chain(version.split('/'));
-				(_url("github.com", segments.chain(asset.split('/')))?, asset)
-			}
-			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => {
-				let asset = self._append_exts(AquaTemplate::parse(template?)?.render(input)?, version, platform);
-				let host = self.host.ok_or(AquaPackageError::MissingField("host"))?;
-				(_url(host, [repo_owner?, repo_name?, "releases", "download", version, &asset])?, asset)
-			}
-			// a gitlab namespace and asset may hold slashes that are part of the path
-			AquaPackageType::GitlabRelease => {
-				let asset = self._append_exts(AquaTemplate::parse(template?)?.render(input)?, version, platform);
-				let segments = repo_owner?.split('/').chain([repo_name?, "-", "releases", version, "downloads"]);
-				(_url(self.host.unwrap_or("gitlab.com"), segments.chain(asset.split('/')))?, asset)
+				(self._release_url(self.r#type, version, &asset)?, asset)
 			}
 			AquaPackageType::GithubArchive => {
 				let archive = format!("{version}.tar.gz");
@@ -532,6 +607,76 @@ impl<'a> AquaEffectivePackage<'a> {
 		Ok(files)
 	}
 
+	// none when the package publishes no checksum file for the asset
+	fn _locate_checksum(
+		&self,
+		input: &AquaTemplateInput<'_>,
+		url: &Url,
+		asset: &str,
+		version: &str,
+		platform: &AquaPlatform<'_>,
+		arch: &str,
+	) -> Result<Option<AquaAssetChecksum>, AquaPackageError> {
+		let Some(checksum) = self.checksum.filter(|checksum| checksum.enabled.unwrap_or(true)) else {
+			return Ok(None);
+		};
+		// the checksum replacements are merged over the package's, but an empty map clears them
+		let mut replacements = match checksum.replacements.as_ref().is_some_and(BTreeMap::is_empty) {
+			true => BTreeMap::new(),
+			false => self.replacements.clone(),
+		};
+		replacements.extend(_borrow_replacements(checksum.replacements.as_ref()));
+		let input = AquaTemplateInput {
+			os: Some(_replace(&replacements, platform.os.as_str())),
+			arch: Some(_replace(&replacements, arch)),
+			..*input
+		};
+		let release_type = match checksum.r#type {
+			Some(AquaChecksumType::ForgejoRelease) => Some(AquaPackageType::ForgejoRelease),
+			Some(AquaChecksumType::GiteaRelease) => Some(AquaPackageType::GiteaRelease),
+			Some(AquaChecksumType::GithubRelease) => Some(AquaPackageType::GithubRelease),
+			Some(AquaChecksumType::GitlabRelease) => Some(AquaPackageType::GitlabRelease),
+			Some(AquaChecksumType::Http) => None,
+			Some(AquaChecksumType::Unknown) => return Err(AquaChecksumError::UnsupportedType.into()),
+			None => return Err(AquaPackageError::MissingField("checksum type")),
+		};
+		let url = match release_type {
+			Some(r#type) => {
+				let template = _empty_as_none(checksum.asset.as_deref()).ok_or(AquaPackageError::MissingField("checksum asset"))?;
+				let input = AquaTemplateInput { asset: Some(asset), ..input };
+				self._release_url(r#type, version, &AquaTemplate::parse(template)?.render(&input)?)?
+			}
+			// the url sees the asset url of an http package but not the vars
+			None => {
+				let template = _empty_as_none(checksum.url.as_deref()).ok_or(AquaPackageError::MissingField("checksum url"))?;
+				let asset_url = (self.r#type == AquaPackageType::Http).then_some(url.as_str());
+				let input = AquaTemplateInput {
+					asset_url,
+					vars: None,
+					..input
+				};
+				let url = AquaTemplate::parse(template)?.render(&input)?;
+				Url::parse(&url).map_err(|_| AquaPackageError::InvalidUrl(url))?
+			}
+		};
+		let algorithm = match checksum.algorithm {
+			Some(AquaChecksumAlgorithm::Unknown) => return Err(AquaChecksumError::UnsupportedAlgorithm.into()),
+			Some(algorithm) => algorithm,
+			None => return Err(AquaPackageError::MissingField("checksum algorithm")),
+		};
+		match (checksum.file_format, &checksum.pattern) {
+			(Some(AquaChecksumFileFormat::Unknown), _) => return Err(AquaChecksumError::UnknownFileFormat.into()),
+			(Some(AquaChecksumFileFormat::Regexp), None) => return Err(AquaChecksumError::MissingPattern.into()),
+			_ => {}
+		}
+		Ok(Some(AquaAssetChecksum {
+			url,
+			algorithm,
+			file_format: checksum.file_format,
+			pattern: checksum.pattern.clone(),
+		}))
+	}
+
 	fn _append_exts(&self, asset: String, version: &str, platform: &AquaPlatform<'_>) -> String {
 		if asset.is_empty() {
 			return asset;
@@ -557,6 +702,29 @@ impl<'a> AquaEffectivePackage<'a> {
 		match raw && complete {
 			true => asset + self._windows_ext(),
 			false => asset,
+		}
+	}
+
+	// a checksum file can sit on a release while the package downloads from elsewhere, as oracle.com/sqlcl does
+	fn _release_url(&self, r#type: AquaPackageType, version: &str, asset: &str) -> Result<Url, AquaPackageError> {
+		let repo_owner = self.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?;
+		let repo_name = self.repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?;
+		match r#type {
+			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => {
+				let host = self.host.ok_or(AquaPackageError::MissingField("host"))?;
+				_url(host, [repo_owner, repo_name, "releases", "download", version, asset])
+			}
+			// a gitlab namespace and asset may hold slashes that are part of the path
+			AquaPackageType::GitlabRelease => {
+				let segments = repo_owner.split('/').chain([repo_name, "-", "releases", version, "downloads"]);
+				_url(self.host.unwrap_or("gitlab.com"), segments.chain(asset.split('/')))
+			}
+			// a github tag and asset may hold slashes that are part of the path
+			AquaPackageType::GithubRelease => {
+				let segments = [repo_owner, repo_name, "releases", "download"].into_iter().chain(version.split('/'));
+				_url("github.com", segments.chain(asset.split('/')))
+			}
+			r#type => Err(AquaPackageError::UnsupportedType(r#type)),
 		}
 	}
 
@@ -639,6 +807,11 @@ fn _borrow_replacements(replacements: Option<&BTreeMap<String, String>>) -> BTre
 	replacements.into_iter().flatten().map(|(from, to)| (from.as_str(), to.as_str())).collect()
 }
 
+// a key without a replacement, or with an empty one, stays as it is
+fn _replace<'s>(replacements: &BTreeMap<&str, &'s str>, key: &'s str) -> &'s str {
+	replacements.get(key).copied().filter(|value| !value.is_empty()).unwrap_or(key)
+}
+
 // an env is all, an os, an arch or os/arch, and on arm64 a package marked for emulation also matches amd64 envs
 fn _envs_match(envs: &[String], platform: &AquaPlatform<'_>, rosetta2: bool, windows_arm_emulation: bool) -> bool {
 	let (os, arch) = (platform.os.as_str(), platform.arch.as_str());
@@ -712,6 +885,7 @@ pub enum AquaPackageError {
 	Template(String),
 	InvalidUrl(String),
 	InvalidFileName(String),
+	Checksum(AquaChecksumError),
 }
 
 impl From<AquaExprError> for AquaPackageError {
@@ -723,6 +897,12 @@ impl From<AquaExprError> for AquaPackageError {
 impl From<AquaTemplateError> for AquaPackageError {
 	fn from(error: AquaTemplateError) -> Self {
 		Self::Template(error.to_string())
+	}
+}
+
+impl From<AquaChecksumError> for AquaPackageError {
+	fn from(error: AquaChecksumError) -> Self {
+		Self::Checksum(error)
 	}
 }
 
@@ -741,8 +921,36 @@ impl fmt::Display for AquaPackageError {
 			Self::Template(message) => write!(f, "{message}"),
 			Self::InvalidUrl(url) => write!(f, "the url '{url}' is not valid"),
 			Self::InvalidFileName(name) => write!(f, "the file name '{name}' is not a single file name"),
+			Self::Checksum(error) => write!(f, "{error}"),
 		}
 	}
 }
 
 impl std::error::Error for AquaPackageError {}
+
+#[derive(Debug)]
+pub enum AquaChecksumError {
+	MissingPattern,
+	InvalidPattern(String),
+	UnknownFileFormat,
+	NotFound(String),
+	UnsupportedAlgorithm,
+	InvalidChecksum(String),
+	UnsupportedType,
+}
+
+impl fmt::Display for AquaChecksumError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::MissingPattern => write!(f, "the checksum has no pattern"),
+			Self::InvalidPattern(message) => write!(f, "the checksum pattern is not valid:\n{message}"),
+			Self::UnknownFileFormat => write!(f, "the checksum file format is unknown"),
+			Self::NotFound(asset) => write!(f, "the checksum file has no checksum for the asset '{asset}'"),
+			Self::UnsupportedAlgorithm => write!(f, "the checksum algorithm is not supported"),
+			Self::InvalidChecksum(checksum) => write!(f, "the checksum '{checksum}' is not a hex digest of the algorithm's length"),
+			Self::UnsupportedType => write!(f, "the checksum type is not supported"),
+		}
+	}
+}
+
+impl std::error::Error for AquaChecksumError {}
