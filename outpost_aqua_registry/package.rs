@@ -339,7 +339,10 @@ impl<'a> AquaEffectivePackage<'a> {
 		self.rosetta2 = version_override.rosetta2.unwrap_or(self.rosetta2);
 		self.windows_arm_emulation = version_override.windows_arm_emulation.unwrap_or(self.windows_arm_emulation);
 		self.version_prefix = version_override.version_prefix.as_deref().map_or(self.version_prefix, _empty_as_none);
-		self.version_source = version_override.version_source.or(self.version_source);
+		self.version_source = match version_override.version_source {
+			Some(AquaVersionSource::Empty) | None => self.version_source,
+			source => source,
+		};
 		self.go_version_path = version_override.go_version_path.as_deref().map_or(self.go_version_path, _empty_as_none);
 		self.complete_windows_ext = version_override.complete_windows_ext.or(self.complete_windows_ext);
 		self.windows_ext = _empty_as_none(version_override.windows_ext.as_deref()).or(self.windows_ext);
