@@ -56,6 +56,7 @@ pub struct AquaPackage {
 	pub(crate) repo_name: Option<String>,
 	pub(crate) asset: Option<String>,
 	pub(crate) url: Option<String>,
+	pub(crate) path: Option<String>,
 	pub(crate) files: Option<Vec<AquaFile>>,
 	pub(crate) format: Option<String>,
 	pub(crate) append_ext: Option<bool>,
@@ -71,6 +72,7 @@ pub struct AquaPackage {
 	pub(crate) version_filter: Option<String>,
 	pub(crate) version_prefix: Option<String>,
 	pub(crate) version_source: Option<AquaVersionSource>,
+	pub(crate) go_version_path: Option<String>,
 	pub(crate) complete_windows_ext: Option<bool>,
 	pub(crate) windows_ext: Option<String>,
 	pub(crate) checksum: Option<AquaChecksum>,
@@ -82,8 +84,6 @@ pub struct AquaPackage {
 	_link: IgnoredAny,
 	#[serde(default, rename = "description")]
 	_description: IgnoredAny,
-	#[serde(default, rename = "go_version_path")]
-	_go_version_path: IgnoredAny,
 	#[serde(default, rename = "cosign")]
 	_cosign: IgnoredAny,
 	#[serde(default, rename = "slsa_provenance")]
@@ -96,8 +96,6 @@ pub struct AquaPackage {
 	_github_artifact_attestations: IgnoredAny,
 	#[serde(default, rename = "error_message")]
 	_error_message: IgnoredAny,
-	#[serde(default, rename = "path")]
-	_path: IgnoredAny,
 	#[serde(default, rename = "crate")]
 	_crate: IgnoredAny,
 	#[serde(default, rename = "cargo")]
@@ -110,31 +108,35 @@ impl AquaPackage {
 	// packages without a name are named after their repository, prefixed with the instance for
 	// forgejo, gitea and gitlab
 	fn name(&self) -> Option<String> {
-		if let Some(name) = _non_empty(&self.name) {
+		if let Some(name) = _empty_as_none(self.name.as_deref()) {
 			return Some(name.to_owned());
 		}
-		let (repo_owner, repo_name) = (_non_empty(&self.repo_owner)?, _non_empty(&self.repo_name)?);
-		let host = match self.r#type {
-			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => _non_empty(&self.host),
-			AquaPackageType::GitlabRelease => _non_empty(&self.host).or(Some("gitlab.com")),
-			_ => None,
-		};
-		Some(match host {
+		let (repo_owner, repo_name) = (_empty_as_none(self.repo_owner.as_deref())?, _empty_as_none(self.repo_name.as_deref())?);
+		Some(match self.host() {
 			Some(host) => format!("{host}/{repo_owner}/{repo_name}"),
 			None => format!("{repo_owner}/{repo_name}"),
 		})
 	}
+
+	// return the forge instance that hosts the package, or none for any other package type
+	pub(crate) fn host(&self) -> Option<&str> {
+		match self.r#type {
+			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => _empty_as_none(self.host.as_deref()),
+			AquaPackageType::GitlabRelease => _empty_as_none(self.host.as_deref()).or(Some("gitlab.com")),
+			_ => None,
+		}
+	}
 }
 
 // aqua treats an empty string field as unset
-fn _non_empty(field: &Option<String>) -> Option<&str> {
-	field.as_deref().filter(|value| !value.is_empty())
+pub(crate) fn _empty_as_none<'a>(value: impl Into<Option<&'a str>>) -> Option<&'a str> {
+	value.into().filter(|value| !value.is_empty())
 }
 
 // an unknown value only fails the package that uses it, so a newer registry still parses
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum AquaPackageType {
+pub enum AquaPackageType {
 	Cargo,
 	ForgejoRelease,
 	GiteaRelease,
@@ -147,6 +149,24 @@ pub(crate) enum AquaPackageType {
 	Http,
 	#[serde(other)]
 	Unknown,
+}
+
+impl fmt::Display for AquaPackageType {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self {
+			Self::Cargo => "cargo",
+			Self::ForgejoRelease => "forgejo_release",
+			Self::GiteaRelease => "gitea_release",
+			Self::GithubArchive => "github_archive",
+			Self::GithubContent => "github_content",
+			Self::GithubRelease => "github_release",
+			Self::GitlabRelease => "gitlab_release",
+			Self::GoBuild => "go_build",
+			Self::GoInstall => "go_install",
+			Self::Http => "http",
+			Self::Unknown => "unknown",
+		})
+	}
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,6 +206,7 @@ pub(crate) struct AquaOverride {
 	pub(crate) host: Option<String>,
 	pub(crate) asset: Option<String>,
 	pub(crate) url: Option<String>,
+	pub(crate) path: Option<String>,
 	pub(crate) files: Option<Vec<AquaFile>>,
 	pub(crate) format: Option<String>,
 	pub(crate) append_ext: Option<bool>,
@@ -206,8 +227,6 @@ pub(crate) struct AquaOverride {
 	_packslip: IgnoredAny,
 	#[serde(default, rename = "github_artifact_attestations")]
 	_github_artifact_attestations: IgnoredAny,
-	#[serde(default, rename = "path")]
-	_path: IgnoredAny,
 	#[serde(default, rename = "crate")]
 	_crate: IgnoredAny,
 	#[serde(default, rename = "cargo")]
@@ -284,6 +303,7 @@ pub(crate) struct AquaVersionOverride {
 	pub(crate) repo_name: Option<String>,
 	pub(crate) asset: Option<String>,
 	pub(crate) url: Option<String>,
+	pub(crate) path: Option<String>,
 	pub(crate) files: Option<Vec<AquaFile>>,
 	pub(crate) format: Option<String>,
 	pub(crate) append_ext: Option<bool>,
@@ -315,8 +335,6 @@ pub(crate) struct AquaVersionOverride {
 	_packslip: IgnoredAny,
 	#[serde(default, rename = "github_artifact_attestations")]
 	_github_artifact_attestations: IgnoredAny,
-	#[serde(default, rename = "path")]
-	_path: IgnoredAny,
 	#[serde(default, rename = "crate")]
 	_crate: IgnoredAny,
 	#[serde(default, rename = "cargo")]
