@@ -282,3 +282,41 @@ fn applies_vars() {
 		assert_eq!(asset.name, expected, "{template} {vars:?}");
 	}
 }
+
+#[test]
+fn rejects_at_asset() {
+	let error_message = indoc! {r#"
+	version_constraint: "false"
+	version_overrides:
+	  - version_constraint: "true"
+	    error_message: use v2
+	"#};
+	let required_var = "vars: [{name: a, required: true}]";
+	let link = "files: [{name: a, link: ../b}]";
+	let cases = [
+		("gitea_release", "r", "", "the package has no host"),
+		("github_release", "", "", "the package has no asset"),
+		("cargo", "", "", "the package type cargo is not supported"),
+		("github_release", "r", "no_asset: true", "the package has no asset for this version"),
+		("github_release", "r", error_message, "the package cannot be installed at this version:\nuse v2"),
+		("github_release", "r", required_var, "the package needs a value for the var a"),
+		("github_release", "r.deb", "", "the format of the asset 'r.deb' is unknown"),
+		("github_release", "r.dmg", "", "the format dmg is not supported"),
+		("github_release", "{{.OS", "", "invalid aqua template '{{.OS':\nunclosed action"),
+		("http", "", "url: r", "the url 'r' is not valid"),
+		// a file or link cannot leave its directory
+		("github_release", "r", "files: [{name: ../a}]", "the file name '../a' is not a single file name"),
+		("github_release", "r", link, "the file name '../b' is not a single file name"),
+	];
+	for (package_type, asset_name, field, expected) in cases {
+		let package = formatdoc! {"
+		type: {package_type}
+		repo_owner: o
+		repo_name: r
+		asset: {asset_name:?}
+		{field}
+		"};
+		let error = asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap_err();
+		assert_eq!(error.to_string(), expected, "{package}");
+	}
+}
