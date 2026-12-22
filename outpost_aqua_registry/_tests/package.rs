@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use indoc::{formatdoc, indoc};
-use outpost_aqua_registry::{AquaArch, AquaFormat, AquaOs, AquaPlatform, AquaRegistry};
+use outpost_aqua_registry::{AquaArch, AquaFormat, AquaOs, AquaPackageType, AquaPlatform, AquaRegistry, AquaVersionOrigin};
 
-use crate::_fixtures::asset;
+use crate::_fixtures::{asset, registry};
 
 mod asset {
 	use super::*;
@@ -287,7 +287,7 @@ mod asset {
 	}
 
 	#[test]
-	fn rejects_at_asset() {
+	fn rejects_invalid_assets() {
 		let error_message = indoc! {r#"
 		version_constraint: "false"
 		version_overrides:
@@ -320,6 +320,195 @@ mod asset {
 			{field}
 			"};
 			let error = asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap_err();
+			assert_eq!(error.to_string(), expected, "{package}");
+		}
+	}
+}
+
+mod version {
+	use super::*;
+
+	#[test]
+	fn accepts_versions() {
+		let prefixed = indoc! {r#"
+		version_constraint: semver(">=2.0.0")
+		version_prefix: cli-
+		"#};
+		let cases = [
+			("", "v1.0.0", true),
+			(r#"version_constraint: semver(">=2.0.0")"#, "v1.0.0", false),
+			(r#"version_constraint: semver(">=2.0.0")"#, "v2.0.0", true),
+			(r#"version_constraint: semver("2.0.0")"#, "v2.0.0", false), // a constraint that fails to evaluate matches nothing
+			(r#"version_filter: Version not contains "-""#, "v1.0.0", true),
+			(r#"version_filter: Version not contains "-""#, "v1.0.0-rc1", false),
+			(r#"version_filter: Version"#, "v1.0.0", false), // a filter that fails to evaluate matches nothing
+			(prefixed, "v2.0.0", false),
+			(prefixed, "cli-1.0.0", false),
+			(prefixed, "cli-2.0.0", true),
+			("no_asset: true", "v1.0.0", false),
+		];
+		for (field, version, expected) in cases {
+			let package = formatdoc! {"
+			type: github_release
+			name: tool
+			{field}
+			"};
+			let accepted = registry(&package).package("alias").unwrap().accepts_version(version).unwrap();
+			assert_eq!(accepted, expected, "{version}\n{package}");
+		}
+	}
+
+	#[test]
+	fn accepts_versions_by_override() {
+		let registry = registry(indoc! {r#"
+		type: github_release
+		name: tool
+		version_constraint: semver(">=3.0.0")
+		version_overrides:
+		  - version_constraint: semver("<1.0.0")
+		    no_asset: true
+		  - version_constraint: semver("<2.0.0")
+		    error_message: use v2
+		  - version_constraint: semver("<2.5.0")
+		  - version_constraint: semver("<2.0.0")
+		    version_filter: Version contains "rc"
+		    version_prefix: cli-
+		version_filter: Version not contains "-"
+		"#});
+		let package = registry.package("alias").unwrap();
+		let cases = [
+			// only the first matching override decides
+			("v0.9.0", false),
+			("v1.0.0", false),
+			("v2.0.0", true),
+			("v2.0.0-rc1", false), // an override without a filter uses the one of the package
+			("v2.5.0", false),     // nothing matches
+			("v3.0.0", true),
+			// the filter and prefix of an override take precedence
+			("cli-1.0.0", false),
+			("cli-1.0.0-rc1", true),
+		];
+		for (version, expected) in cases {
+			assert_eq!(package.accepts_version(version).unwrap(), expected, "{version}");
+		}
+	}
+
+	#[test]
+	fn locates_origins() {
+		let forge = |r#type, host| AquaVersionOrigin::ForgeRelease {
+			r#type,
+			host,
+			owner: "o",
+			repo: "r",
+		};
+		let release = AquaVersionOrigin::GithubRelease { owner: "o", repo: "r" };
+		let tag = AquaVersionOrigin::GithubTag { owner: "o", repo: "r" };
+		let cases = [
+			("forgejo_release", "h.io", "", forge(AquaPackageType::ForgejoRelease, "h.io")),
+			("gitea_release", "h.io", "", forge(AquaPackageType::GiteaRelease, "h.io")),
+			("gitlab_release", "", "", forge(AquaPackageType::GitlabRelease, "gitlab.com")),
+			("gitlab_release", "h.io", "", forge(AquaPackageType::GitlabRelease, "h.io")),
+			("github_archive", "", "", release),
+			("github_content", "", "", release),
+			("github_release", "", "", release),
+			("github_release", "", "github_tag", tag),
+			("http", "", "", release),
+		];
+		for (package_type, host, version_source, expected) in cases {
+			let package = formatdoc! {"
+			type: {package_type}
+			host: {host:?}
+			repo_owner: o
+			repo_name: r
+			version_source: {version_source:?}
+			"};
+			let registry = registry(&package);
+			let origin = registry.package("alias").unwrap().version_origin(None).unwrap();
+			assert_eq!(origin, Some(expected), "{package}");
+		}
+		// a package without a repository has no origin
+		let registry = registry("type: http\nname: tool");
+		assert_eq!(registry.package("alias").unwrap().version_origin(None).unwrap(), None);
+	}
+
+	#[test]
+	fn locates_origins_by_override() {
+		let registry = registry(indoc! {r#"
+		type: github_release
+		repo_owner: o
+		repo_name: r
+		version_constraint: semver(">=3.0.0")
+		version_overrides:
+		  - type: gitlab_release
+		    version_constraint: semver("<1.0.0")
+		  - repo_owner: a
+		    repo_name: b
+		    version_constraint: semver("<2.0.0")
+		  - version_constraint: semver("<3.0.0")
+		    version_source: github_tag
+		"#});
+		let package = registry.package("alias").unwrap();
+		let github = AquaVersionOrigin::GithubRelease { owner: "o", repo: "r" };
+		let gitlab = AquaVersionOrigin::ForgeRelease {
+			r#type: AquaPackageType::GitlabRelease,
+			host: "gitlab.com",
+			owner: "o",
+			repo: "r",
+		};
+		let cases = [
+			(None, github), // without a current version no override applies
+			(Some("v0.9.0"), gitlab),
+			(Some("v1.0.0"), AquaVersionOrigin::GithubRelease { owner: "a", repo: "b" }),
+			(Some("v2.0.0"), AquaVersionOrigin::GithubTag { owner: "o", repo: "r" }),
+			(Some("v3.0.0"), github),
+		];
+		for (version, expected) in cases {
+			assert_eq!(package.version_origin(version).unwrap(), Some(expected), "{version:?}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_filters() {
+		let package_filter = "version_filter: Foo";
+		let override_filter = indoc! {r#"
+		version_constraint: "false"
+		version_overrides:
+		  - version_filter: Foo
+		"#};
+		for field in [package_filter, override_filter] {
+			let package = formatdoc! {"
+			type: github_release
+			name: tool
+			{field}
+			"};
+			let error = registry(&package).package("alias").unwrap().accepts_version("v1").unwrap_err();
+			assert_eq!(error.to_string(), "invalid aqua expression 'Foo':\nunknown name 'Foo'", "{package}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_origins() {
+		#[rustfmt::skip]
+		let cases = [
+			("gitea_release", "o", "r", "", "the package has no host"),
+			("gitea_release", "", "r", "host: h.io", "the package has no repo_owner"),
+			("gitea_release", "o", "", "host: h.io", "the package has no repo_name"),
+			("cargo", "o", "r", "", "the package type cargo is not supported"),
+			("go_build", "o", "r", "", "the package type go_build is not supported"),
+			("go_install", "o", "r", "", "the package type go_install is not supported"),
+			("new", "o", "r", "", "the package type unknown is not supported"), // a newer registry can add types
+			("http", "o", "r", "go_version_path: p", "listing versions from the go module proxy is not supported"),
+		];
+		for (package_type, repo_owner, repo_name, field, expected) in cases {
+			let package = formatdoc! {"
+			type: {package_type}
+			name: tool
+			repo_owner: {repo_owner:?}
+			repo_name: {repo_name:?}
+			{field}
+			"};
+			let registry = registry(&package);
+			let error = registry.package("alias").unwrap().version_origin(None).unwrap_err();
 			assert_eq!(error.to_string(), expected, "{package}");
 		}
 	}
