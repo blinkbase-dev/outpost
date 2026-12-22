@@ -27,28 +27,35 @@ use crate::template::{AquaTemplate, AquaTemplateError, AquaTemplateInput};
 
 impl AquaPackage {
 	// return the origin that lists the package versions, or none when the package has no repository and requires a pinned version
-	pub fn version_origin(&self) -> Result<Option<AquaVersionOrigin<'_>>, AquaPackageError> {
-		let repo_owner = _empty_as_none(self.repo_owner.as_deref());
-		let repo_name = _empty_as_none(self.repo_name.as_deref());
-		match self.r#type {
+	// a current version reads the origin from the version override it falls under
+	pub fn version_origin(&self, current_version: Option<&str>) -> Result<Option<AquaVersionOrigin<'_>>, AquaPackageError> {
+		let package = match current_version {
+			Some(version) => self._for_version(version),
+			None => AquaEffectivePackage::new(self),
+		};
+		match package.r#type {
 			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease => {
+				let host = match package.r#type {
+					AquaPackageType::GitlabRelease => package.host.unwrap_or("gitlab.com"),
+					_ => package.host.ok_or(AquaPackageError::MissingField("host"))?,
+				};
 				return Ok(Some(AquaVersionOrigin::ForgeRelease {
-					r#type: self.r#type,
-					host: self.host().ok_or(AquaPackageError::MissingField("host"))?,
-					owner: repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?,
-					repo: repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?,
+					r#type: package.r#type,
+					host,
+					owner: package.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?,
+					repo: package.repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?,
 				}));
 			}
 			AquaPackageType::GithubArchive | AquaPackageType::GithubContent | AquaPackageType::GithubRelease | AquaPackageType::Http => {}
 			r#type => return Err(AquaPackageError::UnsupportedType(r#type)),
 		}
-		if _empty_as_none(self.go_version_path.as_deref()).is_some() {
+		if package.go_version_path.is_some() {
 			return Err(AquaPackageError::UnsupportedGoProxy);
 		}
-		let Some((owner, repo)) = repo_owner.zip(repo_name) else {
+		let Some((owner, repo)) = package.repo_owner.zip(package.repo_name) else {
 			return Ok(None);
 		};
-		Ok(Some(match self.version_source {
+		Ok(Some(match package.version_source {
 			Some(AquaVersionSource::GithubTag) => AquaVersionOrigin::GithubTag { owner, repo },
 			_ => AquaVersionOrigin::GithubRelease { owner, repo },
 		}))
@@ -263,6 +270,8 @@ struct AquaEffectivePackage<'a> {
 	rosetta2: bool,
 	windows_arm_emulation: bool,
 	version_prefix: Option<&'a str>,
+	version_source: Option<AquaVersionSource>,
+	go_version_path: Option<&'a str>,
 	complete_windows_ext: Option<bool>,
 	windows_ext: Option<&'a str>,
 	checksum: Option<&'a AquaChecksum>,
@@ -292,6 +301,8 @@ impl<'a> AquaEffectivePackage<'a> {
 			rosetta2: package.rosetta2.unwrap_or_default(),
 			windows_arm_emulation: package.windows_arm_emulation.unwrap_or_default(),
 			version_prefix: _empty_as_none(package.version_prefix.as_deref()),
+			version_source: package.version_source,
+			go_version_path: _empty_as_none(package.go_version_path.as_deref()),
 			complete_windows_ext: package.complete_windows_ext,
 			windows_ext: _empty_as_none(package.windows_ext.as_deref()),
 			checksum: package.checksum.as_ref(),
@@ -300,7 +311,7 @@ impl<'a> AquaEffectivePackage<'a> {
 		}
 	}
 
-	// a field present in the override replaces the current value, but an empty string is ignored unless the field is version_prefix or error_message
+	// a field present in the override replaces the current value, but an empty string is ignored unless the field is version_prefix, go_version_path or error_message
 	fn apply_version_override(&mut self, version_override: &'a AquaVersionOverride) {
 		if let Some(r#type) = version_override.r#type {
 			self._reset_for_type(r#type);
@@ -325,6 +336,8 @@ impl<'a> AquaEffectivePackage<'a> {
 		self.rosetta2 = version_override.rosetta2.unwrap_or(self.rosetta2);
 		self.windows_arm_emulation = version_override.windows_arm_emulation.unwrap_or(self.windows_arm_emulation);
 		self.version_prefix = version_override.version_prefix.as_deref().map_or(self.version_prefix, _empty_as_none);
+		self.version_source = version_override.version_source.or(self.version_source);
+		self.go_version_path = version_override.go_version_path.as_deref().map_or(self.go_version_path, _empty_as_none);
 		self.complete_windows_ext = version_override.complete_windows_ext.or(self.complete_windows_ext);
 		self.windows_ext = _empty_as_none(version_override.windows_ext.as_deref()).or(self.windows_ext);
 		self.checksum = version_override.checksum.as_ref().or(self.checksum);
@@ -461,20 +474,24 @@ impl<'a> AquaEffectivePackage<'a> {
 			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease | AquaPackageType::GithubRelease => {
 				self.url = None;
 				self.path = None;
+				self.go_version_path = None;
 			}
 			AquaPackageType::GithubContent => {
 				self.asset = None;
 				self.url = None;
+				self.go_version_path = None;
 			}
 			AquaPackageType::GithubArchive => {
 				self.asset = None;
 				self.url = None;
 				self.path = None;
 				self.format = None;
+				self.go_version_path = None;
 			}
 			AquaPackageType::Http => {
 				self.asset = None;
 				self.path = None;
+				self.go_version_path = None;
 			}
 			AquaPackageType::GoInstall | AquaPackageType::GoBuild => {
 				self.asset = None;
@@ -494,6 +511,7 @@ impl<'a> AquaEffectivePackage<'a> {
 				self.append_ext = None;
 				self.rosetta2 = false;
 				self.windows_arm_emulation = false;
+				self.go_version_path = None;
 				self.complete_windows_ext = None;
 				self.windows_ext = None;
 			}
