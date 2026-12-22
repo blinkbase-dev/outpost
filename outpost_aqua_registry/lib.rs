@@ -3,6 +3,7 @@ mod package;
 mod registry;
 mod template;
 
+pub use expr::{AquaExpr, AquaExprEnv, AquaExprError};
 pub use package::{
 	AquaArch,
 	AquaAsset,
