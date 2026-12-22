@@ -47,12 +47,12 @@ impl AquaRegistry {
 
 #[derive(Debug, Deserialize)]
 pub struct AquaPackage {
-	pub(crate) r#type: AquaPackageType,
+	pub r#type: AquaPackageType,
 	pub(crate) name: Option<String>,
 	#[serde(default)]
 	pub(crate) aliases: Vec<AquaAlias>,
 	pub(crate) host: Option<String>,
-	pub(crate) repo_owner: Option<String>,
+	pub repo_owner: Option<String>,
 	pub(crate) repo_name: Option<String>,
 	pub(crate) asset: Option<String>,
 	pub(crate) url: Option<String>,
