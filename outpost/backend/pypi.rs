@@ -103,15 +103,7 @@ fn _resolve(identity: &PypiIdentity, uv_dir: &Path, python_dir: &Path, python_ve
 			.args(["--python-version", python_version])
 	})?;
 	let pypi_packages = _parse_requirements(&String::from_utf8_lossy(&output.stdout));
-	let version = pypi_packages
-		.keys()
-		.find_map(|requirement| {
-			// a git line has no version, its commit stands in: tool @ git+https://h/o/r@<commit>#subdirectory=x
-			let captures = regex!(r"^==(?<version>\S+)|^ @ \S+@(?<commit>[0-9a-f]{7})").captures(requirement.strip_prefix(&identity.name)?)?;
-			captures.name("version").or(captures.name("commit")).map(|value| value.as_str())
-		})
-		.ok_or(PypiError::MissingVersion)?
-		.to_owned();
+	let version = _locked_version(&identity.name, &pypi_packages)?;
 	Ok(PypiLock {
 		identity: identity.clone(),
 		version,
@@ -154,6 +146,16 @@ fn _parse_requirements(text: &str) -> BTreeMap<String, Vec<String>> {
 		}
 	}
 	pypi_packages
+}
+
+// a git line has no version, so its commit stands in
+fn _locked_version(name: &str, pypi_packages: &BTreeMap<String, Vec<String>>) -> Result<String, PypiError> {
+	pypi_packages
+		.keys()
+		.find_map(|requirement| regex!(r"^==(?<version>\S+)|^ @ \S+@(?<commit>[0-9a-f]{7})").captures(requirement.strip_prefix(name)?))
+		.and_then(|captures| captures.name("version").or(captures.name("commit")))
+		.map(|value| value.as_str().to_owned())
+		.ok_or(PypiError::MissingVersion)
 }
 
 fn _install(
@@ -535,6 +537,23 @@ mod tests {
 			(tqdm.to_owned(), vec!["sha256:c293e525".to_owned(), "sha256:cefd0eca".to_owned()]),
 		]);
 		assert_eq!(_parse_requirements(text), expected);
+	}
+
+	#[test]
+	fn reads_locked_versions() {
+		let dependency = "peppercorn==0.6 ; python_full_version < '3.15'";
+		#[rustfmt::skip]
+		let cases = [
+			("tool @ git+https://github.com/o/r@621e4974ca25ce531773def586ba3ed8e736b3fc ; python_full_version < '3.15'", Some("621e497")),
+			("tool @ git+https://github.com/o/r@621e4974ca25ce531773def586ba3ed8e736b3fc#subdirectory=cli", Some("621e497")),
+			("tool @ git+ssh://git@github.com/o/r@621e4974ca25ce531773def586ba3ed8e736b3fc", Some("621e497")),
+			("tool==26.12.0 ; python_full_version < '3.15'", Some("26.12.0")),
+			("toolnext==1.0", None),
+		];
+		for (requirement, expected) in cases {
+			let pypi_packages = BTreeMap::from([(dependency.to_owned(), Vec::new()), (requirement.to_owned(), Vec::new())]);
+			assert_eq!(_locked_version("tool", &pypi_packages).ok().as_deref(), expected, "{requirement}");
+		}
 	}
 
 	#[test]
