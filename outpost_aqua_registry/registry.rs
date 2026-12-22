@@ -6,7 +6,6 @@ use serde::de::IgnoredAny;
 use serde_saphyr::{Budget, Options};
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AquaRegistry {
 	packages: Vec<AquaPackage>,
 	#[serde(skip)]
@@ -47,7 +46,6 @@ impl AquaRegistry {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AquaPackage {
 	pub(crate) r#type: AquaPackageType,
 	pub(crate) name: Option<String>,
@@ -133,6 +131,7 @@ fn _non_empty(field: &Option<String>) -> Option<&str> {
 	field.as_deref().filter(|value| !value.is_empty())
 }
 
+// an unknown value only fails the package that uses it, so a newer registry still parses
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AquaPackageType {
@@ -146,16 +145,16 @@ pub(crate) enum AquaPackageType {
 	GoBuild,
 	GoInstall,
 	Http,
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaAlias {
 	pub(crate) name: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaFile {
 	pub(crate) name: String,
 	pub(crate) src: Option<String>,
@@ -165,7 +164,6 @@ pub(crate) struct AquaFile {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaVar {
 	pub(crate) name: String,
 	pub(crate) required: Option<bool>,
@@ -173,14 +171,12 @@ pub(crate) struct AquaVar {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaFormatOverride {
 	pub(crate) goos: String,
 	pub(crate) format: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaOverride {
 	pub(crate) goos: Option<String>,
 	pub(crate) goarch: Option<String>,
@@ -219,14 +215,12 @@ pub(crate) struct AquaOverride {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaVariant {
 	pub(crate) key: String,
 	pub(crate) value: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaChecksum {
 	pub(crate) r#type: Option<AquaChecksumType>,
 	pub(crate) asset: Option<String>,
@@ -252,6 +246,8 @@ pub(crate) enum AquaChecksumType {
 	GithubRelease,
 	GitlabRelease,
 	Http,
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,6 +255,8 @@ pub(crate) enum AquaChecksumType {
 pub(crate) enum AquaChecksumFileFormat {
 	Raw,
 	Regexp,
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,17 +266,17 @@ pub(crate) enum AquaChecksumAlgorithm {
 	Sha1,
 	Sha256,
 	Sha512,
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaChecksumPattern {
 	pub(crate) checksum: String,
 	pub(crate) file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AquaVersionOverride {
 	pub(crate) r#type: Option<AquaPackageType>,
 	pub(crate) host: Option<String>,
@@ -331,6 +329,8 @@ pub(crate) struct AquaVersionOverride {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AquaVersionSource {
 	GithubTag,
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Debug)]
