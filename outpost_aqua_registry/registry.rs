@@ -112,25 +112,24 @@ impl AquaPackage {
 			return Some(name.to_owned());
 		}
 		let (repo_owner, repo_name) = (_empty_as_none(self.repo_owner.as_deref())?, _empty_as_none(self.repo_name.as_deref())?);
-		Some(match self._host() {
+		Some(match _host(self.r#type, _empty_as_none(self.host.as_deref())) {
 			Some(host) => format!("{host}/{repo_owner}/{repo_name}"),
 			None => format!("{repo_owner}/{repo_name}"),
 		})
-	}
-
-	// return the forge instance that hosts the package, or none for any other package type
-	fn _host(&self) -> Option<&str> {
-		match self.r#type {
-			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => _empty_as_none(self.host.as_deref()),
-			AquaPackageType::GitlabRelease => _empty_as_none(self.host.as_deref()).or(Some("gitlab.com")),
-			_ => None,
-		}
 	}
 }
 
 // aqua treats an empty string field as unset
 pub(crate) fn _empty_as_none<'a>(value: impl Into<Option<&'a str>>) -> Option<&'a str> {
 	value.into().filter(|value| !value.is_empty())
+}
+
+pub(crate) fn _host(r#type: AquaPackageType, host: Option<&str>) -> Option<&str> {
+	match r#type {
+		AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => host,
+		AquaPackageType::GitlabRelease => host.or(Some("gitlab.com")),
+		_ => None,
+	}
 }
 
 // an unknown value only fails the package that uses it, so a newer registry still parses

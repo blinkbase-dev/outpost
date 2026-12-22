@@ -9,6 +9,7 @@ use url::Url;
 use crate::expr::{AquaExpr, AquaExprEnv, AquaExprError};
 use crate::registry::{
 	_empty_as_none,
+	_host,
 	AquaChecksum,
 	AquaChecksumAlgorithm,
 	AquaChecksumFileFormat,
@@ -35,13 +36,9 @@ impl AquaPackage {
 		};
 		match package.r#type {
 			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease => {
-				let host = match package.r#type {
-					AquaPackageType::GitlabRelease => package.host.unwrap_or("gitlab.com"),
-					_ => package.host.ok_or(AquaPackageError::MissingField("host"))?,
-				};
 				return Ok(Some(AquaVersionOrigin::ForgeRelease {
 					r#type: package.r#type,
-					host,
+					host: _host(package.r#type, package.host).ok_or(AquaPackageError::MissingField("host"))?,
 					owner: package.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?,
 					repo: package.repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?,
 				}));
@@ -741,15 +738,13 @@ impl<'a> AquaEffectivePackage<'a> {
 	fn _release_url(&self, r#type: AquaPackageType, version: &str, asset: &str) -> Result<Url, AquaPackageError> {
 		let repo_owner = self.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?;
 		let repo_name = self.repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?;
+		let host = _host(r#type, self.host).ok_or(AquaPackageError::MissingField("host"));
 		match r#type {
-			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => {
-				let host = self.host.ok_or(AquaPackageError::MissingField("host"))?;
-				_url(host, [repo_owner, repo_name, "releases", "download", version, asset])
-			}
+			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease => _url(host?, [repo_owner, repo_name, "releases", "download", version, asset]),
 			// a gitlab namespace and asset may hold slashes that are part of the path
 			AquaPackageType::GitlabRelease => {
 				let segments = repo_owner.split('/').chain([repo_name, "-", "releases", version, "downloads"]);
-				_url(self.host.unwrap_or("gitlab.com"), segments.chain(asset.split('/')))
+				_url(host?, segments.chain(asset.split('/')))
 			}
 			// a github tag and asset may hold slashes that are part of the path
 			AquaPackageType::GithubRelease => {
