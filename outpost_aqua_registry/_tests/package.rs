@@ -224,6 +224,36 @@ mod asset {
 	}
 
 	#[test]
+	fn applies_type_overrides() {
+		// the first type drops the field that the second type needs
+		let cases = [
+			("gitlab_release", "http", "url"),
+			("github_archive", "github_release", "asset"),
+			("github_content", "github_release", "asset"),
+			("github_release", "http", "url"),
+			("http", "github_content", "path"),
+		];
+		for (version_type, platform_type, field) in cases {
+			let package = formatdoc! {r#"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: a
+			url: https://h.io/a
+			path: a
+			overrides:
+			  - type: {platform_type}
+			version_constraint: "false"
+			version_overrides:
+			  - type: {version_type}
+			    version_constraint: "true"
+			"#};
+			let error = _asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap_err();
+			assert_eq!(error.to_string(), format!("the package has no {field}"), "{package}");
+		}
+	}
+
+	#[test]
 	fn applies_supported_envs() {
 		let cases = [
 			("[all]", AquaOs::Linux, AquaArch::Amd64, true),
@@ -410,6 +440,28 @@ mod version {
 	}
 
 	#[test]
+	fn accepts_versions_restored_by_override() {
+		let (os, arch) = (AquaOs::Linux, AquaArch::Amd64);
+		let platform = AquaPlatform { os, arch, variants: &[] };
+		for (field, expected) in [("", false), ("no_asset: false", true)] {
+			let registry = registry(&formatdoc! {r#"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: a
+			version_constraint: "false"
+			version_overrides:
+			  - version_constraint: "true"
+			    {field}
+			no_asset: true
+			"#});
+			let package = registry.package("alias").unwrap();
+			assert_eq!(package.accepts_version("v1").unwrap(), expected, "{field}");
+			assert_eq!(package.asset("v1", &platform, &BTreeMap::new()).is_ok(), expected, "{field}");
+		}
+	}
+
+	#[test]
 	fn locates_origins() {
 		let forge = |r#type, host| AquaVersionOrigin::ForgeRelease {
 			r#type,
@@ -451,6 +503,7 @@ mod version {
 	fn locates_origins_by_override() {
 		let registry = registry(indoc! {r#"
 		type: github_release
+		host: h.io
 		repo_owner: o
 		repo_name: r
 		version_constraint: semver(">=3.0.0")
@@ -472,8 +525,8 @@ mod version {
 			repo: "r",
 		};
 		let cases = [
-			(None, github), // without a current version no override applies
-			(Some("v0.9.0"), gitlab),
+			(None, github),           // without a current version no override applies
+			(Some("v0.9.0"), gitlab), // switching type drops the host of the package
 			(Some("v1.0.0"), AquaVersionOrigin::GithubRelease { owner: "a", repo: "b" }),
 			(Some("v2.0.0"), AquaVersionOrigin::GithubTag { owner: "o", repo: "r" }),
 			(Some("v3.0.0"), github),
