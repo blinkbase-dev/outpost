@@ -5,13 +5,13 @@ use std::{fmt, mem};
 use regex::{Regex, regex};
 
 // the subset of go text/template and sprig that the registry uses, anything else fails
-pub(crate) struct AquaTemplate {
+pub struct AquaTemplate {
 	source: String,
 	nodes: Vec<Node>,
 }
 
 impl AquaTemplate {
-	pub(crate) fn parse(source: &str) -> Result<Self, AquaTemplateError> {
+	pub fn parse(source: &str) -> Result<Self, AquaTemplateError> {
 		let nodes = Parser::new(source).parse().map_err(|message| AquaTemplateError::Parse {
 			template: source.to_owned(),
 			message,
@@ -22,7 +22,7 @@ impl AquaTemplate {
 		})
 	}
 
-	pub(crate) fn render(&self, input: &AquaTemplateInput) -> Result<String, AquaTemplateError> {
+	pub fn render(&self, input: &AquaTemplateInput) -> Result<String, AquaTemplateError> {
 		let mut output = String::new();
 		for node in &self.nodes {
 			node.write(input, &mut output).map_err(|message| AquaTemplateError::Render {
@@ -35,19 +35,19 @@ impl AquaTemplate {
 }
 
 #[derive(Default)]
-pub(crate) struct AquaTemplateInput<'a> {
-	pub(crate) version: Option<&'a str>,
-	pub(crate) semver: Option<&'a str>,
-	pub(crate) goos: Option<&'a str>,
-	pub(crate) goarch: Option<&'a str>,
-	pub(crate) os: Option<&'a str>,
-	pub(crate) arch: Option<&'a str>,
-	pub(crate) format: Option<&'a str>,
-	pub(crate) file_name: Option<&'a str>,
-	pub(crate) asset: Option<&'a str>,
-	pub(crate) asset_without_ext: Option<&'a str>,
-	pub(crate) asset_url: Option<&'a str>,
-	pub(crate) vars: Option<&'a BTreeMap<String, String>>,
+pub struct AquaTemplateInput<'a> {
+	pub version: Option<&'a str>,
+	pub semver: Option<&'a str>,
+	pub goos: Option<&'a str>,
+	pub goarch: Option<&'a str>,
+	pub os: Option<&'a str>,
+	pub arch: Option<&'a str>,
+	pub format: Option<&'a str>,
+	pub file_name: Option<&'a str>,
+	pub asset: Option<&'a str>,
+	pub asset_without_ext: Option<&'a str>,
+	pub asset_url: Option<&'a str>,
+	pub vars: Option<&'a BTreeMap<String, String>>,
 }
 
 impl<'a> AquaTemplateInput<'a> {
@@ -210,11 +210,15 @@ impl<'a> Lexer<'a> {
 			self.position += 1;
 		}
 		let digits = self.take_while(|c| c.is_ascii_digit());
+		// a - without digits is a trim marker missing its space, as in {{-.OS}} or {{.OS-}}
+		if digits.is_empty() {
+			return Err("unexpected '-', a trim marker needs a space as in {{- or -}}".to_owned());
+		}
 		let text = &self.source[start..self.position];
 		let next = self.source[self.position..].chars().next();
 		// only plain decimal ints, go also reads octal 010, 0x/0o/0b prefixes, 1_000, floats, 'a' and 1i
 		// the registry uses none of them, so they fail rather than render a different number than aqua
-		if digits.is_empty() || (digits.len() > 1 && digits.starts_with('0')) || next.is_some_and(|c| c == '.' || _is_identifier(c)) {
+		if (digits.len() > 1 && digits.starts_with('0')) || next.is_some_and(|c| c == '.' || _is_identifier(c)) {
 			return Err(format!("number '{text}' is not supported"));
 		}
 		text.parse().map(TokenKind::Int).map_err(|_| format!("number '{text}' is out of range"))
@@ -878,7 +882,7 @@ fn _is_separator(c: char) -> bool {
 }
 
 #[derive(Debug)]
-pub(crate) enum AquaTemplateError {
+pub enum AquaTemplateError {
 	Parse { template: String, message: String },
 	Render { template: String, message: String },
 }

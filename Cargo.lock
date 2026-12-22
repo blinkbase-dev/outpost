@@ -1225,6 +1225,7 @@ dependencies = [
 name = "outpost_aqua_registry"
 version = "0.0.0"
 dependencies = [
+ "indoc",
  "percent-encoding",
  "regex",
  "serde",

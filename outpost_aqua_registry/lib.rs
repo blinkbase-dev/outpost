@@ -16,3 +16,4 @@ pub use package::{
 	AquaVersionOrigin,
 };
 pub use registry::{AquaChecksumAlgorithm, AquaChecksumFileFormat, AquaChecksumPattern, AquaPackage, AquaPackageType, AquaRegistry, AquaRegistryError};
+pub use template::{AquaTemplate, AquaTemplateError, AquaTemplateInput};
