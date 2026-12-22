@@ -1,7 +1,18 @@
 use std::collections::BTreeMap;
 
 use indoc::{formatdoc, indoc};
-use outpost_aqua_registry::{AquaArch, AquaAsset, AquaFormat, AquaOs, AquaPackageError, AquaPackageType, AquaPlatform, AquaRegistry, AquaVersionOrigin};
+use outpost_aqua_registry::{
+	AquaArch,
+	AquaAsset,
+	AquaAssetChecksum,
+	AquaFormat,
+	AquaOs,
+	AquaPackageError,
+	AquaPackageType,
+	AquaPlatform,
+	AquaRegistry,
+	AquaVersionOrigin,
+};
 
 use crate::_fixtures::registry;
 
@@ -515,6 +526,203 @@ mod version {
 			let registry = registry(&package);
 			let error = registry.package("alias").unwrap().version_origin(None).unwrap_err();
 			assert_eq!(error.to_string(), expected, "{package}");
+		}
+	}
+}
+
+mod checksum {
+	use super::*;
+
+	fn _checksum(package: &str) -> Result<Option<AquaAssetChecksum>, AquaPackageError> {
+		let (os, arch) = (AquaOs::Linux, AquaArch::Amd64);
+		let platform = AquaPlatform { os, arch, variants: &[] };
+		let asset = registry(package).package("alias").unwrap().asset("v1", &platform, &BTreeMap::new())?;
+		Ok(asset.unwrap().checksum)
+	}
+
+	#[test]
+	fn locates_checksums() {
+		#[rustfmt::skip]
+		let cases = [
+			("github_release", "forgejo_release", "asset: sums", "h.io/o/r/releases/download/v1/sums"),
+			("github_release", "gitea_release", "asset: sums", "h.io/o/r/releases/download/v1/sums"),
+			("github_release", "gitlab_release", "asset: sums", "h.io/o/r/-/releases/v1/downloads/sums"),
+			("github_release", "github_release", "asset: sums", "github.com/o/r/releases/download/v1/sums"),
+			("github_release", "github_release", r#"asset: "{{.Asset}}.sha256""#, "github.com/o/r/releases/download/v1/r.zip.sha256"),
+			("github_release", "http", "url: https://h.io/{{.Version}}", "h.io/v1"),
+			// an http package can have its checksums on a release
+			("http", "github_release", "asset: sums", "github.com/o/r/releases/download/v1/sums"),
+			("http", "http", r#"url: "{{.AssetURL}}.sha256""#, "h.io/r.zip.sha256"),
+		];
+		for (package_type, checksum_type, field, url) in cases {
+			let package = formatdoc! {"
+			type: {package_type}
+			host: h.io
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			url: https://h.io/r.zip
+			checksum:
+			  type: {checksum_type}
+			  {field}
+			  algorithm: sha256
+			"};
+			let checksum = _checksum(&package).unwrap().unwrap();
+			assert_eq!(checksum.url.as_str(), format!("https://{url}"), "{package}");
+		}
+		for field in ["", "checksum: {enabled: false}"] {
+			let package = formatdoc! {"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			{field}
+			"};
+			assert!(_checksum(&package).unwrap().is_none(), "{package}");
+		}
+	}
+
+	#[test]
+	fn applies_checksum_replacements() {
+		let cases = [
+			("", "Linux_x86_64"),
+			("replacements: {linux: lin}", "lin_x86_64"), // the other replacements of the package still apply
+			("replacements: {}", "linux_amd64"),          // an empty map clears the ones of the package
+		];
+		for (field, name) in cases {
+			let package = formatdoc! {"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			replacements:
+			  amd64: x86_64
+			  linux: Linux
+			checksum:
+			  type: github_release
+			  asset: '{{{{.OS}}}}_{{{{.Arch}}}}'
+			  algorithm: sha256
+			  {field}
+			"};
+			let checksum = _checksum(&package).unwrap().unwrap();
+			let url = format!("https://github.com/o/r/releases/download/v1/{name}");
+			assert_eq!(checksum.url.as_str(), url, "{package}");
+		}
+	}
+
+	#[test]
+	fn finds_checksums() {
+		let (a, b) = ("a".repeat(32), "b".repeat(32));
+		#[rustfmt::skip]
+		let cases = [
+			("", "", format!("{a}\n"), "r.zip"),
+			("", "", format!("{b}  r.tar.gz\n{a}  r.zip\n"), "r.zip"),
+			("", "", format!("{b}\tr.tar.gz\n{a}\tr.zip\n"), "r.zip"),
+			("", "", format!("{b} *r.tar.gz\n{a} *r.zip\n"), "r.zip"), // a star marks a file read in binary mode
+			("", "", format!("{b}  dist/r.tar.gz\n{a}  dist/r.zip\n"), "r.zip"),
+			("", "", format!("{b}  dist/r.zip\n{a}  r.zip\n"), "r.zip"), // the exact name takes precedence over a path
+			("", "", format!("{b}  r.tar.gz\n{a}  r.zip\n"), "bin/r.zip"), // an asset in a directory is listed by its file name
+			("raw", "", format!("{a}\n"), "r.zip"),
+			("regexp", r"{checksum: ^MD5 = (.*)$}", format!("MD5 = \nMD5 = {a}\nMD5 = {b}\n"), "r.zip"), // the first match that is not empty
+			("regexp", r"{checksum: (\w+)$, file: \((.+)\)}", format!("MD5 (r.tar.gz) = {b}\nMD5 (r.zip) = {a}\n"), "r.zip"),
+		];
+		for (file_format, pattern, content, asset) in cases {
+			let package = formatdoc! {"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			checksum:
+			  type: github_release
+			  asset: sums
+			  file_format: {file_format}
+			  algorithm: md5
+			  pattern: {pattern}
+			"};
+			let checksum = _checksum(&package).unwrap().unwrap();
+			assert_eq!(checksum.find(&content, asset).unwrap(), a, "{asset}\n{content}\n{package}");
+		}
+	}
+
+	#[test]
+	fn finds_checksums_by_algorithm() {
+		for (algorithm, length) in [("md5", 32), ("sha1", 40), ("sha256", 64), ("sha512", 128)] {
+			let package = formatdoc! {"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			checksum:
+			  type: github_release
+			  asset: sums
+			  algorithm: {algorithm}
+			"};
+			let checksum = _checksum(&package).unwrap().unwrap();
+			// an uppercase checksum is returned in lowercase
+			assert_eq!(checksum.find(&"A".repeat(length), "r.zip").unwrap(), "a".repeat(length), "{algorithm}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_checksums() {
+		#[rustfmt::skip]
+		let cases = [
+			("{asset: sums, algorithm: md5}", "the package has no checksum type"),
+			("{type: new, asset: sums, algorithm: md5}", "the checksum type is not supported"), // a newer registry can add values
+			("{type: github_release, algorithm: md5}", "the package has no checksum asset"),
+			("{type: http, algorithm: md5}", "the package has no checksum url"),
+			("{type: http, url: r, algorithm: md5}", "the url 'r' is not valid"),
+			("{type: github_release, asset: sums, file_format: new, algorithm: md5}", "the checksum file format is unknown"),
+			("{type: github_release, asset: sums}", "the package has no checksum algorithm"),
+			("{type: github_release, asset: sums, algorithm: new}", "the checksum algorithm is not supported"),
+			("{type: github_release, asset: sums, file_format: regexp, algorithm: md5}", "the checksum has no pattern"),
+		];
+		for (checksum, expected) in cases {
+			let package = formatdoc! {"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			checksum: {checksum}
+			"};
+			assert_eq!(_checksum(&package).unwrap_err().to_string(), expected, "{package}");
+		}
+	}
+
+	#[test]
+	fn rejects_invalid_checksum_files() {
+		let (a, z) = ("a".repeat(32), "z".repeat(32));
+		let not_found = "the checksum file has no checksum for the asset 'r.zip'";
+		let not_hex = format!("the checksum '{z}' is not a hex digest of the algorithm's length");
+		let invalid_pattern = "the checksum pattern is not valid:\n";
+		#[rustfmt::skip]
+		let cases = [
+			("", "", String::new(), not_found),
+			("", "", format!("{a}  r.tar.gz\n"), not_found),
+			("", "", format!("{a}  x/r.zip\n{a}  y/r.zip\n"), not_found), // a path only matches when no other path ends in the same file name
+			("", "", "aa".to_owned(), "the checksum 'aa' is not a hex digest of the algorithm's length"),
+			("", "", z, &not_hex),
+			("regexp", "{checksum: ^MD5 = (.*)$}", a.clone(), not_found),
+			("regexp", "{checksum: (}", a.clone(), invalid_pattern),
+			("regexp", "{checksum: (.*), file: (}", a, invalid_pattern),
+		];
+		for (file_format, pattern, content, expected) in cases {
+			let package = formatdoc! {"
+			type: github_release
+			repo_owner: o
+			repo_name: r
+			asset: r.zip
+			checksum:
+			  type: github_release
+			  asset: sums
+			  file_format: {file_format}
+			  algorithm: md5
+			  pattern: {pattern}
+			"};
+			let checksum = _checksum(&package).unwrap().unwrap();
+			let message = checksum.find(&content, "r.zip").unwrap_err().to_string();
+			// the pattern error appends the regex crate's own multi line message
+			assert!(message.starts_with(expected), "{message}\n{content}\n{package}");
 		}
 	}
 }
