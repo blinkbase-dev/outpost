@@ -178,9 +178,10 @@ pub(crate) struct AquaAlias {
 pub(crate) struct AquaFile {
 	pub(crate) name: String,
 	pub(crate) src: Option<String>,
-	pub(crate) dir: Option<String>,
 	pub(crate) link: Option<String>,
 	pub(crate) hard: Option<bool>,
+	#[serde(default, rename = "dir")]
+	_dir: IgnoredAny,
 }
 
 #[derive(Debug, Deserialize)]
