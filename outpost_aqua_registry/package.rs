@@ -149,6 +149,7 @@ pub struct AquaAsset {
 	pub format: AquaFormat,
 	pub files: Vec<AquaAssetFile>,
 	pub checksum: Option<AquaAssetChecksum>,
+	pub private: bool,
 }
 
 #[derive(Debug)]
@@ -275,6 +276,7 @@ struct AquaEffectivePackage<'a> {
 	complete_windows_ext: Option<bool>,
 	windows_ext: Option<&'a str>,
 	checksum: Option<&'a AquaChecksum>,
+	private: bool,
 	no_asset: bool,
 	error_message: Option<&'a str>,
 }
@@ -306,6 +308,7 @@ impl<'a> AquaEffectivePackage<'a> {
 			complete_windows_ext: package.complete_windows_ext,
 			windows_ext: _empty_as_none(package.windows_ext.as_deref()),
 			checksum: package.checksum.as_ref(),
+			private: package.private.unwrap_or_default(),
 			no_asset: package.no_asset.unwrap_or_default(),
 			error_message: None,
 		}
@@ -462,6 +465,7 @@ impl<'a> AquaEffectivePackage<'a> {
 			format,
 			files,
 			checksum,
+			private: self.private,
 		})
 	}
 
@@ -471,7 +475,14 @@ impl<'a> AquaEffectivePackage<'a> {
 			self.host = None;
 		}
 		match r#type {
-			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease | AquaPackageType::GithubRelease => {
+			// forge types do not support private, so an override that switches to one drops the flag
+			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease => {
+				self.url = None;
+				self.path = None;
+				self.go_version_path = None;
+				self.private = false;
+			}
+			AquaPackageType::GithubRelease => {
 				self.url = None;
 				self.path = None;
 				self.go_version_path = None;
