@@ -1,12 +1,17 @@
 use std::collections::BTreeMap;
 
 use indoc::{formatdoc, indoc};
-use outpost_aqua_registry::{AquaArch, AquaFormat, AquaOs, AquaPackageType, AquaPlatform, AquaRegistry, AquaVersionOrigin};
+use outpost_aqua_registry::{AquaArch, AquaAsset, AquaFormat, AquaOs, AquaPackageError, AquaPackageType, AquaPlatform, AquaRegistry, AquaVersionOrigin};
 
-use crate::_fixtures::{asset, registry};
+use crate::_fixtures::registry;
 
 mod asset {
 	use super::*;
+
+	fn _asset(package: &str, version: &str, os: AquaOs, arch: AquaArch) -> Result<Option<AquaAsset>, AquaPackageError> {
+		let platform = AquaPlatform { os, arch, variants: &[] };
+		registry(package).package("alias").unwrap().asset(version, &platform, &BTreeMap::new())
+	}
 
 	#[test]
 	fn locates_assets() {
@@ -28,7 +33,7 @@ mod asset {
 			repo_name: r
 			{field}
 			"};
-			let asset = asset(&package, "cli/v1", AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
+			let asset = _asset(&package, "cli/v1", AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
 			assert_eq!(asset.url.as_str(), format!("https://{url}"), "{package}");
 			assert_eq!(asset.name, name, "{package}");
 		}
@@ -61,7 +66,7 @@ mod asset {
 			asset: {asset_name}
 			files: {files}
 			"};
-			let asset = asset(&package, "v1", os, AquaArch::Amd64).unwrap().unwrap();
+			let asset = _asset(&package, "v1", os, AquaArch::Amd64).unwrap().unwrap();
 			let files: Vec<_> = asset
 				.files
 				.iter()
@@ -91,7 +96,7 @@ mod asset {
 			asset: {asset_name}
 			format: {format:?}
 			"};
-			let asset = asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
+			let asset = _asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
 			assert_eq!(asset.format, expected, "{package}");
 		}
 	}
@@ -121,7 +126,7 @@ mod asset {
 			format: {format:?}
 			{field}
 			"};
-			let asset = asset(&package, "v1.2.3", os, AquaArch::Amd64).unwrap().unwrap();
+			let asset = _asset(&package, "v1.2.3", os, AquaArch::Amd64).unwrap().unwrap();
 			assert_eq!(asset.name, expected, "{os:?}\n{package}");
 		}
 	}
@@ -156,7 +161,7 @@ mod asset {
 			("cli-1.0.0", "github.com/o/r/releases/download/cli-1.0.0/1.0.0"),
 		];
 		for (version, url) in cases {
-			let asset = asset(package, version, AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
+			let asset = _asset(package, version, AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
 			assert_eq!(asset.url.as_str(), format!("https://{url}"), "{version}");
 		}
 	}
@@ -226,7 +231,7 @@ mod asset {
 			asset: a
 			supported_envs: {envs}
 			"};
-			let asset = asset(&package, "v1", os, arch).unwrap();
+			let asset = _asset(&package, "v1", os, arch).unwrap();
 			assert_eq!(asset.is_some(), expected, "{envs} {os:?} {arch:?}");
 		}
 	}
@@ -251,7 +256,7 @@ mod asset {
 			supported_envs: [amd64]
 			{field}
 			"};
-			let asset = asset(&package, "v1", os, AquaArch::Arm64).unwrap();
+			let asset = _asset(&package, "v1", os, AquaArch::Arm64).unwrap();
 			assert_eq!(asset.map(|asset| asset.name).as_deref(), expected, "{field} {os:?}");
 		}
 	}
@@ -319,7 +324,7 @@ mod asset {
 			asset: {asset_name:?}
 			{field}
 			"};
-			let error = asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap_err();
+			let error = _asset(&package, "v1", AquaOs::Linux, AquaArch::Amd64).unwrap_err();
 			assert_eq!(error.to_string(), expected, "{package}");
 		}
 	}
