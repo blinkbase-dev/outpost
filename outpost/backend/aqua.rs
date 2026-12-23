@@ -370,7 +370,7 @@ impl AquaClient {
 		let release = self.github.latest_release(REGISTRY_REPO).await?;
 		let release: GithubRelease = serde_json::from_str(&release).map_err(GithubError::from)?;
 		let path = self.resolutions_dir.join(format!("aqua_registry_{}.yaml", tag_component(&release.tag_name)));
-		if let Ok(registry) = std::fs::read_to_string(&path) {
+		if let Ok(registry) = tokio::fs::read_to_string(&path).await {
 			return Ok(registry);
 		}
 		let registry = self._download_registry(&release.tag_name).await?;
