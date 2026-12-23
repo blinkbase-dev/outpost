@@ -35,6 +35,8 @@ wiremock = "=0.6.5"
 zip = { version = "=9.5.0", default-features = false, features = ["deflate-flate2"] }
 zstd = { version = "=0.14.5", default-features = false }
 
+outpost_aqua_registry = { path = "outpost_aqua_registry" }
+
 [profile.release]
 strip = "symbols"
 lto = "fat"

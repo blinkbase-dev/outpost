@@ -1201,6 +1201,7 @@ dependencies = [
  "indexmap",
  "indoc",
  "liblzma",
+ "outpost_aqua_registry",
  "percent-encoding",
  "rayon",
  "regex",

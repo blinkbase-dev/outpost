@@ -5,11 +5,11 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
-use super::catalog::PinnedInstalls;
+use super::catalog::Catalog;
 use super::lock::{LockedTool, PypiLock};
 use super::tool_request::{RequestedTool, ToolRequest};
-use crate::backend::pypi;
-use crate::config::state::{GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PypiShim, PythonShim, RustShim, ShimEntry, State, StateError};
+use crate::backend::{aqua, pypi};
+use crate::config::state::{AquaShim, GithubShim, IndexedBinaries, JavaShim, NodeShim, NpmShim, PypiShim, PythonShim, RustShim, ShimEntry, State, StateError};
 use crate::tools::candidates;
 
 #[cfg(windows)]
@@ -27,14 +27,9 @@ use unix_import::*;
 #[cfg(windows)]
 use windows_import::*;
 
-pub(crate) fn index_binaries_at(
-	state: &mut State,
-	tools_dir: &Path,
-	pinned_installs: &PinnedInstalls<'_>,
-	install_paths: Option<&[PathBuf]>,
-) -> Result<(), ShimError> {
-	let installs: Vec<_> = pinned_installs.iter().collect();
-	let mut selected_indices = BTreeSet::new();
+pub(crate) fn index_binaries_at(state: &mut State, tools_dir: &Path, catalog: &Catalog<'_>, install_paths: Option<&[PathBuf]>) -> Result<(), ShimError> {
+	let installs: Vec<_> = catalog.pinned_installs().iter().collect();
+	let mut indices = BTreeSet::new();
 	let mut indices_by_path = HashMap::new();
 	let mut options = Vec::new();
 	let mut search_paths = Vec::new();
@@ -50,7 +45,7 @@ pub(crate) fn index_binaries_at(
 			.get(*install_path)
 			.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.expose != indexed.expose);
 		if changed {
-			selected_indices.insert(index);
+			indices.insert(index);
 		}
 		options.push(indexed);
 		search_paths.push(paths);
@@ -58,15 +53,20 @@ pub(crate) fn index_binaries_at(
 	}
 	// index the given installs or every install when none are given
 	match install_paths {
-		Some(install_paths) => selected_indices.extend(install_paths.iter().filter_map(|install_path| indices_by_path.get(install_path).copied())),
-		None => selected_indices.extend(0..installs.len()),
+		Some(install_paths) => indices.extend(install_paths.iter().filter_map(|install_path| indices_by_path.get(install_path).copied())),
+		None => indices.extend(0..installs.len()),
 	}
 	let mut walks = Vec::new();
-	for &index in &selected_indices {
-		walks.push((installs[index].0.as_path(), std::mem::take(&mut search_paths[index])));
+	for &index in &indices {
+		let (install_path, pinned) = installs[index];
+		let paths = match pinned.locks.first() {
+			Some((_, LockedTool::Aqua(_))) => Vec::new(), // the lock lists the files, so there is nothing to search
+			_ => std::mem::take(&mut search_paths[index]),
+		};
+		walks.push((install_path.as_path(), paths));
 	}
 	let found = candidates::find_binaries_by_tool(tools_dir, &walks)?;
-	for (&index, binaries) in selected_indices.iter().zip(found) {
+	for (&index, binaries) in indices.iter().zip(found) {
 		// a missing install directory has nothing to index
 		let Some(mut binaries) = binaries else {
 			continue;
@@ -74,6 +74,15 @@ pub(crate) fn index_binaries_at(
 		let (install_path, pinned) = installs[index];
 		let expose = &expose_patterns[index];
 		match pinned.locks.first() {
+			Some((_, LockedTool::Aqua(lock))) => {
+				let files = aqua::tool_binaries(lock, catalog.target());
+				let mut commands: Vec<PathBuf> = files.keys().cloned().collect();
+				// patterns match command names such as gh, not file paths such as bin/gh
+				if let Some(patterns) = expose {
+					_expose_binaries(patterns, &mut commands)?;
+				}
+				binaries = commands.iter().map(|command| files[command].clone()).collect();
+			}
 			Some((_, LockedTool::Github(_))) => {
 				// a missing list keeps every binary and an empty list keeps none
 				if let Some(patterns) = expose {
@@ -112,6 +121,7 @@ fn _expose_patterns<'a>(requests: impl IntoIterator<Item = &'a ToolRequest>) -> 
 	let mut patterns = Vec::new();
 	for request in requests {
 		let expose = match &request.tool {
+			RequestedTool::Aqua(req) => &req.expose,
 			RequestedTool::Github(req) => &req.expose,
 			RequestedTool::Pypi(req) => &req.expose,
 			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Rust(_) => continue,
@@ -179,8 +189,8 @@ fn _expose_pypi_binaries(lock: &PypiLock, install_dir: &Path, packages: &[(&Tool
 	Ok(())
 }
 
-pub(crate) fn index_shims(state: &mut State, pinned_installs: &PinnedInstalls<'_>) -> Result<(), ShimError> {
-	let index = _index_shims(state, pinned_installs)?;
+pub(crate) fn index_shims(state: &mut State, catalog: &Catalog<'_>) -> Result<(), ShimError> {
+	let index = _index_shims(state, catalog)?;
 	state.shims = index.shims;
 	if index.conflicts.is_empty() {
 		Ok(())
@@ -279,10 +289,10 @@ struct ShimIndex {
 }
 
 // a shim name comes from a binary name and must be unique across tools
-fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<ShimIndex, ShimError> {
+fn _index_shims(state: &State, catalog: &Catalog<'_>) -> Result<ShimIndex, ShimError> {
 	let mut shims: BTreeMap<String, Vec<ShimEntry>> = BTreeMap::new();
 	let mut conflicts: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-	for (install_path, pinned) in pinned_installs {
+	for (install_path, pinned) in catalog.pinned_installs() {
 		let install_path = install_path.as_path();
 		let Some(IndexedBinaries { binaries, .. }) = state.binaries.get(install_path) else {
 			continue;
@@ -321,6 +331,13 @@ fn _index_shims(state: &State, pinned_installs: &PinnedInstalls<'_>) -> Result<S
 			};
 			for &locked in &locked_tools {
 				match locked {
+					LockedTool::Aqua(lock) => {
+						shims.entry(name.clone()).or_default().push(ShimEntry::Aqua(AquaShim {
+							identity: lock.identity.clone(),
+							install_path: install_path.to_path_buf(),
+							binary: binary.to_path_buf(),
+						}));
+					}
 					LockedTool::Github(lock) => {
 						shims.entry(name.clone()).or_default().push(ShimEntry::Github(GithubShim {
 							identity: lock.identity.clone(),
@@ -404,9 +421,13 @@ fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(Glo
 	for request in requests {
 		let rename_shims = match &request.tool {
 			RequestedTool::Github(req) => req.rename_shims.as_ref(),
-			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Pypi(_) | RequestedTool::Rust(_) => {
-				None
-			}
+			RequestedTool::Aqua(_)
+			| RequestedTool::Java(_)
+			| RequestedTool::Node(_)
+			| RequestedTool::Npm(_)
+			| RequestedTool::Python(_)
+			| RequestedTool::Pypi(_)
+			| RequestedTool::Rust(_) => None,
 		};
 		let Some(rename_shims) = rename_shims else {
 			continue;

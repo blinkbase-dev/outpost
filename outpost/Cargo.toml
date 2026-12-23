@@ -48,5 +48,7 @@ toml_edit.workspace = true
 zip.workspace = true
 zstd.workspace = true
 
+outpost_aqua_registry.workspace = true
+
 [dev-dependencies]
 wiremock.workspace = true

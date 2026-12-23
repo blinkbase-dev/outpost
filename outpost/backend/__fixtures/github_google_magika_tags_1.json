@@ -1,0 +1,422 @@
+[
+	{
+		"name": "v0.5.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/v0.5.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/v0.5.0",
+		"commit": {
+			"sha": "91f617faadfb0201a1b6fa5d2ccceffaab545e0e",
+			"url": "https://api.github.com/repos/google/magika/commits/91f617faadfb0201a1b6fa5d2ccceffaab545e0e"
+		},
+		"node_id": "REF_kwDOKJ_fNbByZWZzL3RhZ3MvdjAuNS4w"
+	},
+	{
+		"name": "rust-v0.2.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.2.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.2.1",
+		"commit": {
+			"sha": "c8d82c861069f9f0b42f3775980fa06e9ee18847",
+			"url": "https://api.github.com/repos/google/magika/commits/c8d82c861069f9f0b42f3775980fa06e9ee18847"
+		},
+		"node_id": "REF_kwDOKJ_fNbVyZWZzL3RhZ3MvcnVzdC12MC4yLjE"
+	},
+	{
+		"name": "rust-v0.2.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.2.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.2.0",
+		"commit": {
+			"sha": "d730f4039e4f6035bc6db5c6beb6921acb06fa01",
+			"url": "https://api.github.com/repos/google/magika/commits/d730f4039e4f6035bc6db5c6beb6921acb06fa01"
+		},
+		"node_id": "REF_kwDOKJ_fNbVyZWZzL3RhZ3MvcnVzdC12MC4yLjA"
+	},
+	{
+		"name": "rust-v0.1.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.1",
+		"commit": {
+			"sha": "8e82c16b38091110ce6a7d71a23eb851e0f56b3f",
+			"url": "https://api.github.com/repos/google/magika/commits/8e82c16b38091110ce6a7d71a23eb851e0f56b3f"
+		},
+		"node_id": "REF_kwDOKJ_fNbVyZWZzL3RhZ3MvcnVzdC12MC4xLjE"
+	},
+	{
+		"name": "rust-v0.1.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0",
+		"commit": {
+			"sha": "77f5b022eabea34bedfc7edade4cc18b58260798",
+			"url": "https://api.github.com/repos/google/magika/commits/77f5b022eabea34bedfc7edade4cc18b58260798"
+		},
+		"node_id": "REF_kwDOKJ_fNbVyZWZzL3RhZ3MvcnVzdC12MC4xLjA"
+	},
+	{
+		"name": "rust-v0.1.0-rc.5",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0-rc.5",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0-rc.5",
+		"commit": {
+			"sha": "9b322d8cbffd45b9a4a92dac2d6b5af9abc30cc8",
+			"url": "https://api.github.com/repos/google/magika/commits/9b322d8cbffd45b9a4a92dac2d6b5af9abc30cc8"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcnVzdC12MC4xLjAtcmMuNQ"
+	},
+	{
+		"name": "rust-v0.1.0-rc.4",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0-rc.4",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0-rc.4",
+		"commit": {
+			"sha": "101abec47bc77fae9797b24bc535548f47a99928",
+			"url": "https://api.github.com/repos/google/magika/commits/101abec47bc77fae9797b24bc535548f47a99928"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcnVzdC12MC4xLjAtcmMuNA"
+	},
+	{
+		"name": "rust-v0.1.0-rc.3",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0-rc.3",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0-rc.3",
+		"commit": {
+			"sha": "4f535ee2800d26bb6b2b6f980c567347ad3b4d95",
+			"url": "https://api.github.com/repos/google/magika/commits/4f535ee2800d26bb6b2b6f980c567347ad3b4d95"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcnVzdC12MC4xLjAtcmMuMw"
+	},
+	{
+		"name": "rust-v0.1.0-rc.2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0-rc.2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0-rc.2",
+		"commit": {
+			"sha": "eaf009301f7a55f779f4fb21091f4a873dc24f3d",
+			"url": "https://api.github.com/repos/google/magika/commits/eaf009301f7a55f779f4fb21091f4a873dc24f3d"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcnVzdC12MC4xLjAtcmMuMg"
+	},
+	{
+		"name": "rust-v0.1.0-rc.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0-rc.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0-rc.1",
+		"commit": {
+			"sha": "e5a87681fbe90e32fdc979ca1ebc6c0a0656812c",
+			"url": "https://api.github.com/repos/google/magika/commits/e5a87681fbe90e32fdc979ca1ebc6c0a0656812c"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcnVzdC12MC4xLjAtcmMuMQ"
+	},
+	{
+		"name": "rust-v0.1.0-rc.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/rust-v0.1.0-rc.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/rust-v0.1.0-rc.0",
+		"commit": {
+			"sha": "7a8da1128fa283afa51bfef4459153772cb736ed",
+			"url": "https://api.github.com/repos/google/magika/commits/7a8da1128fa283afa51bfef4459153772cb736ed"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcnVzdC12MC4xLjAtcmMuMA"
+	},
+	{
+		"name": "python-v2.0.0rc0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v2.0.0rc0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v2.0.0rc0",
+		"commit": {
+			"sha": "bf5245ff1fc434adddf6d64c82cb20637b421cbc",
+			"url": "https://api.github.com/repos/google/magika/commits/bf5245ff1fc434adddf6d64c82cb20637b421cbc"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcHl0aG9uLXYyLjAuMHJjMA"
+	},
+	{
+		"name": "python-v1.0.3",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v1.0.3",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v1.0.3",
+		"commit": {
+			"sha": "9f225aa480e675af44343b9160f077073ed1b752",
+			"url": "https://api.github.com/repos/google/magika/commits/9f225aa480e675af44343b9160f077073ed1b752"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYxLjAuMw"
+	},
+	{
+		"name": "python-v1.0.2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v1.0.2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v1.0.2",
+		"commit": {
+			"sha": "3058a99046aa643cd56046fc41d9b02b856856eb",
+			"url": "https://api.github.com/repos/google/magika/commits/3058a99046aa643cd56046fc41d9b02b856856eb"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYxLjAuMg"
+	},
+	{
+		"name": "python-v1.0.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v1.0.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v1.0.1",
+		"commit": {
+			"sha": "fb06bb608d9b48ae684e7593ec357dbf7ed0f1b2",
+			"url": "https://api.github.com/repos/google/magika/commits/fb06bb608d9b48ae684e7593ec357dbf7ed0f1b2"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYxLjAuMQ"
+	},
+	{
+		"name": "python-v0.6.3",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.3",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.3",
+		"commit": {
+			"sha": "a04562a9bb5d52c809a4424911ca8d07c0265767",
+			"url": "https://api.github.com/repos/google/magika/commits/a04562a9bb5d52c809a4424911ca8d07c0265767"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMw"
+	},
+	{
+		"name": "python-v0.6.3rc1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.3rc1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.3rc1",
+		"commit": {
+			"sha": "8c5291e92676e777b37c84344e6c77b3596a5cb9",
+			"url": "https://api.github.com/repos/google/magika/commits/8c5291e92676e777b37c84344e6c77b3596a5cb9"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuM3JjMQ"
+	},
+	{
+		"name": "python-v0.6.3rc0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.3rc0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.3rc0",
+		"commit": {
+			"sha": "8732403c87f27a63e105067b5fbd681f5d21f7b1",
+			"url": "https://api.github.com/repos/google/magika/commits/8732403c87f27a63e105067b5fbd681f5d21f7b1"
+		},
+		"node_id": "REF_kwDOKJ_fNbpyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuM3JjMA"
+	},
+	{
+		"name": "python-v0.6.2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.2",
+		"commit": {
+			"sha": "25d7a81e479a786ac47fd2d9a193b4aa9cca3aa8",
+			"url": "https://api.github.com/repos/google/magika/commits/25d7a81e479a786ac47fd2d9a193b4aa9cca3aa8"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMg"
+	},
+	{
+		"name": "python-v0.6.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.1",
+		"commit": {
+			"sha": "ef68f6cba046f2d352863c2952596cd8b2df644e",
+			"url": "https://api.github.com/repos/google/magika/commits/ef68f6cba046f2d352863c2952596cd8b2df644e"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMQ"
+	},
+	{
+		"name": "python-v0.6.1-rc3",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.1-rc3",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.1-rc3",
+		"commit": {
+			"sha": "6c27ca9cdddafb0127c9a73d816ea452457c2059",
+			"url": "https://api.github.com/repos/google/magika/commits/6c27ca9cdddafb0127c9a73d816ea452457c2059"
+		},
+		"node_id": "REF_kwDOKJ_fNbtyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMS1yYzM"
+	},
+	{
+		"name": "python-v0.6.1-rc2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.1-rc2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.1-rc2",
+		"commit": {
+			"sha": "2e1f66d0ae1d434a65b89728a183d37e94ed39b5",
+			"url": "https://api.github.com/repos/google/magika/commits/2e1f66d0ae1d434a65b89728a183d37e94ed39b5"
+		},
+		"node_id": "REF_kwDOKJ_fNbtyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMS1yYzI"
+	},
+	{
+		"name": "python-v0.6.1-rc1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.1-rc1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.1-rc1",
+		"commit": {
+			"sha": "d7ced80c63b979c1d56d9463f6c9ecfc63b49c3e",
+			"url": "https://api.github.com/repos/google/magika/commits/d7ced80c63b979c1d56d9463f6c9ecfc63b49c3e"
+		},
+		"node_id": "REF_kwDOKJ_fNbtyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMS1yYzE"
+	},
+	{
+		"name": "python-v0.6.1-rc0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.1-rc0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.1-rc0",
+		"commit": {
+			"sha": "c928cfdfd41cc3c3caebaca0d1aa3277c8d04da0",
+			"url": "https://api.github.com/repos/google/magika/commits/c928cfdfd41cc3c3caebaca0d1aa3277c8d04da0"
+		},
+		"node_id": "REF_kwDOKJ_fNbtyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMS1yYzA"
+	},
+	{
+		"name": "python-v0.6.0-rc3",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.0-rc3",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.0-rc3",
+		"commit": {
+			"sha": "231ac716e26201add112f52014d8321014e0df24",
+			"url": "https://api.github.com/repos/google/magika/commits/231ac716e26201add112f52014d8321014e0df24"
+		},
+		"node_id": "REF_kwDOKJ_fNbtyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMC1yYzM"
+	},
+	{
+		"name": "python-v0.6.0-rc2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.6.0-rc2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.6.0-rc2",
+		"commit": {
+			"sha": "f1be3a06f20a4a9fcd9f6d06c9d46a5f18eed471",
+			"url": "https://api.github.com/repos/google/magika/commits/f1be3a06f20a4a9fcd9f6d06c9d46a5f18eed471"
+		},
+		"node_id": "REF_kwDOKJ_fNbtyZWZzL3RhZ3MvcHl0aG9uLXYwLjYuMC1yYzI"
+	},
+	{
+		"name": "python-v0.5.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.5.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.5.1",
+		"commit": {
+			"sha": "56342d9560d2a07642f417b06f6749f153cb90c6",
+			"url": "https://api.github.com/repos/google/magika/commits/56342d9560d2a07642f417b06f6749f153cb90c6"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYwLjUuMQ"
+	},
+	{
+		"name": "python-v0.5.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/python-v0.5.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/python-v0.5.0",
+		"commit": {
+			"sha": "91f617faadfb0201a1b6fa5d2ccceffaab545e0e",
+			"url": "https://api.github.com/repos/google/magika/commits/91f617faadfb0201a1b6fa5d2ccceffaab545e0e"
+		},
+		"node_id": "REF_kwDOKJ_fNbdyZWZzL3RhZ3MvcHl0aG9uLXYwLjUuMA"
+	},
+	{
+		"name": "js-v0.3.2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/js-v0.3.2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/js-v0.3.2",
+		"commit": {
+			"sha": "075867380f12f8cd5f6c00511e1a0c5004211ce8",
+			"url": "https://api.github.com/repos/google/magika/commits/075867380f12f8cd5f6c00511e1a0c5004211ce8"
+		},
+		"node_id": "REF_kwDOKJ_fNbNyZWZzL3RhZ3MvanMtdjAuMy4y"
+	},
+	{
+		"name": "js-v0.3.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/js-v0.3.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/js-v0.3.1",
+		"commit": {
+			"sha": "91506709cbe93c59452e75453a3cc797cd238c41",
+			"url": "https://api.github.com/repos/google/magika/commits/91506709cbe93c59452e75453a3cc797cd238c41"
+		},
+		"node_id": "REF_kwDOKJ_fNbNyZWZzL3RhZ3MvanMtdjAuMy4x"
+	},
+	{
+		"name": "js-v0.2.12",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/js-v0.2.12",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/js-v0.2.12",
+		"commit": {
+			"sha": "e7730f8a05c22c2efc8f65bb9343e7b007746c77",
+			"url": "https://api.github.com/repos/google/magika/commits/e7730f8a05c22c2efc8f65bb9343e7b007746c77"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvanMtdjAuMi4xMg"
+	},
+	{
+		"name": "js-v0.2.11",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/js-v0.2.11",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/js-v0.2.11",
+		"commit": {
+			"sha": "354016aff99de20cf4b44af903e415a6b793fd02",
+			"url": "https://api.github.com/repos/google/magika/commits/354016aff99de20cf4b44af903e415a6b793fd02"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvanMtdjAuMi4xMQ"
+	},
+	{
+		"name": "go/v1.0.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/go/v1.0.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/go/v1.0.0",
+		"commit": {
+			"sha": "c5d8a87123edbbc07537aacf8afeed236b2b1822",
+			"url": "https://api.github.com/repos/google/magika/commits/c5d8a87123edbbc07537aacf8afeed236b2b1822"
+		},
+		"node_id": "REF_kwDOKJ_fNbNyZWZzL3RhZ3MvZ28vdjEuMC4w"
+	},
+	{
+		"name": "cli-latest",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli-latest",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli-latest",
+		"commit": {
+			"sha": "5e2f437fb7b7452368c8c1fa9354858f5487a5c4",
+			"url": "https://api.github.com/repos/google/magika/commits/5e2f437fb7b7452368c8c1fa9354858f5487a5c4"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpLWxhdGVzdA"
+	},
+	{
+		"name": "cli/v2.0.0-rc.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v2.0.0-rc.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v2.0.0-rc.1",
+		"commit": {
+			"sha": "f357320aa8e4fd59ea2959b6de62dc25d41f9f5f",
+			"url": "https://api.github.com/repos/google/magika/commits/f357320aa8e4fd59ea2959b6de62dc25d41f9f5f"
+		},
+		"node_id": "REF_kwDOKJ_fNblyZWZzL3RhZ3MvY2xpL3YyLjAuMC1yYy4x"
+	},
+	{
+		"name": "cli/v2.0.0-rc.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v2.0.0-rc.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v2.0.0-rc.0",
+		"commit": {
+			"sha": "40cdf037ef244885f6be4d33a734196784997a01",
+			"url": "https://api.github.com/repos/google/magika/commits/40cdf037ef244885f6be4d33a734196784997a01"
+		},
+		"node_id": "REF_kwDOKJ_fNblyZWZzL3RhZ3MvY2xpL3YyLjAuMC1yYy4w"
+	},
+	{
+		"name": "cli/v1.1.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v1.1.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v1.1.0",
+		"commit": {
+			"sha": "5e2f437fb7b7452368c8c1fa9354858f5487a5c4",
+			"url": "https://api.github.com/repos/google/magika/commits/5e2f437fb7b7452368c8c1fa9354858f5487a5c4"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpL3YxLjEuMA"
+	},
+	{
+		"name": "cli/v1.0.2",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v1.0.2",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v1.0.2",
+		"commit": {
+			"sha": "6236689eee514912453b34b8a61a03dc6f25315c",
+			"url": "https://api.github.com/repos/google/magika/commits/6236689eee514912453b34b8a61a03dc6f25315c"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpL3YxLjAuMg"
+	},
+	{
+		"name": "cli/v1.0.1",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v1.0.1",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v1.0.1",
+		"commit": {
+			"sha": "39dbecae50347921b1b1381af4c2a50a84d03f75",
+			"url": "https://api.github.com/repos/google/magika/commits/39dbecae50347921b1b1381af4c2a50a84d03f75"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpL3YxLjAuMQ"
+	},
+	{
+		"name": "cli/v1.0.0",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v1.0.0",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v1.0.0",
+		"commit": {
+			"sha": "17e6a8d560d23bd9e692ac57f0764fab3c81bd2d",
+			"url": "https://api.github.com/repos/google/magika/commits/17e6a8d560d23bd9e692ac57f0764fab3c81bd2d"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpL3YxLjAuMA"
+	},
+	{
+		"name": "cli/v0.1.4",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v0.1.4",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v0.1.4",
+		"commit": {
+			"sha": "b0e9ba097d357a9b27a323ad1b49685fc039164d",
+			"url": "https://api.github.com/repos/google/magika/commits/b0e9ba097d357a9b27a323ad1b49685fc039164d"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpL3YwLjEuNA"
+	},
+	{
+		"name": "cli/v0.1.3",
+		"zipball_url": "https://api.github.com/repos/google/magika/zipball/refs/tags/cli/v0.1.3",
+		"tarball_url": "https://api.github.com/repos/google/magika/tarball/refs/tags/cli/v0.1.3",
+		"commit": {
+			"sha": "22b64dc5a0497186a4cb723d90472050a8b3e3ae",
+			"url": "https://api.github.com/repos/google/magika/commits/22b64dc5a0497186a4cb723d90472050a8b3e3ae"
+		},
+		"node_id": "REF_kwDOKJ_fNbRyZWZzL3RhZ3MvY2xpL3YwLjEuMw"
+	}
+]

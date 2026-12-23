@@ -9,6 +9,7 @@ use reqwest::Client;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
+use crate::backend::aqua::{AquaBackend, AquaOptions};
 use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
@@ -136,7 +137,7 @@ impl InstallSession {
 				.map(|tool_requests| self.backend_tools.get(&tool_requests[0].lock_path).cloned().unwrap_or_default())
 				.collect();
 			let (list, sink) = _progress_list(&identities);
-			let resolving = resolve_parallel(identities.clone(), backend_tools, envs, &mut cache, self.http.clone(), sink);
+			let resolving = resolve_parallel(identities.clone(), backend_tools, envs, self.http.clone(), &mut cache, &self.data_dir, sink);
 			let resolved = self.runtime.block_on(resolving)?;
 			drop(list);
 			// print after the progress clears so a redraw cannot erase the warning
@@ -199,9 +200,8 @@ impl InstallSession {
 		drop(self.runtime);
 		// index binaries of new installs and rebuild every shim so config changes apply
 		let catalog = Catalog::new(self.target, &self.locks, requests);
-		let pinned_installs = catalog.pinned_installs();
-		shims::index_binaries_at(&mut self.state, &self.tools_dir, pinned_installs, Some(self.installed_paths.as_slice()))?;
-		let index_err = shims::index_shims(&mut self.state, pinned_installs).err();
+		shims::index_binaries_at(&mut self.state, &self.tools_dir, &catalog, Some(self.installed_paths.as_slice()))?;
+		let index_err = shims::index_shims(&mut self.state, &catalog).err();
 		state::register_config(&mut self.state, &self.paths.system, &self.paths.project);
 		state::write(&self.data_dir, &self.state, self.state_text.as_deref())?;
 		let generate_err = shims::generate(&self.state, &self.shims_dir).err();
@@ -288,13 +288,15 @@ async fn resolve_parallel(
 	identities: Vec<Identity>,
 	backend_tools: Vec<BackendTools>,
 	envs: Vec<BTreeMap<String, String>>,
-	cache: &mut ResolutionCache,
 	http: Client,
+	cache: &mut ResolutionCache,
+	data_dir: &Path,
 	progress: ResolveProgressFn,
 ) -> Result<Vec<Result<LockedTool, Error>>, Error> {
 	let mut resolved: Vec<Option<Result<LockedTool, Error>>> = identities.iter().map(|_| None).collect();
 	let semaphore = Arc::new(Semaphore::new(8));
 	let mut handles = Vec::with_capacity(identities.len());
+	let aqua_backend = Arc::new(AquaBackend::new(http.clone(), AquaOptions::from_process(), data_dir));
 	let github_options = Arc::new(GithubOptions::from_process());
 	let java_backend = Arc::new(JavaBackend::new(http.clone(), TemurinOptions::from_process()?));
 	let node_backend = Arc::new(NodeBackend::new(http.clone(), NodeOptions::from_process()?));
@@ -320,6 +322,7 @@ async fn resolve_parallel(
 		}
 		let semaphore = Arc::clone(&semaphore);
 		let http = http.clone();
+		let aqua_backend = Arc::clone(&aqua_backend);
 		let github_options = Arc::clone(&github_options);
 		let java_backend = Arc::clone(&java_backend);
 		let node_backend = Arc::clone(&node_backend);
@@ -336,6 +339,7 @@ async fn resolve_parallel(
 			});
 			let result = match permit {
 				Ok(_permit) => match &identity {
+					Identity::Aqua(identity) => aqua_backend.resolve(identity).await.map(LockedTool::Aqua).map_err(Error::from),
 					Identity::Github(identity) => {
 						let backend = GithubBackend::new(http, github_options.as_ref().clone().with_api_url(identity.api_url.as_ref()));
 						backend.resolve(identity).await.map(LockedTool::Github).map_err(Error::from)
@@ -729,9 +733,17 @@ mod resolve_tests {
 		cache.flush().unwrap();
 		let mut cache = ResolutionCache::load(data_dir.path(), &identities);
 		let (progress, events) = progress_events();
-		let resolved = resolve_parallel(identities, vec![BackendTools::default(); 3], vec![BTreeMap::new(); 3], &mut cache, http(), progress)
-			.await
-			.unwrap();
+		let resolved = resolve_parallel(
+			identities,
+			vec![BackendTools::default(); 3],
+			vec![BTreeMap::new(); 3],
+			http(),
+			&mut cache,
+			data_dir.path(),
+			progress,
+		)
+		.await
+		.unwrap();
 		cache.flush().unwrap();
 		let checksum = |index: usize| {
 			let Ok(LockedTool::Github(lock)) = &resolved[index] else {

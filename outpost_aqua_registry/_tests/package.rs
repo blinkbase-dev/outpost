@@ -11,7 +11,7 @@ use outpost_aqua_registry::{
 	AquaPackageType,
 	AquaPlatform,
 	AquaRegistry,
-	AquaVersionOrigin,
+	AquaVersionProvider,
 };
 
 use crate::_fixtures::registry;
@@ -45,6 +45,9 @@ mod asset {
 			{field}
 			"};
 			let asset = _asset(&package, "cli/v1", AquaOs::Linux, AquaArch::Amd64).unwrap().unwrap();
+			assert_eq!(asset.r#type.to_string(), package_type, "{package}");
+			assert_eq!(asset.repo_owner.as_deref(), Some(repo_owner), "{package}");
+			assert_eq!(asset.repo_name.as_deref(), Some("r"), "{package}");
 			assert_eq!(asset.url.as_str(), format!("https://{url}"), "{package}");
 			assert_eq!(asset.name, name, "{package}");
 		}
@@ -462,15 +465,15 @@ mod version {
 	}
 
 	#[test]
-	fn locates_origins() {
-		let forge = |r#type, host| AquaVersionOrigin::ForgeRelease {
+	fn finds_version_providers() {
+		let forge = |r#type, host| AquaVersionProvider::ForgeReleases {
 			r#type,
 			host,
 			owner: "o",
 			repo: "r",
 		};
-		let release = AquaVersionOrigin::GithubRelease { owner: "o", repo: "r" };
-		let tag = AquaVersionOrigin::GithubTag { owner: "o", repo: "r" };
+		let release = AquaVersionProvider::GithubReleases { owner: "o", repo: "r" };
+		let tag = AquaVersionProvider::GithubTags { owner: "o", repo: "r" };
 		let cases = [
 			("forgejo_release", "h.io", "", forge(AquaPackageType::ForgejoRelease, "h.io")),
 			("gitea_release", "h.io", "", forge(AquaPackageType::GiteaRelease, "h.io")),
@@ -491,16 +494,16 @@ mod version {
 			version_source: {version_source:?}
 			"};
 			let registry = registry(&package);
-			let origin = registry.package("alias").unwrap().version_origin(None).unwrap();
-			assert_eq!(origin, Some(expected), "{package}");
+			let provider = registry.package("alias").unwrap().version_provider(None).unwrap();
+			assert_eq!(provider, Some(expected), "{package}");
 		}
 		// a package without a repository has no origin
 		let registry = registry("type: http\nname: tool");
-		assert_eq!(registry.package("alias").unwrap().version_origin(None).unwrap(), None);
+		assert_eq!(registry.package("alias").unwrap().version_provider(None).unwrap(), None);
 	}
 
 	#[test]
-	fn locates_origins_by_override() {
+	fn finds_version_providers_by_override() {
 		let registry = registry(indoc! {r#"
 		type: github_release
 		host: h.io
@@ -517,8 +520,8 @@ mod version {
 		    version_source: github_tag
 		"#});
 		let package = registry.package("alias").unwrap();
-		let github = AquaVersionOrigin::GithubRelease { owner: "o", repo: "r" };
-		let gitlab = AquaVersionOrigin::ForgeRelease {
+		let github = AquaVersionProvider::GithubReleases { owner: "o", repo: "r" };
+		let gitlab = AquaVersionProvider::ForgeReleases {
 			r#type: AquaPackageType::GitlabRelease,
 			host: "gitlab.com",
 			owner: "o",
@@ -527,12 +530,12 @@ mod version {
 		let cases = [
 			(None, github),           // without a current version no override applies
 			(Some("v0.9.0"), gitlab), // switching type drops the host of the package
-			(Some("v1.0.0"), AquaVersionOrigin::GithubRelease { owner: "a", repo: "b" }),
-			(Some("v2.0.0"), AquaVersionOrigin::GithubTag { owner: "o", repo: "r" }),
+			(Some("v1.0.0"), AquaVersionProvider::GithubReleases { owner: "a", repo: "b" }),
+			(Some("v2.0.0"), AquaVersionProvider::GithubTags { owner: "o", repo: "r" }),
 			(Some("v3.0.0"), github),
 		];
 		for (version, expected) in cases {
-			assert_eq!(package.version_origin(version).unwrap(), Some(expected), "{version:?}");
+			assert_eq!(package.version_provider(version).unwrap(), Some(expected), "{version:?}");
 		}
 	}
 
@@ -556,7 +559,7 @@ mod version {
 	}
 
 	#[test]
-	fn rejects_invalid_origins() {
+	fn rejects_invalid_version_providers() {
 		#[rustfmt::skip]
 		let cases = [
 			("gitea_release", "o", "r", "", "the package has no host"),
@@ -577,7 +580,7 @@ mod version {
 			{field}
 			"};
 			let registry = registry(&package);
-			let error = registry.package("alias").unwrap().version_origin(None).unwrap_err();
+			let error = registry.package("alias").unwrap().version_provider(None).unwrap_err();
 			assert_eq!(error.to_string(), expected, "{package}");
 		}
 	}

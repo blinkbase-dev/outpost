@@ -265,25 +265,30 @@ impl Default for GithubOptions {
 	}
 }
 
-struct GithubClient {
+pub(super) struct GithubClient {
 	http: Client,
 	options: GithubOptions,
 }
 
 impl GithubClient {
-	fn new(http: Client, options: GithubOptions) -> Self {
+	pub(super) fn new(http: Client, options: GithubOptions) -> Self {
 		Self { http, options }
 	}
 
-	fn releases_url(&self, full_name: &str) -> Url {
+	fn repo_url(&self, full_name: &str) -> Url {
 		let mut url = self.options.api_url.clone();
 		url
 			.path_segments_mut()
 			.expect("api_url allows a path")
 			.pop_if_empty()
 			.push("repos")
-			.extend(full_name.split('/'))
-			.push("releases");
+			.extend(full_name.split('/'));
+		url
+	}
+
+	fn releases_url(&self, full_name: &str) -> Url {
+		let mut url = self.repo_url(full_name);
+		url.path_segments_mut().expect("repo_url has a path").push("releases");
 		url
 	}
 
@@ -299,25 +304,40 @@ impl GithubClient {
 		url
 	}
 
-	async fn latest_release(&self, full_name: &str) -> Result<String, GithubError> {
+	fn tags_url(&self, full_name: &str) -> Url {
+		let mut url = self.repo_url(full_name);
+		url.path_segments_mut().expect("repo_url has a path").push("tags");
+		url
+	}
+
+	fn tag_url(&self, full_name: &str, tag: &str) -> Url {
+		let mut url = self.repo_url(full_name);
+		url
+			.path_segments_mut()
+			.expect("repo_url has a path")
+			.extend(["git", "ref", "tags"])
+			.extend(tag.split('/'));
+		url
+	}
+
+	pub(super) async fn releases(&self, full_name: &str, page: usize) -> Result<(String, bool), GithubError> {
+		self._page(self.releases_url(full_name), page).await
+	}
+
+	pub(super) async fn latest_release(&self, full_name: &str) -> Result<String, GithubError> {
 		Ok(self._get(self.latest_release_url(full_name)).await?.text().await?)
 	}
 
-	async fn releases(&self, full_name: &str, page: usize) -> Result<(String, bool), GithubError> {
-		let mut url = self.releases_url(full_name);
-		url.query_pairs_mut().append_pair("page", &page.to_string()).append_pair("per_page", "100");
-		let response = self._get(url).await?;
-		let has_next = response
-			.headers()
-			.get(reqwest::header::LINK)
-			.and_then(|value| value.to_str().ok())
-			.is_some_and(|value| value.contains("rel=\"next\""));
-		let body = response.text().await?;
-		Ok((body, has_next))
+	pub(super) async fn release_by_tag(&self, full_name: &str, tag: &str) -> Result<String, GithubError> {
+		Ok(self._get(self.release_by_tag_url(full_name, tag)).await?.text().await?)
 	}
 
-	async fn release_by_tag(&self, full_name: &str, tag: &str) -> Result<String, GithubError> {
-		Ok(self._get(self.release_by_tag_url(full_name, tag)).await?.text().await?)
+	pub(super) async fn tags(&self, full_name: &str, page: usize) -> Result<(String, bool), GithubError> {
+		self._page(self.tags_url(full_name), page).await
+	}
+
+	pub(super) async fn tag(&self, full_name: &str, tag: &str) -> Result<String, GithubError> {
+		Ok(self._get(self.tag_url(full_name, tag)).await?.text().await?)
 	}
 
 	async fn _get(&self, url: Url) -> Result<Response, GithubError> {
@@ -336,6 +356,18 @@ impl GithubClient {
 		}
 		Ok(response)
 	}
+
+	async fn _page(&self, mut url: Url, page: usize) -> Result<(String, bool), GithubError> {
+		url.query_pairs_mut().append_pair("page", &page.to_string()).append_pair("per_page", "100");
+		let response = self._get(url).await?;
+		let has_next = response
+			.headers()
+			.get(reqwest::header::LINK)
+			.and_then(|value| value.to_str().ok())
+			.is_some_and(|value| value.contains("rel=\"next\""));
+		let body = response.text().await?;
+		Ok((body, has_next))
+	}
 }
 
 #[cfg(test)]
@@ -347,31 +379,31 @@ mod client_fixtures {
 	use crate::backend::_fixtures::{http, read_or_record};
 
 	impl GithubClient {
-		pub(super) fn client() -> Self {
+		pub(crate) fn client() -> Self {
 			Self::new(http(), GithubOptions::from_process())
 		}
 
-		pub(super) async fn snapshot_latest_release(&self, full_name: &str) -> String {
-			let name = format!("github_{}_latest.json", full_name.replace('/', "_"));
-			read_or_record(&name, || self.latest_release(full_name)).await
-		}
-
-		pub(super) fn mock_latest_release(&self, full_name: &str, response: ResponseTemplate) -> Mock {
-			Mock::given(method("GET"))
-				.and(path(self.latest_release_url(full_name).path()))
-				.respond_with(response)
-		}
-
-		pub(super) async fn snapshot_releases(&self, full_name: &str, page: usize) -> String {
+		pub(crate) async fn snapshot_releases(&self, full_name: &str, page: usize) -> String {
 			let name = format!("github_{}_releases_{page}.json", full_name.replace('/', "_"));
 			read_or_record(&name, || async { self.releases(full_name, page).await.map(|(body, _)| body) }).await
 		}
 
-		pub(super) fn mock_releases(&self, full_name: &str, page: usize, response: ResponseTemplate) -> Mock {
+		pub(crate) fn mock_releases(&self, full_name: &str, page: usize, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
 				.and(path(self.releases_url(full_name).path()))
 				.and(query_param("page", page.to_string()))
 				.and(query_param("per_page", "100"))
+				.respond_with(response)
+		}
+
+		pub(crate) async fn snapshot_latest_release(&self, full_name: &str) -> String {
+			let name = format!("github_{}_latest.json", full_name.replace('/', "_"));
+			read_or_record(&name, || self.latest_release(full_name)).await
+		}
+
+		pub(crate) fn mock_latest_release(&self, full_name: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET"))
+				.and(path(self.latest_release_url(full_name).path()))
 				.respond_with(response)
 		}
 
@@ -380,10 +412,27 @@ mod client_fixtures {
 			read_or_record(&name, || self.release_by_tag(full_name, tag)).await
 		}
 
-		pub(super) fn mock_release_by_tag(&self, full_name: &str, tag: &str, response: ResponseTemplate) -> Mock {
+		pub(crate) fn mock_release_by_tag(&self, full_name: &str, tag: &str, response: ResponseTemplate) -> Mock {
 			Mock::given(method("GET"))
 				.and(path(self.release_by_tag_url(full_name, tag).path()))
 				.respond_with(response)
+		}
+
+		pub(crate) async fn snapshot_tags(&self, full_name: &str, page: usize) -> String {
+			let name = format!("github_{}_tags_{page}.json", full_name.replace('/', "_"));
+			read_or_record(&name, || async { self.tags(full_name, page).await.map(|(body, _)| body) }).await
+		}
+
+		pub(crate) fn mock_tags(&self, full_name: &str, page: usize, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET"))
+				.and(path(self.tags_url(full_name).path()))
+				.and(query_param("page", page.to_string()))
+				.and(query_param("per_page", "100"))
+				.respond_with(response)
+		}
+
+		pub(crate) fn mock_tag(&self, full_name: &str, tag: &str, response: ResponseTemplate) -> Mock {
+			Mock::given(method("GET")).and(path(self.tag_url(full_name, tag).path())).respond_with(response)
 		}
 	}
 }
@@ -391,17 +440,22 @@ mod client_fixtures {
 #[derive(Deserialize)]
 pub(crate) struct GithubRelease {
 	pub(crate) tag_name: String,
-	draft: bool,
-	prerelease: bool,
-	assets: Vec<GithubReleaseAsset>,
+	pub(super) draft: bool,
+	pub(super) prerelease: bool,
+	pub(super) assets: Vec<GithubReleaseAsset>,
 }
 
 #[derive(Deserialize)]
-struct GithubReleaseAsset {
-	name: String,
+pub(super) struct GithubTag {
+	pub(super) name: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GithubReleaseAsset {
+	pub(super) name: String,
 	browser_download_url: String,
-	size: u64,
-	digest: Option<String>,
+	pub(super) size: u64,
+	pub(super) digest: Option<String>,
 }
 
 #[derive(Debug)]
