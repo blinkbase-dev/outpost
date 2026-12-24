@@ -34,6 +34,7 @@ impl NodeBackend {
 		// each line holds a sha256 then a file name
 		let entries: Vec<(&str, &str)> = shasums
 			.lines()
+			.filter(|line| !line.contains('/')) // standalone binaries such as win-x64/node.exe do not include npm
 			.filter_map(|line| {
 				let mut parts = line.split_whitespace();
 				Some((parts.next()?, parts.next()?))

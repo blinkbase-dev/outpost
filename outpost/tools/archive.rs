@@ -326,7 +326,7 @@ pub(crate) struct ResolvedAsset {
 	pub(crate) format: ArchiveFormat,
 	pub(crate) integrity: String,
 	pub(crate) strip_wrappers: bool,                    // aqua file paths include the wrapper directories
-	pub(crate) files: Option<BTreeMap<String, String>>, // only aqua lists its files
+	pub(crate) files: Option<BTreeMap<String, String>>, // missing for archives whose binaries are only found after install
 }
 
 impl ResolvedAsset {

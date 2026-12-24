@@ -314,15 +314,21 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 				version: lock.lockfile_version,
 			});
 		}
-		if let LockedTool::Aqua(lock) = tool {
-			let mut files = lock.assets.iter().flat_map(|asset| &asset.files);
-			if let Some((command, file)) = files.find(|(command, file)| !_valid_command(command) || !_valid_file_path(file)) {
-				return Err(LockError::InvalidFileEntry {
-					identity: Box::new(identity),
-					command: command.clone(),
-					path: file.clone(),
-				});
+		let files: Vec<(String, String)> = match tool {
+			LockedTool::Aqua(lock) => lock.assets.iter().flat_map(|asset| asset.files.clone()).collect(),
+			LockedTool::Github(lock) => {
+				let assets = lock.assets.iter();
+				let files = assets.filter_map(|asset| github::files(&lock.identity.full_name, &asset.format, asset.targets[0]));
+				files.flatten().collect()
 			}
+			LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Pypi(_) | LockedTool::Rust(_) => Vec::new(),
+		};
+		if let Some((command, path)) = files.into_iter().find(|(command, path)| !_valid_command(command) || !_valid_file_path(path)) {
+			return Err(LockError::InvalidFileEntry {
+				identity: Box::new(identity),
+				command,
+				path,
+			});
 		}
 	}
 	Ok(())
@@ -442,7 +448,7 @@ impl LockedTool {
 				format: asset.format.clone(),
 				integrity: asset.integrity.clone(),
 				strip_wrappers: true,
-				files: None,
+				files: github::files(&lock.identity.full_name, &asset.format, target),
 			}),
 			Self::Java(lock) => lock.assets.iter().find(|asset| asset.targets.contains(&target)).map(|asset| ResolvedAsset {
 				url: asset.url.clone(),

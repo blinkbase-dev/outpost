@@ -21,30 +21,34 @@ fn score(name: &str, format: &ArchiveFormat, target: &Target) -> Option<i32> {
 		return None;
 	}
 	let mut score = if os_matches(&name, target.os) {
-		64
+		128
 	} else if os_libc_matches(&name, target.os) {
-		32
+		64
 	} else {
 		return None;
 	};
 	if arch_matches(&name, target.arch)? {
-		score += 16;
+		score += 32;
 	}
 	if libc_matches(&name, target.libc) {
-		score += 8;
+		score += 16;
 	} else if target.libc == "musl" && libc_matches(&name, "gnu") {
 		// a glibc build does not run on musl, though a static musl build runs on glibc
 		return None;
 	} else if ["gnu", "musl", "msvc"].into_iter().any(|libc| libc_matches(&name, libc)) {
 		// a name for another libc ranks below one that names none
-		score -= 8;
+		score -= 16;
 	}
 	score += match format {
-		ArchiveFormat::TarZst => 4,
-		ArchiveFormat::TarGz => 3,
-		ArchiveFormat::TarXz => 2,
-		ArchiveFormat::Zip => 1,
-		ArchiveFormat::Raw | ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Zst | ArchiveFormat::Tar => return None,
+		ArchiveFormat::TarZst => 9,
+		ArchiveFormat::TarGz => 8,
+		ArchiveFormat::TarXz => 7,
+		ArchiveFormat::Zip => 6,
+		ArchiveFormat::Tar => 5,
+		ArchiveFormat::Zst => 4,
+		ArchiveFormat::Gz => 3,
+		ArchiveFormat::Xz => 2,
+		ArchiveFormat::Raw => 1,
 	};
 	Some(score)
 }
@@ -76,15 +80,18 @@ impl Target {
 }
 
 fn exclusion_matches(name: &str) -> bool {
-	let patterns = ["checksums", ".sha256", ".sha512", ".sig", ".asc", ".pem", ".txt"];
-	patterns.iter().any(|pattern| name.contains(pattern))
+	// cargo-dist names its updaters like magika-cli-x86_64-unknown-linux-gnu-update
+	let metadata = regex!(r"[_.-](?:checksums?|sbom|sha256|sha512|update)$");
+	// tool-setup.exe is an installer, but setup-tool.exe is a tool
+	let installer = regex!(r".+(?:setup|installer).*\.exe$");
+	metadata.is_match(name) || installer.is_match(name)
 }
 
 fn os_matches(name: &str, os: &str) -> bool {
 	match os {
 		"linux" => regex!(r"(?:\b|_)linux"),
-		"macos" => regex!(r"(?:\b|_)(?:macos|darwin|osx)"),
-		"windows" => regex!(r"(?:\b|_)(?:windows|win32|win64|win(?:\b|_))"),
+		"macos" => regex!(r"(?:\b|_)(?:macos|darwin|osx|mac(?:\b|_))"),
+		"windows" => regex!(r"(?:\b|_)(?:windows|win32|win64|win(?:\b|_|arm64))"),
 		_ => return false,
 	}
 	.is_match(name)
@@ -104,9 +111,9 @@ fn os_libc_matches(name: &str, os: &str) -> bool {
 
 fn arch_matches(name: &str, arch: &str) -> Option<bool> {
 	let arm = regex!(r"(?:\b|_)(?:armv6|armv7|armhf)");
-	let aarch64 = regex!(r"(?:\b|_)(?:aarch64|arm64|armv8)");
+	let aarch64 = regex!(r"(?:\b|_)(?:aarch64|arm64|armv8|linuxarm64|winarm64)");
 	let x86 = regex!(r"(?:\b|_)(?:x86|i686|i386|386|win32|msvc32|mingw32)");
-	let x86_64 = regex!(r"(?:\b|_)(?:x86_64|x86-64|amd64|x64|win64|msvc64|mingw64)");
+	let x86_64 = regex!(r"(?:\b|_)(?:x86_64|x86-64|amd64|x64|linux64|osx64|win64|msvc64|mingw64)");
 	let found = if aarch64.is_match(name) {
 		Some("aarch64")
 	} else if x86_64.is_match(name) {
@@ -273,6 +280,31 @@ mod tests {
 	}
 
 	#[test]
+	fn selects_preferred_format() {
+		let target = _target("linux", "x86_64", "gnu");
+		// from least to most preferred
+		let mut names = vec![
+			"tool-linux-amd64",
+			"tool-linux-amd64.xz",
+			"tool-linux-amd64.gz",
+			"tool-linux-amd64.zst",
+			"tool-linux-amd64.tar",
+			"tool-linux-amd64.zip",
+			"tool-linux-amd64.tar.xz",
+			"tool-linux-amd64.tar.gz",
+			"tool-linux-amd64.tar.zst",
+		];
+		while let Some(expected) = names.last().copied() {
+			let selected = select_with(names.iter().copied(), &target).map(|(_, name, _)| name);
+			assert_eq!(selected, Some(expected));
+			names.pop();
+		}
+		// a matching libc matters more than the format
+		let names = ["tool-linux-amd64.tar.zst", "tool-linux-amd64-gnu"];
+		assert_eq!(select_with(names, &target), Some((1, "tool-linux-amd64-gnu", ArchiveFormat::Raw)));
+	}
+
+	#[test]
 	fn selects_first_on_tie() {
 		let target = _target("linux", "x86_64", "gnu");
 		let names = ["tool-linux-amd64-b.tar.gz", "tool-linux-amd64-a.tar.gz"];
@@ -291,7 +323,7 @@ mod tests {
 			"tool-linux-amd64.rpm",
 			"tool-darwin-arm64.pkg",
 			"tool-windows-x86_64.msi",
-			"tool-linux-amd64",
+			"tool-windows-x86_64.7z",
 		];
 		for target in targets {
 			assert_eq!(select_with(names, &target), None, "{target:?}");
@@ -302,18 +334,33 @@ mod tests {
 	fn rejects_excluded_assets() {
 		let target = _target("linux", "x86_64", "gnu");
 		let excluded = [
-			"tool-linux-amd64.tar.gz.sha256",
-			"tool-linux-amd64.tar.gz.sha512",
+			"tool-linux-amd64-checksum",
 			"tool-linux-amd64-checksums.txt",
-			"tool-linux-amd64.tar.gz.sig",
+			"tool-linux-amd64-sbom",
+			"tool-linux-amd64-sha256",
+			"tool-linux-amd64-sha512",
+			"tool-linux-amd64-update",
 			"tool-linux-amd64.tar.gz.asc",
 			"tool-linux-amd64.tar.gz.pem",
+			"tool-linux-amd64.tar.gz.sha256",
+			"tool-linux-amd64.tar.gz.sha512",
+			"tool-linux-amd64.tar.gz.sig",
 		];
 		assert_eq!(select_with(excluded, &target), None);
 		// an archive among them is still selected
 		let mut names = excluded.to_vec();
 		names.push("tool-linux-amd64.tar.gz");
-		assert_eq!(select_with(names, &target), Some((6, "tool-linux-amd64.tar.gz", ArchiveFormat::TarGz)));
+		assert_eq!(select_with(names, &target), Some((11, "tool-linux-amd64.tar.gz", ArchiveFormat::TarGz)));
+	}
+
+	#[test]
+	fn rejects_windows_installers() {
+		let target = _target("windows", "x86_64", "msvc");
+		let names = ["tool-setup-windows-amd64.exe", "tool-windows-amd64-installer.exe"];
+		assert_eq!(select_with(names, &target), None);
+		// a tool named setup is not an installer
+		let names = ["setup-envtest-windows-amd64.exe"];
+		assert_eq!(select_with(names, &target), Some((0, "setup-envtest-windows-amd64.exe", ArchiveFormat::Raw)));
 	}
 
 	#[test]
