@@ -208,7 +208,7 @@ impl InstallSession {
 		drop(self.runtime);
 		// index binaries of new installs and rebuild every shim so config changes apply
 		let catalog = Catalog::new(self.target, &self.locks, requests);
-		shims::index_binaries_at(&mut self.state, &self.tools_dir, &catalog, Some(self.installed_paths.as_slice()))?;
+		shims::index_binaries_at(&mut self.state, &catalog, Some(self.installed_paths.as_slice()), &self.tools_dir)?;
 		let index_err = shims::index_shims(&mut self.state, &catalog).err();
 		state::register_config(&mut self.state, &self.paths.system, &self.paths.project);
 		state::write(&self.data_dir, &self.state, self.state_text.as_deref())?;
