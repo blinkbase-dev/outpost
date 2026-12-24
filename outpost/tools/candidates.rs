@@ -18,89 +18,26 @@ pub(crate) fn requests(paths: &ConfigPaths) -> Result<Vec<ToolRequest>, Candidat
 	Ok(tool_request::requests(&configs)?)
 }
 
-pub(crate) fn find_binaries(install_dir: &Path, search_paths: &[impl AsRef<Path>], name: &str) -> io::Result<Vec<PathBuf>> {
-	let mut components = Path::new(name).components();
-	if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
-		return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid binary name '{name}'")));
-	}
+pub(crate) fn find_binaries(install_dir: &Path, index: &[PathBuf], name: &str) -> Vec<PathBuf> {
+	let name = Path::new(name);
+	let directory = name.parent().filter(|directory| !directory.as_os_str().is_empty());
+	let Some(name) = name.file_name().and_then(OsStr::to_str) else {
+		return Vec::new();
+	};
 	let mut matches = Vec::new();
-	let mut directories: VecDeque<_> = search_paths.iter().map(|search_path| (install_dir.join(search_path), 0)).collect();
-	// search paths can nest so a directory is read once
-	let mut visited = HashSet::new();
-	while let Some((directory, depth)) = directories.pop_front() {
-		if !visited.insert(directory.clone()) {
+	for binary_path in index {
+		if !binary_path.components().all(|component| matches!(component, Component::Normal(_))) {
 			continue;
 		}
-		let mut entries = match fs::read_dir(&directory) {
-			Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
-			Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-			Err(error) => return Err(error),
-		};
-		// read_dir order is filesystem-dependent
-		entries.sort_by_key(|entry| entry.file_name());
-		for entry in entries {
-			if entry.file_type()?.is_dir() {
-				if depth < MAX_BINARY_DEPTH {
-					directories.push_back((entry.path(), depth + 1));
-				}
-				continue;
-			}
-			if !_binary_matches(&entry.file_name(), name) {
-				continue;
-			}
-			// broken symlinks resolve to nothing
-			let metadata = match fs::metadata(entry.path()) {
-				Ok(metadata) => metadata,
-				Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-				Err(error) => return Err(error),
-			};
-			if metadata.is_file() && is_executable(&metadata) {
-				matches.push(entry.path());
-			}
+		if directory.is_some_and(|directory| binary_path.parent() != Some(directory)) {
+			continue;
+		}
+		let path = install_dir.join(binary_path);
+		if binary_path.file_name().is_some_and(|file_name| _binary_matches(file_name, name)) && path.is_file() {
+			matches.push(path);
 		}
 	}
-	Ok(matches)
-}
-
-pub(crate) fn find_binaries_cached(install_dir: &Path, search_paths: &[impl AsRef<Path>], name: &str, cached: Option<&[PathBuf]>) -> io::Result<Vec<PathBuf>> {
-	if let Some(cached) = cached {
-		let mut components = Path::new(name).components();
-		if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
-			return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid binary name '{name}'")));
-		}
-		let mut invalid = false;
-		let mut matches = Vec::new();
-		for path in cached {
-			if path.as_os_str().is_empty() || !path.components().all(|component| matches!(component, Component::Normal(_))) {
-				invalid = true;
-				continue;
-			}
-			let Some(file_name) = path.file_name() else {
-				continue;
-			};
-			if !_binary_matches(file_name, name) {
-				continue;
-			}
-			let path = install_dir.join(path);
-			match fs::metadata(&path) {
-				Ok(metadata) if metadata.is_file() && is_executable(&metadata) => matches.push(path),
-				Ok(_) => {
-					invalid = true;
-					break;
-				}
-				Err(error) if error.kind() == io::ErrorKind::NotFound => {
-					invalid = true;
-					break;
-				}
-				Err(error) => return Err(error),
-			}
-		}
-		if !invalid {
-			return Ok(matches);
-		}
-	}
-	// no cache entry or a cached match is no longer valid
-	find_binaries(install_dir, search_paths, name)
+	matches
 }
 
 pub(crate) fn find_binaries_by_tool<S: AsRef<Path>>(tools_dir: &Path, installs: &[(&Path, &[S])]) -> io::Result<Vec<Option<Vec<PathBuf>>>> {
@@ -342,147 +279,22 @@ mod tests {
 	}
 
 	#[test]
-	fn finds_binaries_at_root_and_nested() {
-		let dir = tempfile::tempdir().unwrap();
-		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		let root = _binary(dir.path(), name);
-		let nested = _binary(dir.path(), &format!("bin/{name}"));
-		_binary(dir.path(), &format!("a/b/{name}"));
-		let matches = find_binaries(dir.path(), &[""], "tool").unwrap();
-		assert_eq!(matches, vec![root, nested]);
-	}
-
-	#[test]
-	fn finds_binaries_under_search_paths() {
-		let dir = tempfile::tempdir().unwrap();
-		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		_binary(dir.path(), name);
-		let home = _binary(dir.path(), &format!("home/{name}"));
-		let nested = _binary(dir.path(), &format!("home/bin/{name}"));
-		// home/bin is read once though both paths reach it
-		let matches = find_binaries(dir.path(), &["home", "home/bin", "missing"], "tool").unwrap();
-		assert_eq!(matches, vec![home, nested]);
-	}
-
-	#[test]
-	fn missing_directory_has_no_binaries() {
-		let dir = tempfile::tempdir().unwrap();
-		assert!(find_binaries(&dir.path().join("missing"), &[""], "tool").unwrap().is_empty());
-	}
-
-	#[test]
-	fn ignores_directories_with_binary_name() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::create_dir_all(dir.path().join("tool")).unwrap();
-		assert!(find_binaries(dir.path(), &[""], "tool").unwrap().is_empty());
-	}
-
-	#[test]
-	fn rejects_invalid_binary_names() {
-		let dir = tempfile::tempdir().unwrap();
-		for name in ["", "bin/tool", "../tool", "."] {
-			let kind = find_binaries(dir.path(), &[""], name).unwrap_err().kind();
-			assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{name}");
-		}
-	}
-
-	#[test]
-	fn skips_broken_symlinks() {
-		let dir = tempfile::tempdir().unwrap();
-		let link = dir.path().join("tool");
-		let missing = dir.path().join("missing");
-		#[cfg(unix)]
-		let created = std::os::unix::fs::symlink(&missing, &link).is_ok();
-		#[cfg(windows)]
-		let created = std::os::windows::fs::symlink_file(&missing, &link).is_ok();
-		#[cfg(not(any(unix, windows)))]
-		let created = false;
-		if !created {
-			eprintln!("skipping: cannot create a file symlink");
-			return;
-		}
-		assert!(find_binaries(dir.path(), &[""], "tool").unwrap().is_empty());
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn ignores_non_executable_files() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("tool"), b"binary").unwrap();
-		assert!(find_binaries(dir.path(), &[""], "tool").unwrap().is_empty());
-	}
-
-	#[cfg(windows)]
-	#[test]
-	fn finds_windows_script_binaries() {
-		let dir = tempfile::tempdir().unwrap();
-		let cmd = _binary(dir.path(), "tool.cmd");
-		assert_eq!(find_binaries(dir.path(), &[""], "tool").unwrap(), vec![cmd]);
-	}
-
-	#[test]
-	fn cached_binaries_returns_indexed_path() {
-		let dir = tempfile::tempdir().unwrap();
-		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
-		let path = _binary(dir.path(), tool);
-		let cached = vec![PathBuf::from(tool)];
-		assert_eq!(find_binaries_cached(dir.path(), &[""], "tool", Some(&cached)).unwrap(), vec![path]);
-	}
-
-	#[test]
-	fn cached_binaries_falls_back_when_missing() {
-		let dir = tempfile::tempdir().unwrap();
-		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
-		let nested = _binary(dir.path(), &format!("bin/{tool}"));
-		let cached = vec![PathBuf::from(tool)];
-		assert_eq!(find_binaries_cached(dir.path(), &[""], "tool", Some(&cached)).unwrap(), vec![nested]);
-	}
-
-	#[test]
-	fn cached_binaries_returns_empty_when_name_absent() {
-		let dir = tempfile::tempdir().unwrap();
-		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
-		_binary(dir.path(), tool);
-		let other = if cfg!(windows) { "other.exe" } else { "other" };
-		let cached = vec![PathBuf::from(other)];
-		assert!(find_binaries_cached(dir.path(), &[""], "tool", Some(&cached)).unwrap().is_empty());
-	}
-
-	#[test]
-	fn cached_binaries_rejects_non_relative() {
-		let dir = tempfile::tempdir().unwrap();
-		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
-		let path = _binary(dir.path(), tool);
-		let cached = vec![PathBuf::from("..").join(tool)];
-		assert_eq!(find_binaries_cached(dir.path(), &[""], "tool", Some(&cached)).unwrap(), vec![path]);
-	}
-
-	#[test]
-	fn cached_binaries_returns_ambiguous_matches() {
+	fn finds_indexed_binaries() {
 		let dir = tempfile::tempdir().unwrap();
 		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
 		let root = _binary(dir.path(), tool);
 		let nested = _binary(dir.path(), &format!("bin/{tool}"));
-		let cached = vec![PathBuf::from(tool), PathBuf::from("bin").join(tool)];
-		assert_eq!(find_binaries_cached(dir.path(), &[""], "tool", Some(&cached)).unwrap(), vec![root, nested]);
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn cached_binaries_falls_back_when_not_executable() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("tool"), b"binary").unwrap();
-		let cached = vec![PathBuf::from("tool")];
-		assert!(find_binaries_cached(dir.path(), &[""], "tool", Some(&cached)).unwrap().is_empty());
-	}
-
-	#[test]
-	fn cached_binaries_rejects_invalid_names() {
-		let dir = tempfile::tempdir().unwrap();
-		let cached = vec![PathBuf::from("tool")];
-		for name in ["", "bin/tool", "../tool", "."] {
-			let kind = find_binaries_cached(dir.path(), &[""], name, Some(&cached)).unwrap_err().kind();
-			assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{name}");
+		_binary(dir.path(), &format!("hidden/{tool}"));
+		let index = ["", "bin", "missing"].map(|directory| Path::new(directory).join(tool));
+		let cases = [
+			("tool", vec![root, nested.clone()]),
+			("bin/tool", vec![nested]),
+			("hidden/tool", Vec::new()),
+			("missing/tool", Vec::new()),
+			("other", Vec::new()),
+		];
+		for (name, expected) in cases {
+			assert_eq!(find_binaries(dir.path(), &index, name), expected, "{name}");
 		}
 	}
 

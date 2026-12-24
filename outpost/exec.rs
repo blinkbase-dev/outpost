@@ -48,28 +48,19 @@ fn exec_tool(tool: &OsStr, command: Vec<OsString>) -> Result<i32, Error> {
 	let binary = binary.to_str().ok_or("binary name must be valid utf-8")?;
 	let install_path = locked.install_path(LockTarget::current()?);
 	let install_dir = tools_dir.join(&install_path);
+	if !install_dir.is_dir() {
+		let message = format!("'{tool_spec}' is not installed\n  from {config_path}\nrun 'op install' to install it");
+		return Err(message.into());
+	}
 	let (state, _) = state::read(data_dir)?;
-	// shims pass an install-relative path so same-named binaries do not collide
-	let binary_path = Path::new(binary);
-	let matches = if binary_path.components().count() > 1 && binary_path.components().all(|component| matches!(component, Component::Normal(_))) {
-		vec![install_dir.join(binary_path)]
-	} else {
-		candidates::find_binaries_cached(
-			&install_dir,
-			request.tool.search_paths(),
-			binary,
-			state.binaries.get(&install_path).map(|indexed| indexed.binaries.as_slice()),
-		)?
+	// the index leaves out binaries that are not exposed, so the install folder is never searched
+	let Some(index) = state.binaries.get(&install_path) else {
+		return Err(format!("'{tool_spec}' has no indexed binaries\nrun 'op shim' to index them").into());
 	};
+	let matches = candidates::find_binaries(&install_dir, &index.binaries, binary);
 	let path = match matches.as_slice() {
 		[path] => path,
-		[] => {
-			if !install_dir.is_dir() {
-				let message = format!("'{tool_spec}' is not installed\n  from {config_path}\nrun 'op install' to install it");
-				return Err(message.into());
-			}
-			return Err(format!("'{binary}' was not found in {config_path} ({})", locked.version()).into());
-		}
+		[] => return Err(format!("'{binary}' was not found in {config_path} ({})", locked.version()).into()),
 		paths => {
 			let mut message = format!("multiple '{binary}' binaries found in {}:", install_dir.display());
 			for path in paths {

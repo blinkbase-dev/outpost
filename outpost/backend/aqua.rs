@@ -316,7 +316,7 @@ pub(crate) fn install_path(lock: &AquaLock) -> PathBuf {
 	PathBuf::from(format!("aqua_{name}")).join(version)
 }
 
-// maps each command name to its binary path inside the install folder
+// maps each command name to its link path inside the install folder
 pub(crate) fn tool_binaries(lock: &AquaLock, target: LockTarget) -> BTreeMap<PathBuf, PathBuf> {
 	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
 	let files = asset.into_iter().flat_map(|asset| &asset.files);
