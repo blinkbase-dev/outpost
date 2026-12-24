@@ -24,6 +24,7 @@ use same_file::is_same_file;
 use semver::Version as Semver;
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
+use tokio::task::JoinError;
 
 use super::_backend::ArchiveFormat;
 use super::github::{GithubClient, GithubError, GithubOptions, GithubRelease, GithubTag, tag_component};
@@ -100,7 +101,7 @@ impl AquaBackend {
 		let parse = || async {
 			let registry = self.client.registry().await?;
 			let task = tokio::task::spawn_blocking(move || AquaRegistry::parse(&registry)); // slow enough to hold up other tools
-			Ok(task.await.expect("the parse task finishes")?)
+			Ok(task.await??)
 		};
 		self.registry.get_or_try_init(parse).await
 	}
@@ -409,8 +410,11 @@ impl AquaClient {
 			return Ok(registry);
 		}
 		let registry = self._download_registry(&release.tag_name).await?;
-		_save_registry(&path, &registry).map_err(|source| AquaError::Save { path, source })?;
-		Ok(registry)
+		let task = tokio::task::spawn_blocking(move || match _save_registry(&path, &registry) {
+			Ok(()) => Ok(registry),
+			Err(source) => Err(AquaError::Save { path, source }),
+		});
+		task.await?
 	}
 
 	async fn _download_registry(&self, tag: &str) -> Result<String, AquaError> {
@@ -456,19 +460,20 @@ fn _save_registry(path: &Path, registry: &str) -> io::Result<()> {
 pub(crate) enum AquaError {
 	Github(GithubError),
 	Http(reqwest::Error),
+	Task(JoinError),
 	Parse(AquaRegistryError),
 	Package(AquaPackageError),
 	Status { url: Url, status: StatusCode },
 	Save { path: PathBuf, source: io::Error },
-	Link { command: String, file: String, source: io::Error },
 	NoPackage(String),
 	NoMatchingVersion { name: String, version: String },
 	NoAsset { name: String, version: String },
+	UnsupportedPrivate(String),
 	UnsupportedLatest(String),
 	UnsupportedPrefix { name: String, version: String },
-	UnsupportedPrivate(String),
 	UnsupportedLink { name: String, command: String },
 	UnsupportedFiles(String),
+	Link { command: String, file: String, source: io::Error },
 }
 
 impl From<GithubError> for AquaError {
@@ -480,6 +485,12 @@ impl From<GithubError> for AquaError {
 impl From<reqwest::Error> for AquaError {
 	fn from(error: reqwest::Error) -> Self {
 		Self::Http(error)
+	}
+}
+
+impl From<JoinError> for AquaError {
+	fn from(error: JoinError) -> Self {
+		Self::Task(error)
 	}
 }
 
@@ -500,19 +511,20 @@ impl fmt::Display for AquaError {
 		match self {
 			Self::Github(error) => write!(f, "aqua github lookup failed:\n{error}"),
 			Self::Http(error) => write!(f, "aqua download failed:\n{error}"),
+			Self::Task(error) => write!(f, "aqua registry task failed:\n{error}"),
 			Self::Parse(error) => write!(f, "aqua registry parse failed:\n{error}"),
 			Self::Package(error) => write!(f, "{error}"),
 			Self::Status { url, status } => write!(f, "'{url}' returned {status}"),
 			Self::Save { path, source } => write!(f, "failed to save the aqua registry to {}:\n{source}", path.display()),
-			Self::Link { command, file, source } => write!(f, "failed to link command '{command}' to '{file}':\n{source}"),
 			Self::NoPackage(name) => write!(f, "no package '{name}' in the aqua registry"),
 			Self::NoMatchingVersion { name, version } => write!(f, "no version of '{name}' found matching '{version}'"),
 			Self::NoAsset { name, version } => write!(f, "no compatible asset for '{name}' at version '{version}'"),
+			Self::UnsupportedPrivate(name) => write!(f, "'{name}' is a private package, which is not supported"),
 			Self::UnsupportedLatest(name) => write!(f, "'{name}' has no github versions to pick the latest from, use an exact version such as '=1.2.3'"),
 			Self::UnsupportedPrefix { name, version } => write!(f, "version '{version}' of '{name}' is not exact, use 'latest' or '={version}'"),
-			Self::UnsupportedPrivate(name) => write!(f, "'{name}' is a private package, which is not supported"),
 			Self::UnsupportedLink { name, command } => write!(f, "'{name}' links command '{command}' under another name, which is not supported"),
 			Self::UnsupportedFiles(name) => write!(f, "'{name}' lists several files or a folder for a download that is a single file"),
+			Self::Link { command, file, source } => write!(f, "failed to link command '{command}' to '{file}':\n{source}"),
 		}
 	}
 }
@@ -522,19 +534,20 @@ impl std::error::Error for AquaError {
 		match self {
 			Self::Github(error) => Some(error),
 			Self::Http(error) => Some(error),
+			Self::Task(error) => Some(error),
 			Self::Parse(error) => Some(error),
 			Self::Package(error) => Some(error),
 			Self::Status { .. } => None,
 			Self::Save { source, .. } => Some(source),
-			Self::Link { source, .. } => Some(source),
 			Self::NoPackage(_) => None,
 			Self::NoMatchingVersion { .. } => None,
 			Self::NoAsset { .. } => None,
+			Self::UnsupportedPrivate(_) => None,
 			Self::UnsupportedLatest(_) => None,
 			Self::UnsupportedPrefix { .. } => None,
-			Self::UnsupportedPrivate(_) => None,
 			Self::UnsupportedLink { .. } => None,
 			Self::UnsupportedFiles(_) => None,
+			Self::Link { source, .. } => Some(source),
 		}
 	}
 }
