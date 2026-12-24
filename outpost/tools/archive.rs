@@ -12,7 +12,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
 use crate::backend::_backend::ArchiveFormat;
-use crate::backend::aqua;
+use crate::tools::_lib::make_executable;
 use crate::tools::lock::{LockTarget, LockedTool};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -230,6 +230,10 @@ fn extract(
 			archive.extract(&temp)?;
 		}
 	}
+	// a single file download does not store the permission
+	if let Some(file) = file.filter(|_| format.is_single_file()) {
+		make_executable(&temp.join(file))?;
+	}
 	// descends through single-child directories to strip wrapper directories
 	let mut source = temp.clone();
 	if strip_wrappers {
@@ -245,9 +249,6 @@ fn extract(
 			source = entry.path();
 		}
 	}
-	if let Some(files) = files {
-		_prepare_files(&source, files)?;
-	}
 	if dest.exists() {
 		std::fs::remove_dir_all(dest)?;
 	}
@@ -257,27 +258,6 @@ fn extract(
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 	progress(total);
-	Ok(())
-}
-
-fn _prepare_files(dir: &Path, files: &BTreeMap<String, String>) -> Result<(), Error> {
-	for (command, file) in files {
-		let path = dir.join(file);
-		if !path.is_file() {
-			return Err(format!("file '{file}' of command '{command}' is not in the download").into());
-		}
-		// some archives do not store the permission
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-		}
-		let binary_path = dir.join(aqua::binary_path(command, file));
-		// some systems ignore case, so names that differ can still be the same file
-		if binary_path.canonicalize().ok() != Some(path.canonicalize()?) {
-			std::fs::hard_link(&path, &binary_path).map_err(|error| format!("failed to link command '{command}' to '{file}': {error}"))?; // windows symlinks need extra rights
-		}
-	}
 	Ok(())
 }
 
@@ -812,7 +792,6 @@ mod extract_tests {
 			assert!(extract(&archive, &dest, &format, None, false, &|_| {}).is_err(), "{format:?}");
 			extract(&archive, &dest, &format, Some(&files), false, &|_| {}).unwrap();
 			assert_eq!(std::fs::read_to_string(dest.join("tool")).unwrap(), expected, "{format:?}");
-			assert_eq!(std::fs::read_to_string(dest.join("toolx")).unwrap(), expected, "{format:?}");
 			assert!(!dir.path().join("download.tmp").exists());
 			#[cfg(unix)]
 			{
@@ -989,49 +968,5 @@ mod extract_tests {
 		std::fs::write(&archive, b"not an archive").unwrap();
 		assert!(extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).is_err());
 		assert_eq!(std::fs::read(dest.join("keep")).unwrap(), b"old");
-	}
-}
-
-#[cfg(test)]
-mod prepare_files_tests {
-	use super::*;
-
-	#[test]
-	fn links_commands_to_files() {
-		// a command with the name of its file needs no link
-		let cases = [("bin/tool", "bin/toolx"), ("bin/tool.exe", "bin/toolx.exe")];
-		for (path, link_path) in cases {
-			let dir = tempfile::tempdir().unwrap();
-			std::fs::create_dir(dir.path().join("bin")).unwrap();
-			std::fs::write(dir.path().join(path), b"binary").unwrap();
-			let files = BTreeMap::from([("tool".to_owned(), path.to_owned()), ("toolx".to_owned(), path.to_owned())]);
-			_prepare_files(dir.path(), &files).unwrap();
-			assert_eq!(std::fs::read(dir.path().join(link_path)).unwrap(), b"binary");
-			assert_eq!(std::fs::read_dir(dir.path().join("bin")).unwrap().count(), 2);
-			#[cfg(unix)]
-			{
-				use std::os::unix::fs::PermissionsExt;
-				assert_eq!(std::fs::metadata(dir.path().join(link_path)).unwrap().permissions().mode() & 0o111, 0o111);
-			}
-		}
-	}
-
-	#[test]
-	fn rejects_links_over_other_files() {
-		let dir = tempfile::tempdir().unwrap();
-		std::fs::write(dir.path().join("tool"), b"other").unwrap();
-		std::fs::write(dir.path().join("tool-v1"), b"binary").unwrap();
-		let files = BTreeMap::from([("tool".to_owned(), "tool-v1".to_owned())]);
-		let error = _prepare_files(dir.path(), &files).unwrap_err();
-		assert!(error.to_string().starts_with("failed to link command 'tool' to 'tool-v1'"), "{error}");
-		assert_eq!(std::fs::read(dir.path().join("tool")).unwrap(), b"other");
-	}
-
-	#[test]
-	fn rejects_missing_files() {
-		let dir = tempfile::tempdir().unwrap();
-		let files = BTreeMap::from([("tool".to_owned(), "bin/tool".to_owned())]);
-		let error = _prepare_files(dir.path(), &files).unwrap_err();
-		assert_eq!(error.to_string(), "file 'bin/tool' of command 'tool' is not in the download");
 	}
 }

@@ -26,6 +26,7 @@ use tokio::sync::OnceCell;
 
 use super::_backend::ArchiveFormat;
 use super::github::{GithubClient, GithubError, GithubOptions, GithubRelease, GithubTag, tag_component};
+use crate::tools::_lib::{is_executable, make_executable};
 use crate::tools::lock::{AquaAsset, AquaLock, LockTarget};
 use crate::tools::tool_spec::AquaIdentity;
 use crate::tools::version::{Version, split_lane, tag_version};
@@ -314,10 +315,37 @@ pub(crate) fn install_path(lock: &AquaLock) -> PathBuf {
 	PathBuf::from(format!("aqua_{name}")).join(version)
 }
 
+// maps each command name to its binary path inside the install folder
 pub(crate) fn tool_binaries(lock: &AquaLock, target: LockTarget) -> BTreeMap<PathBuf, PathBuf> {
 	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
 	let files = asset.into_iter().flat_map(|asset| &asset.files);
 	files.map(|(command, file)| (PathBuf::from(command), binary_path(command, file))).collect()
+}
+
+pub(crate) fn has_links(lock: &AquaLock, install_dir: &Path, target: LockTarget) -> bool {
+	tool_binaries(lock, target).values().all(|binary| {
+		let metadata = std::fs::metadata(install_dir.join(binary));
+		metadata.is_ok_and(|metadata| metadata.is_file() && is_executable(&metadata))
+	})
+}
+
+pub(crate) fn create_links(lock: &AquaLock, install_dir: &Path, target: LockTarget) -> Result<(), AquaError> {
+	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
+	for (command, file) in asset.into_iter().flat_map(|asset| &asset.files) {
+		let path = install_dir.join(file);
+		let link = install_dir.join(binary_path(command, file));
+		// some archives do not store the permission
+		let mut result = make_executable(&path);
+		if !link.exists() {
+			result = result.and_then(|()| std::fs::hard_link(path, link)); // windows symlinks need extra rights
+		}
+		result.map_err(|source| AquaError::Link {
+			command: command.clone(),
+			file: file.clone(),
+			source,
+		})?;
+	}
+	Ok(())
 }
 
 // install links the command name to the file when they differ
@@ -425,6 +453,7 @@ pub(crate) enum AquaError {
 	Package(AquaPackageError),
 	Status { url: Url, status: StatusCode },
 	Save { path: PathBuf, source: io::Error },
+	Link { command: String, file: String, source: io::Error },
 	NoPackage(String),
 	NoMatchingVersion { name: String, version: String },
 	NoAsset { name: String, version: String },
@@ -468,6 +497,7 @@ impl fmt::Display for AquaError {
 			Self::Package(error) => write!(f, "{error}"),
 			Self::Status { url, status } => write!(f, "'{url}' returned {status}"),
 			Self::Save { path, source } => write!(f, "failed to save the aqua registry to {}:\n{source}", path.display()),
+			Self::Link { command, file, source } => write!(f, "failed to link command '{command}' to '{file}':\n{source}"),
 			Self::NoPackage(name) => write!(f, "no package '{name}' in the aqua registry"),
 			Self::NoMatchingVersion { name, version } => write!(f, "no version of '{name}' found matching '{version}'"),
 			Self::NoAsset { name, version } => write!(f, "no compatible asset for '{name}' at version '{version}'"),
@@ -489,6 +519,7 @@ impl std::error::Error for AquaError {
 			Self::Package(error) => Some(error),
 			Self::Status { .. } => None,
 			Self::Save { source, .. } => Some(source),
+			Self::Link { source, .. } => Some(source),
 			Self::NoPackage(_) => None,
 			Self::NoMatchingVersion { .. } => None,
 			Self::NoAsset { .. } => None,
@@ -917,6 +948,7 @@ mod checksum_tests {
 mod unit_tests {
 	use super::tests::_identity;
 	use super::*;
+	use crate::backend::_fixtures::aqua_lock;
 
 	#[test]
 	fn separates_install_paths_by_vars() {
@@ -941,6 +973,29 @@ mod unit_tests {
 		];
 		for (command, file, expected) in cases {
 			assert_eq!(binary_path(command, file), PathBuf::from(expected));
+		}
+	}
+
+	#[test]
+	fn links_commands_to_files() {
+		let target = LockTarget::X86_64LinuxGnu;
+		// tool exists and a link is created for toolx
+		let cases = [("bin/tool", "bin/toolx"), ("bin/tool.exe", "bin/toolx.exe")];
+		for (path, link_path) in cases {
+			let dir = tempfile::tempdir().unwrap();
+			std::fs::create_dir(dir.path().join("bin")).unwrap();
+			let lock = aqua_lock("owner/tool", &[("tool", path), ("toolx", path)]);
+			// linking fails while the file is missing
+			assert!(!has_links(&lock, dir.path(), target));
+			assert!(matches!(create_links(&lock, dir.path(), target), Err(AquaError::Link { .. })));
+			std::fs::write(dir.path().join(path), b"binary").unwrap();
+			// the first run creates the link and the second run keeps it
+			for _ in 0..2 {
+				create_links(&lock, dir.path(), target).unwrap();
+				assert_eq!(std::fs::read(dir.path().join(link_path)).unwrap(), b"binary");
+				assert_eq!(std::fs::read_dir(dir.path().join("bin")).unwrap().count(), 2);
+				assert!(has_links(&lock, dir.path(), target));
+			}
 		}
 	}
 }
