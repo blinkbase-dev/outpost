@@ -15,11 +15,11 @@ use crate::backend::github::GithubOptions;
 use crate::backend::java::{JavaError, TemurinOptions};
 use crate::backend::node::{NodeError, NodeOptions};
 use crate::backend::python::{self, PythonError, PythonOptions, PythonX86_64Level};
-use crate::backend::{github, java, node, npm, pypi, rust};
+use crate::backend::{aqua, github, java, node, npm, pypi, rust};
 use crate::config::loader::ConfigFile;
 use crate::config::toml::{string_or_list, to_toml_string};
 use crate::tools::archive::ResolvedAsset;
-use crate::tools::tool_spec::{GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PypiIdentity, PythonIdentity, RustIdentity};
+use crate::tools::tool_spec::{AquaIdentity, GithubIdentity, Identity, JavaIdentity, NodeIdentity, NpmIdentity, PypiIdentity, PythonIdentity, RustIdentity};
 
 pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 	match std::fs::read_to_string(path) {
@@ -32,7 +32,13 @@ pub(crate) fn read_unverified(path: &Path) -> Result<Lock, LockError> {
 			for tool in &mut lock.tools {
 				match tool {
 					LockedTool::Github(lock) => lock.identity.full_name.make_ascii_lowercase(),
-					LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Pypi(_) | LockedTool::Rust(_) => {}
+					LockedTool::Aqua(_)
+					| LockedTool::Java(_)
+					| LockedTool::Node(_)
+					| LockedTool::Npm(_)
+					| LockedTool::Python(_)
+					| LockedTool::Pypi(_)
+					| LockedTool::Rust(_) => {}
 				}
 			}
 			Ok(lock)
@@ -248,6 +254,7 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 		}
 		// the integrity and targets of every asset, borrowed from the backend's own assets
 		let assets: Vec<(&str, &[LockTarget])> = match tool {
+			LockedTool::Aqua(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Github(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Java(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
 			LockedTool::Node(lock) => lock.assets.iter().map(|asset| (asset.integrity.as_str(), asset.targets.as_slice())).collect(),
@@ -279,7 +286,13 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 					.find(|key| !seen.insert(*key))
 					.map(|(target, _)| target)
 			}
-			LockedTool::Github(_) | LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Pypi(_) | LockedTool::Rust(_) => {
+			LockedTool::Aqua(_)
+			| LockedTool::Github(_)
+			| LockedTool::Java(_)
+			| LockedTool::Node(_)
+			| LockedTool::Npm(_)
+			| LockedTool::Pypi(_)
+			| LockedTool::Rust(_) => {
 				let mut seen = HashSet::new();
 				assets
 					.iter()
@@ -301,6 +314,16 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 				version: lock.lockfile_version,
 			});
 		}
+		if let LockedTool::Aqua(lock) = tool {
+			let mut files = lock.assets.iter().flat_map(|asset| &asset.files);
+			if let Some((command, file)) = files.find(|(command, file)| !_valid_command(command) || !_valid_file_path(file)) {
+				return Err(LockError::InvalidFileEntry {
+					identity: Box::new(identity),
+					command: command.clone(),
+					path: file.clone(),
+				});
+			}
+		}
 	}
 	Ok(())
 }
@@ -308,6 +331,16 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 fn _valid_install_path(path: &Path) -> bool {
 	let mut components = path.components();
 	matches!(components.next(), Some(Component::Normal(_))) && matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+// a command names its shim and link, so it cannot contain folders
+fn _valid_command(command: &str) -> bool {
+	_valid_file_path(command) && !command.contains('/')
+}
+
+// the lock is shared across hosts, so windows separators and drives are rejected on every host
+fn _valid_file_path(path: &str) -> bool {
+	!path.is_empty() && !path.contains(['\\', ':']) && Path::new(path).components().all(|component| matches!(component, Component::Normal(_)))
 }
 
 #[derive(Deserialize)]
@@ -333,6 +366,7 @@ impl Default for Lock {
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub(crate) enum LockedTool {
+	Aqua(AquaLock),
 	Github(GithubLock),
 	Java(JavaLock),
 	Node(NodeLock),
@@ -345,6 +379,7 @@ pub(crate) enum LockedTool {
 impl LockedTool {
 	pub(crate) fn identity(&self) -> Identity {
 		match self {
+			Self::Aqua(lock) => Identity::Aqua(lock.identity.clone()),
 			Self::Github(lock) => Identity::Github(lock.identity.clone()),
 			Self::Java(lock) => Identity::Java(lock.identity.clone()),
 			Self::Node(lock) => Identity::Node(lock.identity.clone()),
@@ -357,6 +392,7 @@ impl LockedTool {
 
 	pub(crate) fn version(&self) -> &str {
 		match self {
+			Self::Aqua(lock) => &lock.version,
 			Self::Github(lock) => &lock.tag_name,
 			Self::Java(lock) => &lock.version,
 			Self::Node(lock) => &lock.version,
@@ -369,6 +405,7 @@ impl LockedTool {
 
 	pub(crate) fn install_path(&self, target: LockTarget) -> PathBuf {
 		match self {
+			Self::Aqua(lock) => aqua::install_path(lock),
 			Self::Github(lock) => github::install_path(lock.identity.api_url.as_ref(), &lock.identity.full_name, &lock.tag_name),
 			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
 			Self::Node(lock) => node::install_path(&lock.version),
@@ -381,7 +418,7 @@ impl LockedTool {
 
 	pub(crate) fn installer(&self) -> Installer {
 		match self {
-			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => Installer::Archive,
+			Self::Aqua(_) | Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Python(_) => Installer::Archive,
 			Self::Npm(_) => Installer::Npm,
 			Self::Pypi(_) => Installer::Uv,
 			Self::Rust(_) => Installer::Rustup,
@@ -391,29 +428,45 @@ impl LockedTool {
 	// a release without an asset for this target fails rather than resolves again
 	pub(crate) fn asset_for(&self, target: LockTarget) -> Result<ResolvedAsset, LockError> {
 		let asset = match self {
-			Self::Github(lock) => lock.assets.iter().find(|asset| asset.targets.contains(&target)).map(|asset| ResolvedAsset {
+			Self::Aqua(lock) => lock.assets.iter().find(|asset| asset.targets.contains(&target)).map(|asset| ResolvedAsset {
 				url: asset.url.clone(),
 				size: asset.size,
 				format: asset.format.clone(),
 				integrity: asset.integrity.clone(),
+				strip_wrappers: false,
+				files: Some(asset.files.clone()),
+			}),
+			Self::Github(lock) => lock.assets.iter().find(|asset| asset.targets.contains(&target)).map(|asset| ResolvedAsset {
+				url: asset.url.clone(),
+				size: Some(asset.size),
+				format: asset.format.clone(),
+				integrity: asset.integrity.clone(),
+				strip_wrappers: true,
+				files: None,
 			}),
 			Self::Java(lock) => lock.assets.iter().find(|asset| asset.targets.contains(&target)).map(|asset| ResolvedAsset {
 				url: asset.url.clone(),
-				size: asset.size,
+				size: Some(asset.size),
 				format: asset.format.clone(),
 				integrity: asset.integrity.clone(),
+				strip_wrappers: true,
+				files: None,
 			}),
 			Self::Node(lock) => lock.assets.iter().find(|asset| asset.targets.contains(&target)).map(|asset| ResolvedAsset {
 				url: asset.url.clone(),
-				size: asset.size,
+				size: Some(asset.size),
 				format: asset.format.clone(),
 				integrity: asset.integrity.clone(),
+				strip_wrappers: true,
+				files: None,
 			}),
 			Self::Python(lock) => python::asset_for(target, lock)?.map(|asset| ResolvedAsset {
 				url: asset.url,
-				size: asset.size,
+				size: Some(asset.size),
 				format: asset.format,
 				integrity: asset.integrity,
+				strip_wrappers: true,
+				files: None,
 			}),
 			// npm, uv and rustup download their own files so there is nothing to fetch
 			Self::Npm(_) | Self::Pypi(_) | Self::Rust(_) => None,
@@ -426,6 +479,7 @@ impl LockedTool {
 
 	fn asset_urls(&self) -> Vec<&str> {
 		match self {
+			Self::Aqua(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Github(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Java(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
 			Self::Node(lock) => lock.assets.iter().map(|asset| asset.url.as_str()).collect(),
@@ -444,14 +498,15 @@ impl LockedTool {
 			},
 			Self::Node(lock) => NodeOptions::from_process()?.asset_url_prefix(&lock.version),
 			Self::Python(lock) => PythonOptions::from_process()?.asset_url_prefix(&lock.version, &lock.build),
-			Self::Npm(_) | Self::Pypi(_) | Self::Rust(_) => return Ok(None),
+			// an aqua package can be on any host so its urls have no common prefix
+			Self::Aqua(_) | Self::Npm(_) | Self::Pypi(_) | Self::Rust(_) => return Ok(None),
 		};
 		Ok(Some(prefix))
 	}
 
 	pub(crate) fn backend_env(&self, install_dir: &Path) -> BTreeMap<String, String> {
 		match self {
-			Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) | Self::Pypi(_) => BTreeMap::new(),
+			Self::Aqua(_) | Self::Github(_) | Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) | Self::Pypi(_) => BTreeMap::new(),
 			Self::Rust(lock) => rust::env(install_dir, &lock.version),
 		}
 	}
@@ -460,6 +515,7 @@ impl LockedTool {
 impl fmt::Display for LockedTool {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
+			Self::Aqua(lock) => write!(f, "aqua:{}@{}", lock.identity.name, lock.version),
 			Self::Github(lock) => {
 				write!(f, "github:{}@{}", lock.identity.full_name, lock.tag_name)?;
 				if let Some(url) = &lock.identity.api_url {
@@ -495,6 +551,15 @@ pub(crate) enum Installer {
 	Npm,
 	Uv,
 	Rustup,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct AquaLock {
+	#[serde(flatten)]
+	pub(crate) identity: AquaIdentity,
+	pub(crate) version: String,
+	#[serde(default, rename = "asset", skip_serializing_if = "Vec::is_empty")]
+	pub(crate) assets: Vec<AquaAsset>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -561,7 +626,18 @@ pub(crate) struct RustLock {
 }
 
 // supported integrity algorithms and their hex digest lengths
-const INTEGRITY_ALGORITHMS: [(&str, usize); 1] = [("sha256", 64)];
+const INTEGRITY_ALGORITHMS: [(&str, usize); 2] = [("sha256", 64), ("sha512", 128)];
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct AquaAsset {
+	pub(crate) targets: Vec<LockTarget>,
+	pub(crate) url: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) size: Option<u64>, // some servers do not report one
+	pub(crate) format: ArchiveFormat,
+	pub(crate) integrity: String,
+	pub(crate) files: BTreeMap<String, String>, // paths inside the install folder keyed by command name
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct GithubAsset {
@@ -783,6 +859,11 @@ pub(crate) enum LockError {
 		version: u32,
 	},
 	InvalidInstallPath(PathBuf),
+	InvalidFileEntry {
+		identity: Box<Identity>,
+		command: String,
+		path: String,
+	},
 	UnexpectedAssetUrl {
 		url: String,
 		identity: Box<Identity>,
@@ -870,6 +951,7 @@ impl fmt::Display for LockError {
 			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
 			Self::UnsupportedLockfileVersion { identity, version } => write!(f, "unsupported npm lockfile version {version} of '{identity}' in lock, expected 3"),
 			Self::InvalidInstallPath(path) => write!(f, "invalid install path '{}' in lock", path.display()),
+			Self::InvalidFileEntry { identity, command, path } => write!(f, "invalid file '{command}' = '{path}' of '{identity}' in lock"),
 			Self::UnexpectedAssetUrl {
 				url,
 				identity,
@@ -931,6 +1013,7 @@ impl std::error::Error for LockError {
 			Self::DuplicateTarget { .. } => None,
 			Self::UnsupportedLockfileVersion { .. } => None,
 			Self::InvalidInstallPath(_) => None,
+			Self::InvalidFileEntry { .. } => None,
 			Self::UnexpectedAssetUrl { .. } => None,
 			Self::ConflictingInstallPath { .. } => None,
 			Self::ConflictingVersion { .. } => None,
@@ -1370,6 +1453,50 @@ mod tests {
 	}
 
 	#[test]
+	fn writes_aqua_vars_and_files() {
+		let dir = tempfile::tempdir().unwrap();
+		// the second asset has no size or integrity
+		let text = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "aqua"
+		name = "owner/tool"
+		requested = "latest"
+		version = "v1.0.0"
+
+		[tool.vars]
+		channel = "stable"
+
+		[[tool.asset]]
+		targets = ["x86_64-linux-gnu"]
+		url = "https://example.com/tool.tar.gz"
+		size = 3
+		format = "tar_gz"
+		integrity = "sha256:{sha256}"
+
+		[tool.asset.files]
+		tool = "tool-1.0.0/bin/tool"
+		tool-server = "tool-1.0.0/bin/server"
+		toolx = "tool-1.0.0/bin/tool"
+
+		[[tool.asset]]
+		targets = ["x86_64-windows-msvc"]
+		url = "https://example.com/tool.zip"
+		format = "zip"
+		integrity = ""
+
+		[tool.asset.files]
+		tool = "tool.exe"
+		"#, sha256 = "0".repeat(64)};
+		std::fs::write(dir.path().join("outpost.lock"), &text).unwrap();
+		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+		assert!(_check_tools(&lock.tools).is_ok());
+		write(&dir.path().join("outpost.lock"), &lock).unwrap();
+		assert_eq!(std::fs::read_to_string(dir.path().join("outpost.lock")).unwrap(), text);
+	}
+
+	#[test]
 	fn writes_one_line_per_npm_package() {
 		let dir = tempfile::tempdir().unwrap();
 		let text = indoc! {r#"
@@ -1457,7 +1584,7 @@ mod asset_tests {
 	#[test]
 	fn rejects_invalid_integrity() {
 		let dir = tempfile::tempdir().unwrap();
-		for integrity in ["0123abcd", "sha512:0123abcd", "sha256:0123abcd"] {
+		for integrity in ["0123abcd", "md5:0123abcd", "sha256:0123abcd", "sha512:0123abcd"] {
 			let text = formatdoc! {r#"
 			version = 1
 
@@ -1569,15 +1696,59 @@ mod asset_tests {
 		let asset = tool.asset_for(LockTarget::Aarch64Macos).unwrap();
 		let expected = ResolvedAsset {
 			url: "https://example.com/tool.tar.gz".to_owned(),
-			size: 3,
+			size: Some(3),
 			format: ArchiveFormat::TarGz,
 			integrity: format!("sha256:{}", "0".repeat(64)),
+			strip_wrappers: true,
+			files: None,
 		};
 		assert_eq!(asset, expected);
 		// another target has no asset, so it fails
 		let error = tool.asset_for(LockTarget::X86_64LinuxGnu).err().unwrap();
 		let no_asset = matches!(error, LockError::NoAsset { target, .. } if target == LockTarget::X86_64LinuxGnu);
 		assert!(no_asset, "{error}");
+	}
+
+	#[test]
+	fn rejects_invalid_file_entries() {
+		let dir = tempfile::tempdir().unwrap();
+		let cases = [
+			("", "tool"),
+			(".", "tool"),
+			("..", "tool"),
+			("bin/tool", "tool"),
+			("tool", ""),
+			("tool", "/bin/tool"),
+			("tool", "../tool"),
+			("tool", "bin/../../tool"),
+			("tool", r"..\tool"),
+			("tool", "C:/tool"),
+		];
+		for (command, path) in cases {
+			let text = formatdoc! {r#"
+			version = 1
+
+			[[tool]]
+			backend = "aqua"
+			name = "owner/tool"
+			requested = "latest"
+			version = "v1.0.0"
+
+			[[tool.asset]]
+			targets = ["x86_64-linux-gnu"]
+			url = "https://example.com/tool.tar.gz"
+			format = "tar_gz"
+			integrity = ""
+
+			[tool.asset.files]
+			'{command}' = '{path}'
+			"#};
+			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
+			let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
+			let error = _check_tools(&lock.tools).err().unwrap();
+			let invalid_entry = matches!(&error, LockError::InvalidFileEntry { command: c, path: p, .. } if c == command && p == path);
+			assert!(invalid_entry, "{error}");
+		}
 	}
 }
 

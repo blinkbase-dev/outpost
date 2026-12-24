@@ -48,8 +48,8 @@ impl ResolutionCache {
 					}
 					cache.github.insert(path, file);
 				}
-				// core, npm and pypi resolutions skip the cache
-				Identity::Java(_) | Identity::Node(_) | Identity::Npm(_) | Identity::Python(_) | Identity::Pypi(_) | Identity::Rust(_) => {}
+				// aqua, core, npm and pypi resolutions skip the cache
+				Identity::Aqua(_) | Identity::Java(_) | Identity::Node(_) | Identity::Npm(_) | Identity::Python(_) | Identity::Pypi(_) | Identity::Rust(_) => {}
 			}
 		}
 		cache
@@ -76,7 +76,7 @@ impl ResolutionCache {
 						})
 					})
 			}
-			Identity::Java(_) | Identity::Node(_) | Identity::Npm(_) | Identity::Python(_) | Identity::Pypi(_) | Identity::Rust(_) => None,
+			Identity::Aqua(_) | Identity::Java(_) | Identity::Node(_) | Identity::Npm(_) | Identity::Python(_) | Identity::Pypi(_) | Identity::Rust(_) => None,
 		}
 	}
 

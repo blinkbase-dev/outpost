@@ -27,16 +27,16 @@ use crate::registry::{
 use crate::template::{AquaTemplate, AquaTemplateError, AquaTemplateInput};
 
 impl AquaPackage {
-	// return the origin that lists the package versions, or none when the package has no repository and requires a pinned version
-	// a current version reads the origin from the version override it falls under
-	pub fn version_origin(&self, current_version: Option<&str>) -> Result<Option<AquaVersionOrigin<'_>>, AquaPackageError> {
+	// return the provider that lists the package versions, or none when the package has no repository and requires a pinned version
+	// a current version reads the provider from the version override it falls under
+	pub fn version_provider(&self, current_version: Option<&str>) -> Result<Option<AquaVersionProvider<'_>>, AquaPackageError> {
 		let package = match current_version {
 			Some(version) => self._for_version(version),
 			None => AquaEffectivePackage::new(self),
 		};
 		match package.r#type {
 			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease => {
-				return Ok(Some(AquaVersionOrigin::ForgeRelease {
+				return Ok(Some(AquaVersionProvider::ForgeReleases {
 					r#type: package.r#type,
 					host: _host(package.r#type, package.host).ok_or(AquaPackageError::MissingField("host"))?,
 					owner: package.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?,
@@ -53,8 +53,8 @@ impl AquaPackage {
 			return Ok(None);
 		};
 		Ok(Some(match package.version_source {
-			Some(AquaVersionSource::GithubTag) => AquaVersionOrigin::GithubTag { owner, repo },
-			_ => AquaVersionOrigin::GithubRelease { owner, repo },
+			Some(AquaVersionSource::GithubTag) => AquaVersionProvider::GithubTags { owner, repo },
+			_ => AquaVersionProvider::GithubReleases { owner, repo },
 		}))
 	}
 
@@ -122,16 +122,16 @@ impl AquaPackage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AquaVersionOrigin<'a> {
-	GithubRelease {
+pub enum AquaVersionProvider<'a> {
+	GithubReleases {
 		owner: &'a str,
 		repo: &'a str,
 	},
-	GithubTag {
+	GithubTags {
 		owner: &'a str,
 		repo: &'a str,
 	},
-	ForgeRelease {
+	ForgeReleases {
 		r#type: AquaPackageType,
 		host: &'a str,
 		owner: &'a str,
@@ -141,6 +141,9 @@ pub enum AquaVersionOrigin<'a> {
 
 #[derive(Debug)]
 pub struct AquaAsset {
+	pub r#type: AquaPackageType,
+	pub repo_owner: Option<String>,
+	pub repo_name: Option<String>,
 	pub url: Url,
 	pub name: String,
 	pub format: AquaFormat,
@@ -460,6 +463,9 @@ impl<'a> AquaEffectivePackage<'a> {
 		let files = self._locate_files(&input, &asset, format, version, platform)?;
 		let checksum = self._locate_checksum(&input, &url, &asset, version, platform, arch)?;
 		Ok(AquaAsset {
+			r#type: self.r#type,
+			repo_owner: self.repo_owner.map(str::to_owned),
+			repo_name: self.repo_name.map(str::to_owned),
 			url,
 			name,
 			format,

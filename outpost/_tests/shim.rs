@@ -142,6 +142,7 @@ mod index_binaries {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
+	use crate::_fixtures::_binary;
 
 	const LOCK: &str = indoc! {r#"
 	version = 1
@@ -229,6 +230,82 @@ mod index_binaries {
 			assert_eq!(std::fs::read_to_string(&shim).unwrap(), SHIM_SCRIPT);
 			assert_eq!(std::fs::read_to_string(&other_shim).unwrap(), SHIM_SCRIPT);
 		}
+	}
+
+	#[test]
+	fn indexes_tools_pinned_by_several_locks_once() {
+		// the dev lock pins the same tool as the base lock
+		let fixture = Fixture::new("").with_lock(LOCK).with_env("dev", "").with_env_lock("dev", LOCK);
+		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+		fixture.script("github_a_repo/1.0.0", name, 7);
+		let output = fixture.run(OP, &["shim"], &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let state = fixture.state();
+		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
+		let expected = formatdoc! {r#"
+		version = 1
+		registered_paths = []
+
+		[binaries.{install_path}]
+		search_paths = [""]
+		binaries = ["{name}"]
+
+		[[shims.tool]]
+		backend = "github"
+		api_url = ""
+		full_name = "a/repo"
+		lane = ""
+		requested = "1"
+		install_path = {install_path}
+		binary = "{name}"
+		"#};
+		assert_eq!(state, expected);
+	}
+
+	#[test]
+	fn indexes_files_listed_in_a_lock() {
+		let (tool, toolx, other) = (_binary("tool"), _binary("toolx"), _binary("other"));
+		let lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "aqua"
+		name = "owner/tool"
+		requested = "latest"
+		version = "v1.0.0"
+
+		[[tool.asset]]
+		targets = [
+		 "x86_64-linux-gnu",
+		 "aarch64-linux-gnu",
+		 "x86_64-linux-musl",
+		 "aarch64-linux-musl",
+		 "x86_64-macos",
+		 "aarch64-macos",
+		 "x86_64-windows-msvc",
+		 "aarch64-windows-msvc",
+		]
+		url = "https://example.com/tool.tar.gz"
+		format = "tar_gz"
+		integrity = ""
+
+		[tool.asset.files]
+		tool = "tool-1.0.0/bin/{tool}"
+		toolx = "tool-1.0.0/bin/{tool}"
+		"#};
+		let fixture = Fixture::new("").with_lock(&lock);
+		fixture.script("aqua_owner_tool/1.0.0", &format!("tool-1.0.0/bin/{tool}"), 7);
+		fixture.script("aqua_owner_tool/1.0.0", &format!("tool-1.0.0/bin/{toolx}"), 7);
+		fixture.script("aqua_owner_tool/1.0.0", &other, 7); // not in the lock so it gets no shim
+		let output = fixture.run(OP, &["shim"], &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		let shims = std::fs::read_dir(fixture.config_dir.join("shims")).unwrap();
+		let mut names: Vec<_> = shims.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+		names.sort();
+		let extension = if cfg!(windows) { ".exe" } else { "" };
+		assert_eq!(names, [format!("tool{extension}"), format!("toolx{extension}")]);
 	}
 
 	#[test]
@@ -334,37 +411,6 @@ mod index_binaries {
 			use std::os::unix::fs::PermissionsExt;
 			assert_eq!(std::fs::metadata(&shim).unwrap().permissions().mode() & 0o111, 0o111);
 		}
-	}
-
-	#[test]
-	fn indexes_tools_pinned_by_several_locks_once() {
-		// the dev lock pins the same tool as the base lock
-		let fixture = Fixture::new("").with_lock(LOCK).with_env("dev", "").with_env_lock("dev", LOCK);
-		let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-		fixture.script("github_a_repo/1.0.0", name, 7);
-		let output = fixture.run(OP, &["shim"], &[]);
-		let stderr = String::from_utf8(output.stderr).unwrap();
-		assert!(output.status.success(), "{stderr}");
-		let state = fixture.state();
-		let install_path = _toml_path(&PathBuf::from("github_a_repo").join("1.0.0"));
-		let expected = formatdoc! {r#"
-		version = 1
-		registered_paths = []
-
-		[binaries.{install_path}]
-		search_paths = [""]
-		binaries = ["{name}"]
-
-		[[shims.tool]]
-		backend = "github"
-		api_url = ""
-		full_name = "a/repo"
-		lane = ""
-		requested = "1"
-		install_path = {install_path}
-		binary = "{name}"
-		"#};
-		assert_eq!(state, expected);
 	}
 }
 

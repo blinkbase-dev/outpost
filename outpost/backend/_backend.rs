@@ -3,6 +3,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ArchiveFormat {
+	Raw,
+	Gz,
+	Xz,
+	Zst,
+	Tar,
 	TarGz,
 	TarXz,
 	TarZst,

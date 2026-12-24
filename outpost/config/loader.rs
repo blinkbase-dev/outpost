@@ -91,6 +91,10 @@ impl Config {
 			};
 			// the tool key picks the options table and the shorthand form fills the same table
 			let options = match &tool_key {
+				ToolKey::Aqua { .. } => ToolOptions::Aqua(match value {
+					toml::Value::String(version) => AquaOptionsTable { version, ..Default::default() },
+					table => table.try_into().map_err(invalid)?,
+				}),
 				ToolKey::Github { .. } => {
 					let mut options: GithubOptionsTable = match value {
 						toml::Value::String(version) => GithubOptionsTable { version, ..Default::default() },
@@ -163,6 +167,7 @@ pub(crate) struct ToolTable {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolOptions {
+	Aqua(AquaOptionsTable),
 	Github(GithubOptionsTable),
 	Java(JavaOptionsTable),
 	Node(NodeOptionsTable),
@@ -175,6 +180,7 @@ pub(crate) enum ToolOptions {
 impl ToolOptions {
 	pub(crate) fn env(&self) -> Option<&IndexMap<String, String>> {
 		match self {
+			Self::Aqua(table) => table.env.as_ref(),
 			Self::Github(table) => table.env.as_ref(),
 			Self::Java(table) => table.env.as_ref(),
 			Self::Node(table) => table.env.as_ref(),
@@ -184,6 +190,18 @@ impl ToolOptions {
 			Self::Rust(table) => table.env.as_ref(),
 		}
 	}
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AquaOptionsTable {
+	pub(crate) version: String,
+	#[serde(default)]
+	pub(crate) vars: Option<BTreeMap<String, String>>,
+	#[serde(default)]
+	pub(crate) expose: Option<Vec<String>>,
+	#[serde(default)]
+	pub(crate) env: Option<IndexMap<String, String>>,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -344,6 +362,7 @@ mod tests {
 
 	fn _version(tool: &ToolTable) -> &str {
 		match &tool.options {
+			ToolOptions::Aqua(table) => &table.version,
 			ToolOptions::Github(table) => &table.version,
 			ToolOptions::Java(table) => &table.version,
 			ToolOptions::Node(table) => &table.version,

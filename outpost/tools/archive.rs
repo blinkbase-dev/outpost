@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -6,11 +7,12 @@ use std::time::{Duration, Instant};
 use rayon::ThreadPool;
 use reqwest::Client;
 use sha2::digest::DynDigest;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
 use crate::backend::_backend::ArchiveFormat;
+use crate::backend::aqua;
 use crate::tools::lock::{LockTarget, LockedTool};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -76,35 +78,42 @@ pub(crate) async fn install_parallel(
 }
 
 async fn _download_asset(http: &Client, asset: &ResolvedAsset, dir: &Path, name: &str, index: usize, progress: &ArchiveProgressFn) -> Result<PathBuf, Error> {
-	let on_download = |written: u64| {
+	let on_download = |written: u64, total: u64| {
 		progress(ArchiveProgress {
 			index,
 			stage: ArchiveStage::Download,
 			done: written,
-			total: asset.size,
+			total,
 			finished: false,
 		})
 	};
-	let checksum = asset.digest().map_or("", |(_, hex)| hex);
-	if checksum.is_empty() {
+	let Some((algorithm, checksum)) = asset.digest() else {
 		return download(http, &asset.url, dir, name, asset.size, None, &on_download).await;
-	}
-	let mut hasher = Sha256::new();
-	let path = download(http, &asset.url, dir, name, asset.size, Some(&mut hasher), &on_download).await?;
+	};
+	let mut hasher: Box<dyn DynDigest + Send> = match algorithm {
+		"sha256" => Box::new(Sha256::new()),
+		"sha512" => Box::new(Sha512::new()),
+		_ => return Err(format!("unsupported checksum algorithm '{algorithm}' for {}", asset.url).into()),
+	};
+	let path = download(http, &asset.url, dir, name, asset.size, Some(&mut *hasher), &on_download).await?;
 	let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
 	if !digest.eq_ignore_ascii_case(checksum) {
-		return Err(format!("sha256 mismatch for {}: expected {checksum}, got {digest}", path.display()).into());
+		return Err(format!("{algorithm} mismatch for {}: expected {checksum}, got {digest}", path.display()).into());
 	}
 	Ok(path)
 }
 
 fn _extract_asset(archive: &Path, dest: &Path, asset: &ResolvedAsset, index: usize, progress: &ArchiveProgressFn) -> Result<(), Error> {
-	extract(archive, dest, &asset.format, &|read: u64| {
+	let size = match asset.size {
+		Some(size) => size,
+		None => std::fs::metadata(archive)?.len(),
+	};
+	extract(archive, dest, &asset.format, asset.files.as_ref(), asset.strip_wrappers, &|read: u64| {
 		progress(ArchiveProgress {
 			index,
 			stage: ArchiveStage::Extract,
-			done: read.min(asset.size),
-			total: asset.size,
+			done: read.min(size),
+			total: size,
 			finished: false,
 		})
 	})?;
@@ -117,17 +126,18 @@ async fn download(
 	url: &str,
 	dir: &Path,
 	name: &str,
-	size: u64,
+	size: Option<u64>,
 	mut hasher: Option<&mut (dyn DynDigest + Send)>,
-	progress: &(dyn Fn(u64) + Sync),
+	progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<PathBuf, Error> {
 	let path = dir.join(name);
 	let part = dir.join(format!("{name}.part"));
 	// report before connecting so the row shows while waiting for the response
-	progress(0);
+	progress(0, size.unwrap_or_default());
 	let mut response = http.get(url).send().await?.error_for_status()?;
+	let total = size.or(response.content_length()).unwrap_or_default();
 	// report again so the speed counts from the response
-	progress(0);
+	progress(0, total);
 	let mut file = tokio::fs::File::create(&part).await?;
 	let (mut written, mut last) = (0u64, Instant::now());
 	while let Some(chunk) = response.chunk().await? {
@@ -137,21 +147,28 @@ async fn download(
 			hasher.update(&chunk);
 		}
 		if last.elapsed() >= PROGRESS_INTERVAL {
-			progress(written);
+			progress(written, total);
 			last = Instant::now();
 		}
 	}
 	file.flush().await?;
 	drop(file);
-	if written != size {
+	if let Some(size) = size.filter(|size| *size != written) {
 		return Err(format!("size mismatch for {}: expected {size}, got {written}", path.display()).into());
 	}
 	tokio::fs::rename(&part, &path).await?;
-	progress(written);
+	progress(written, total);
 	Ok(path)
 }
 
-fn extract(archive: &Path, dest: &Path, format: &ArchiveFormat, progress: &(dyn Fn(u64) + Sync)) -> Result<(), Error> {
+fn extract(
+	archive: &Path,
+	dest: &Path,
+	format: &ArchiveFormat,
+	files: Option<&BTreeMap<String, String>>,
+	strip_wrappers: bool,
+	progress: &(dyn Fn(u64) + Sync),
+) -> Result<(), Error> {
 	std::fs::create_dir_all(dest.parent().ok_or("invalid install path")?)?;
 	let name = archive.file_name().and_then(|name| name.to_str()).ok_or("invalid archive path")?;
 	let temp = archive.with_file_name(format!("{name}.tmp"));
@@ -159,47 +176,77 @@ fn extract(archive: &Path, dest: &Path, format: &ArchiveFormat, progress: &(dyn 
 	std::fs::create_dir_all(&temp)?;
 	let file = std::fs::File::open(archive)?;
 	let total = file.metadata()?.len();
-	let file = ProgressReader::new(file, progress);
+	let reader = ProgressReader::new(file, progress);
 	progress(0);
+	// a single file download has only one file, and any other commands are links to it
+	let file = files.and_then(|files| files.values().next());
+	let file_path = file.map(|file| temp.join(file)).ok_or("the lock has no name for the downloaded file");
 	match format {
+		ArchiveFormat::Raw => {
+			drop(reader); // windows cannot move the folder later while a file inside it is open
+			std::fs::rename(archive, file_path?)?;
+		}
+		ArchiveFormat::Gz => {
+			let mut decoder = flate2::read::MultiGzDecoder::new(reader);
+			io::copy(&mut decoder, &mut std::fs::File::create(file_path?)?)?;
+		}
+		ArchiveFormat::Xz => {
+			let mut decoder = liblzma::read::XzDecoder::new_multi_decoder(reader);
+			io::copy(&mut decoder, &mut std::fs::File::create(file_path?)?)?;
+		}
+		ArchiveFormat::Zst => {
+			let mut decoder = zstd::stream::read::Decoder::new(reader)?;
+			io::copy(&mut decoder, &mut std::fs::File::create(file_path?)?)?;
+		}
+		ArchiveFormat::Tar => {
+			let mut archive = tar::Archive::new(reader);
+			for entry in archive.entries()? {
+				entry?.unpack_in(&temp)?;
+			}
+		}
 		ArchiveFormat::TarGz => {
-			let decoder = flate2::read::GzDecoder::new(file);
+			let decoder = flate2::read::MultiGzDecoder::new(reader);
 			let mut archive = tar::Archive::new(decoder);
 			for entry in archive.entries()? {
 				entry?.unpack_in(&temp)?;
 			}
 		}
 		ArchiveFormat::TarXz => {
-			let decoder = liblzma::read::XzDecoder::new(file);
+			let decoder = liblzma::read::XzDecoder::new_multi_decoder(reader);
 			let mut archive = tar::Archive::new(decoder);
 			for entry in archive.entries()? {
 				entry?.unpack_in(&temp)?;
 			}
 		}
 		ArchiveFormat::TarZst => {
-			let decoder = zstd::stream::read::Decoder::new(file)?;
+			let decoder = zstd::stream::read::Decoder::new(reader)?;
 			let mut archive = tar::Archive::new(decoder);
 			for entry in archive.entries()? {
 				entry?.unpack_in(&temp)?;
 			}
 		}
 		ArchiveFormat::Zip => {
-			let mut archive = zip::ZipArchive::new(file)?;
+			let mut archive = zip::ZipArchive::new(reader)?;
 			archive.extract(&temp)?;
 		}
 	}
 	// descends through single-child directories to strip wrapper directories
 	let mut source = temp.clone();
-	loop {
-		let mut entries = std::fs::read_dir(&source)?;
-		let Some(entry) = entries.next() else {
-			break;
-		};
-		let entry = entry?;
-		if !entry.file_type()?.is_dir() || entries.next().is_some() {
-			break;
+	if strip_wrappers {
+		loop {
+			let mut entries = std::fs::read_dir(&source)?;
+			let Some(entry) = entries.next() else {
+				break;
+			};
+			let entry = entry?;
+			if !entry.file_type()?.is_dir() || entries.next().is_some() {
+				break;
+			}
+			source = entry.path();
 		}
-		source = entry.path();
+	}
+	if let Some(files) = files {
+		_prepare_files(&source, files)?;
 	}
 	if dest.exists() {
 		std::fs::remove_dir_all(dest)?;
@@ -210,6 +257,27 @@ fn extract(archive: &Path, dest: &Path, format: &ArchiveFormat, progress: &(dyn 
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 	progress(total);
+	Ok(())
+}
+
+fn _prepare_files(dir: &Path, files: &BTreeMap<String, String>) -> Result<(), Error> {
+	for (command, file) in files {
+		let path = dir.join(file);
+		if !path.is_file() {
+			return Err(format!("file '{file}' of command '{command}' is not in the download").into());
+		}
+		// some archives do not store the permission
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+		}
+		let binary_path = dir.join(aqua::binary_path(command, file));
+		// some systems ignore case, so names that differ can still be the same file
+		if binary_path.canonicalize().ok() != Some(path.canonicalize()?) {
+			std::fs::hard_link(&path, &binary_path).map_err(|error| format!("failed to link command '{command}' to '{file}': {error}"))?; // windows symlinks need extra rights
+		}
+	}
 	Ok(())
 }
 
@@ -254,9 +322,11 @@ impl<R: Seek> Seek for ProgressReader<'_, R> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedAsset {
 	pub(crate) url: String,
-	pub(crate) size: u64,
+	pub(crate) size: Option<u64>, // some servers do not report one
 	pub(crate) format: ArchiveFormat,
 	pub(crate) integrity: String,
+	pub(crate) strip_wrappers: bool,                    // aqua file paths include the wrapper directories
+	pub(crate) files: Option<BTreeMap<String, String>>, // only aqua lists its files
 }
 
 impl ResolvedAsset {
@@ -567,13 +637,15 @@ mod install_parallel_tests {
 
 #[cfg(test)]
 mod download_tests {
+	use std::sync::Mutex;
+
 	use wiremock::matchers::{method, path};
 	use wiremock::{Mock, MockServer, ResponseTemplate};
 
 	use super::*;
 	use crate::backend::_fixtures::http;
 
-	async fn serve(body: Vec<u8>, status: u16) -> MockServer {
+	async fn _serve(body: Vec<u8>, status: u16) -> MockServer {
 		let server = MockServer::start().await;
 		Mock::given(method("GET"))
 			.and(path("/asset.tar.gz"))
@@ -585,11 +657,10 @@ mod download_tests {
 
 	#[tokio::test]
 	async fn downloads_and_renames_part_file() {
-		let server = serve(b"payload".to_vec(), 200).await;
+		let server = _serve(b"payload".to_vec(), 200).await;
 		let dir = tempfile::tempdir().unwrap();
-		let path = download(&http(), &format!("{}/asset.tar.gz", server.uri()), dir.path(), "asset.tar.gz", 7, None, &|_| {})
-			.await
-			.unwrap();
+		let url = format!("{}/asset.tar.gz", server.uri());
+		let path = download(&http(), &url, dir.path(), "asset.tar.gz", Some(7), None, &|_, _| {}).await.unwrap();
 		assert_eq!(std::fs::read(&path).unwrap(), b"payload");
 		assert!(!dir.path().join("asset.tar.gz.part").exists());
 	}
@@ -598,36 +669,75 @@ mod download_tests {
 	async fn streams_large_body() {
 		let body = vec![b'x'; 1024 * 1024];
 		let size = body.len() as u64;
-		let server = serve(body, 200).await;
+		let server = _serve(body, 200).await;
 		let dir = tempfile::tempdir().unwrap();
-		let path = download(&http(), &format!("{}/asset.tar.gz", server.uri()), dir.path(), "asset.tar.gz", size, None, &|_| {})
-			.await
-			.unwrap();
+		let url = format!("{}/asset.tar.gz", server.uri());
+		let path = download(&http(), &url, dir.path(), "asset.tar.gz", Some(size), None, &|_, _| {}).await.unwrap();
 		assert_eq!(std::fs::read(&path).unwrap().len() as u64, size);
 	}
 
 	#[tokio::test]
-	async fn rejects_size_mismatch() {
-		let server = serve(b"payload".to_vec(), 200).await;
+	async fn reports_response_size() {
+		let server = _serve(b"payload".to_vec(), 200).await;
 		let dir = tempfile::tempdir().unwrap();
-		let error = download(&http(), &format!("{}/asset.tar.gz", server.uri()), dir.path(), "asset.tar.gz", 1, None, &|_| {})
+		let url = format!("{}/asset.tar.gz", server.uri());
+		let totals = Mutex::new(Vec::new());
+		let progress = |_, total| totals.lock().unwrap().push(total);
+		download(&http(), &url, dir.path(), "asset.tar.gz", None, None, &progress).await.unwrap();
+		let totals = totals.into_inner().unwrap();
+		// the size is unknown until the server responds
+		assert_eq!(totals[0], 0);
+		assert!(totals[1..].iter().all(|total| *total == 7), "{totals:?}");
+	}
+
+	#[tokio::test]
+	async fn verifies_known_size() {
+		let server = _serve(b"payload".to_vec(), 200).await;
+		let dir = tempfile::tempdir().unwrap();
+		let url = format!("{}/asset.tar.gz", server.uri());
+		let error = download(&http(), &url, dir.path(), "asset.tar.gz", Some(1), None, &|_, _| {})
 			.await
 			.unwrap_err();
 		assert!(error.to_string().contains("size mismatch"), "{error}");
 		assert!(!dir.path().join("asset.tar.gz").exists());
 		assert!(dir.path().join("asset.tar.gz.part").exists());
+		let path = download(&http(), &url, dir.path(), "asset.tar.gz", None, None, &|_, _| {}).await.unwrap();
+		assert_eq!(std::fs::read(&path).unwrap(), b"payload");
 	}
 
 	#[tokio::test]
 	async fn propagates_http_status() {
-		let server = serve(Vec::new(), 404).await;
+		let server = _serve(Vec::new(), 404).await;
 		let dir = tempfile::tempdir().unwrap();
-		let error = download(&http(), &format!("{}/asset.tar.gz", server.uri()), dir.path(), "asset.tar.gz", 7, None, &|_| {})
-			.await
-			.is_err();
+		let url = format!("{}/asset.tar.gz", server.uri());
+		let error = download(&http(), &url, dir.path(), "asset.tar.gz", Some(7), None, &|_, _| {}).await.is_err();
 		assert!(error);
 		assert!(!dir.path().join("asset.tar.gz").exists());
 		assert!(!dir.path().join("asset.tar.gz.part").exists());
+	}
+
+	#[tokio::test]
+	async fn verifies_known_checksum() {
+		let server = _serve(b"payload".to_vec(), 200).await;
+		let dir = tempfile::tempdir().unwrap();
+		let progress: ArchiveProgressFn = Arc::new(|_| {});
+		let hex = |digest: &[u8]| -> String { digest.iter().map(|byte| format!("{byte:02x}")).collect() };
+		let cases = [("sha256", hex(&Sha256::digest(b"payload"))), ("sha512", hex(&Sha512::digest(b"payload")))];
+		for (algorithm, checksum) in cases {
+			let mut asset = ResolvedAsset {
+				url: format!("{}/asset.tar.gz", server.uri()),
+				size: Some(7),
+				format: ArchiveFormat::TarGz,
+				integrity: format!("{algorithm}:{checksum}"),
+				strip_wrappers: true,
+				files: None,
+			};
+			let path = _download_asset(&http(), &asset, dir.path(), "asset.tar.gz", 0, &progress).await.unwrap();
+			assert_eq!(std::fs::read(&path).unwrap(), b"payload");
+			asset.integrity = format!("{algorithm}:{}", "0".repeat(checksum.len()));
+			let error = _download_asset(&http(), &asset, dir.path(), "asset.tar.gz", 0, &progress).await.unwrap_err();
+			assert!(error.to_string().contains(&format!("{algorithm} mismatch")), "{error}");
+		}
 	}
 }
 
@@ -678,12 +788,58 @@ mod extract_tests {
 	}
 
 	#[test]
+	fn extracts_executables() {
+		let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+		gz.write_all(b"binary").unwrap();
+		let mut xz = XzEncoder::new(Vec::new(), 6);
+		xz.write_all(b"binary").unwrap();
+		let mut zst = ZstdEncoder::new(Vec::new(), 0).unwrap();
+		zst.write_all(b"binary").unwrap();
+		let files = BTreeMap::from([("tool".to_owned(), "tool".to_owned()), ("toolx".to_owned(), "tool".to_owned())]);
+		// two streams in one file are read to the end
+		let cases = [
+			(ArchiveFormat::Raw, b"binary".to_vec(), "binary"),
+			(ArchiveFormat::Gz, gz.finish().unwrap().repeat(2), "binarybinary"),
+			(ArchiveFormat::Xz, xz.finish().unwrap().repeat(2), "binarybinary"),
+			(ArchiveFormat::Zst, zst.finish().unwrap().repeat(2), "binarybinary"),
+		];
+		for (format, body, expected) in cases {
+			let dir = tempfile::tempdir().unwrap();
+			let archive = dir.path().join("download");
+			std::fs::write(&archive, body).unwrap();
+			let dest = dir.path().join("tools/owner_repo/1.0.0");
+			// a download without a file name fails
+			assert!(extract(&archive, &dest, &format, None, false, &|_| {}).is_err(), "{format:?}");
+			extract(&archive, &dest, &format, Some(&files), false, &|_| {}).unwrap();
+			assert_eq!(std::fs::read_to_string(dest.join("tool")).unwrap(), expected, "{format:?}");
+			assert_eq!(std::fs::read_to_string(dest.join("toolx")).unwrap(), expected, "{format:?}");
+			assert!(!dir.path().join("download.tmp").exists());
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::PermissionsExt;
+				assert_eq!(std::fs::metadata(dest.join("tool")).unwrap().permissions().mode() & 0o111, 0o111, "{format:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn extracts_tar() {
+		let dir = tempfile::tempdir().unwrap();
+		let archive = dir.path().join("tool.tar");
+		std::fs::write(&archive, tar(Vec::new(), &[("tool-1.0.0/example-tool", b"binary")])).unwrap();
+		let dest = dir.path().join("tools/owner_repo/1.0.0");
+		extract(&archive, &dest, &ArchiveFormat::Tar, None, true, &|_| {}).unwrap();
+		assert_eq!(std::fs::read(dest.join("example-tool")).unwrap(), b"binary");
+		assert!(!dir.path().join("tool.tar.tmp").exists());
+	}
+
+	#[test]
 	fn extracts_tar_gz() {
 		let dir = tempfile::tempdir().unwrap();
 		let archive = dir.path().join("tool.tar.gz");
 		std::fs::write(&archive, tar_gz(&[("tool-1.0.0/example-tool", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("example-tool")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.tar.gz.tmp").exists());
 	}
@@ -694,7 +850,7 @@ mod extract_tests {
 		let archive = dir.path().join("tool.tar.xz");
 		std::fs::write(&archive, tar_xz(&[("tool-1.0.0/example-tool", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarXz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarXz, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("example-tool")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.tar.xz.tmp").exists());
 	}
@@ -705,7 +861,7 @@ mod extract_tests {
 		let archive = dir.path().join("tool.tar.zst");
 		std::fs::write(&archive, tar_zst(&[("tool-1.0.0/example-tool", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarZst, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarZst, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("example-tool")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.tar.zst.tmp").exists());
 	}
@@ -716,9 +872,41 @@ mod extract_tests {
 		let archive = dir.path().join("tool.zip");
 		std::fs::write(&archive, zip_bytes(&[("tool-1.0.0/tool.exe", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::Zip, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::Zip, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("tool.exe")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.zip.tmp").exists());
+	}
+
+	#[test]
+	fn extracts_every_stream() {
+		let body = tar(Vec::new(), &[("first", b"one"), ("second", b"two")]);
+		// a tar stores each file as a 512 byte header and its content padded to 512 bytes
+		let (first, second) = body.split_at(1024);
+		let gz = |part: &[u8]| {
+			let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+			encoder.write_all(part).unwrap();
+			encoder.finish().unwrap()
+		};
+		let xz = |part: &[u8]| {
+			let mut encoder = XzEncoder::new(Vec::new(), 6);
+			encoder.write_all(part).unwrap();
+			encoder.finish().unwrap()
+		};
+		let zst = |part: &[u8]| zstd::encode_all(part, 0).unwrap();
+		let cases = [
+			(ArchiveFormat::TarGz, [gz(first), gz(second)].concat()),
+			(ArchiveFormat::TarXz, [xz(first), xz(second)].concat()),
+			(ArchiveFormat::TarZst, [zst(first), zst(second)].concat()),
+		];
+		for (format, body) in cases {
+			let dir = tempfile::tempdir().unwrap();
+			let archive = dir.path().join("download");
+			std::fs::write(&archive, body).unwrap();
+			let dest = dir.path().join("tools/owner_repo/1.0.0");
+			extract(&archive, &dest, &format, None, true, &|_| {}).unwrap();
+			assert_eq!(std::fs::read(dest.join("first")).unwrap(), b"one", "{format:?}");
+			assert_eq!(std::fs::read(dest.join("second")).unwrap(), b"two", "{format:?}");
+		}
 	}
 
 	#[test]
@@ -727,7 +915,7 @@ mod extract_tests {
 		let archive = dir.path().join("tool.tar.gz");
 		std::fs::write(&archive, tar_gz(&[("tool", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("tool")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.tar.gz.tmp").exists());
 	}
@@ -738,7 +926,7 @@ mod extract_tests {
 		let archive = dir.path().join("tool.tar.gz");
 		std::fs::write(&archive, tar_gz(&[("bin/tool", b"binary"), ("LICENSE", b"license")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("bin/tool")).unwrap(), b"binary");
 		assert_eq!(std::fs::read(dest.join("LICENSE")).unwrap(), b"license");
 	}
@@ -749,7 +937,7 @@ mod extract_tests {
 		let archive = dir.path().join("tool.tar.gz");
 		std::fs::write(&archive, tar_gz(&[("path/to/tool", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("tool")).unwrap(), b"binary");
 		assert!(!dir.path().join("tool.tar.gz.tmp").exists());
 	}
@@ -760,8 +948,19 @@ mod extract_tests {
 		let archive = dir.path().join("tool.tar.gz");
 		std::fs::write(&archive, tar_gz(&[("tool/tool", b"binary")])).unwrap();
 		let dest = dir.path().join("tools/owner_repo/1.0.0");
-		extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).unwrap();
 		assert_eq!(std::fs::read(dest.join("tool")).unwrap(), b"binary");
+	}
+
+	#[test]
+	fn keeps_wrapper_directories() {
+		let dir = tempfile::tempdir().unwrap();
+		let archive = dir.path().join("tool.tar.gz");
+		std::fs::write(&archive, tar_gz(&[("tool-1.0.0/bin/tool", b"binary")])).unwrap();
+		let dest = dir.path().join("tools/owner_repo/1.0.0");
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, false, &|_| {}).unwrap();
+		assert_eq!(std::fs::read(dest.join("tool-1.0.0/bin/tool")).unwrap(), b"binary");
+		assert!(!dir.path().join("tool.tar.gz.tmp").exists());
 	}
 
 	#[test]
@@ -773,7 +972,7 @@ mod extract_tests {
 		let archive = dir.path().join("downloads/tool.tar.gz");
 		std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
 		std::fs::write(&archive, tar_gz(&[("tool-1.0.0/fresh", b"new")])).unwrap();
-		extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).unwrap();
+		extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).unwrap();
 		assert!(!dest.join("stale").exists());
 		assert_eq!(std::fs::read(dest.join("fresh")).unwrap(), b"new");
 		assert!(!dir.path().join("downloads/tool.tar.gz.tmp").exists());
@@ -788,7 +987,51 @@ mod extract_tests {
 		let archive = dir.path().join("downloads/corrupt.tar.gz");
 		std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
 		std::fs::write(&archive, b"not an archive").unwrap();
-		assert!(extract(&archive, &dest, &ArchiveFormat::TarGz, &|_| {}).is_err());
+		assert!(extract(&archive, &dest, &ArchiveFormat::TarGz, None, true, &|_| {}).is_err());
 		assert_eq!(std::fs::read(dest.join("keep")).unwrap(), b"old");
+	}
+}
+
+#[cfg(test)]
+mod prepare_files_tests {
+	use super::*;
+
+	#[test]
+	fn links_commands_to_files() {
+		// a command with the name of its file needs no link
+		let cases = [("bin/tool", "bin/toolx"), ("bin/tool.exe", "bin/toolx.exe")];
+		for (path, link_path) in cases {
+			let dir = tempfile::tempdir().unwrap();
+			std::fs::create_dir(dir.path().join("bin")).unwrap();
+			std::fs::write(dir.path().join(path), b"binary").unwrap();
+			let files = BTreeMap::from([("tool".to_owned(), path.to_owned()), ("toolx".to_owned(), path.to_owned())]);
+			_prepare_files(dir.path(), &files).unwrap();
+			assert_eq!(std::fs::read(dir.path().join(link_path)).unwrap(), b"binary");
+			assert_eq!(std::fs::read_dir(dir.path().join("bin")).unwrap().count(), 2);
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::PermissionsExt;
+				assert_eq!(std::fs::metadata(dir.path().join(link_path)).unwrap().permissions().mode() & 0o111, 0o111);
+			}
+		}
+	}
+
+	#[test]
+	fn rejects_links_over_other_files() {
+		let dir = tempfile::tempdir().unwrap();
+		std::fs::write(dir.path().join("tool"), b"other").unwrap();
+		std::fs::write(dir.path().join("tool-v1"), b"binary").unwrap();
+		let files = BTreeMap::from([("tool".to_owned(), "tool-v1".to_owned())]);
+		let error = _prepare_files(dir.path(), &files).unwrap_err();
+		assert!(error.to_string().starts_with("failed to link command 'tool' to 'tool-v1'"), "{error}");
+		assert_eq!(std::fs::read(dir.path().join("tool")).unwrap(), b"other");
+	}
+
+	#[test]
+	fn rejects_missing_files() {
+		let dir = tempfile::tempdir().unwrap();
+		let files = BTreeMap::from([("tool".to_owned(), "bin/tool".to_owned())]);
+		let error = _prepare_files(dir.path(), &files).unwrap_err();
+		assert_eq!(error.to_string(), "file 'bin/tool' of command 'tool' is not in the download");
 	}
 }

@@ -44,6 +44,7 @@ fn score(name: &str, format: &ArchiveFormat, target: &Target) -> Option<i32> {
 		ArchiveFormat::TarXz => 3,
 		ArchiveFormat::TarGz => 2,
 		ArchiveFormat::Zip => 1,
+		ArchiveFormat::Raw | ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Zst | ArchiveFormat::Tar => return None,
 	};
 	Some(score)
 }
