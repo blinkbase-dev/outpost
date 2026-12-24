@@ -28,38 +28,38 @@ fn installs_and_runs_node() {
 
 	[[tool.asset]]
 	targets = ["x86_64-linux-gnu"]
-	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz"
-	size = 34798980
-	format = "tar_xz"
-	integrity = "sha256:8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6"
+	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.gz"
+	size = 63894106
+	format = "tar_gz"
+	integrity = "sha256:a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0"
 
 	[[tool.asset]]
 	targets = ["aarch64-linux-gnu"]
-	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz"
-	size = 33372680
-	format = "tar_xz"
-	integrity = "sha256:9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af"
+	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.gz"
+	size = 63135532
+	format = "tar_gz"
+	integrity = "sha256:7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67"
 
 	[[tool.asset]]
 	targets = ["x86_64-linux-musl"]
-	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64-musl.tar.xz"
-	size = 33872524
-	format = "tar_xz"
-	integrity = "sha256:849aafad2cb8c9d5c606206d1bb391c09f5f28e6fc09765ec93e6310e3b9229b"
+	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64-musl.tar.gz"
+	size = 62603218
+	format = "tar_gz"
+	integrity = "sha256:1185c0f0c81e4ae00f307b783b22d64b15e9f6b048666e35f4d7c199808ef820"
 
 	[[tool.asset]]
 	targets = ["x86_64-macos"]
-	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-x64.tar.xz"
-	size = 32735412
-	format = "tar_xz"
-	integrity = "sha256:6ea62e191315c53c3151e0e28ea4bf7c170b72872774d34f9d7176b5f411aa22"
+	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-x64.tar.gz"
+	size = 59860348
+	format = "tar_gz"
+	integrity = "sha256:4cb7bb2d4757f21159359588d340a77df31c6055af4948e0891de910474f7f06"
 
 	[[tool.asset]]
 	targets = ["aarch64-macos"]
-	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.xz"
-	size = 30716096
-	format = "tar_xz"
-	integrity = "sha256:301ba5407ac685098145d542eebcba79937595064d4b65a57a94321821c2cf1f"
+	url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz"
+	size = 58355930
+	format = "tar_gz"
+	integrity = "sha256:6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406"
 
 	[[tool.asset]]
 	targets = ["x86_64-windows-msvc"]

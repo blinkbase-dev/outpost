@@ -330,11 +330,11 @@ mod tests {
 		let mut expected = Vec::new();
 		// node publishes no arm64 musl archive so that target gets nothing
 		let archives = [
-			("node-v26.13.1-linux-x64.tar.xz", LockTarget::X86_64LinuxGnu, ArchiveFormat::TarXz),
-			("node-v26.13.1-linux-arm64.tar.xz", LockTarget::Aarch64LinuxGnu, ArchiveFormat::TarXz),
-			("node-v26.13.1-linux-x64-musl.tar.xz", LockTarget::X86_64LinuxMusl, ArchiveFormat::TarXz),
-			("node-v26.13.1-darwin-x64.tar.xz", LockTarget::X86_64Macos, ArchiveFormat::TarXz),
-			("node-v26.13.1-darwin-arm64.tar.xz", LockTarget::Aarch64Macos, ArchiveFormat::TarXz),
+			("node-v26.13.1-linux-x64.tar.gz", LockTarget::X86_64LinuxGnu, ArchiveFormat::TarGz),
+			("node-v26.13.1-linux-arm64.tar.gz", LockTarget::Aarch64LinuxGnu, ArchiveFormat::TarGz),
+			("node-v26.13.1-linux-x64-musl.tar.gz", LockTarget::X86_64LinuxMusl, ArchiveFormat::TarGz),
+			("node-v26.13.1-darwin-x64.tar.gz", LockTarget::X86_64Macos, ArchiveFormat::TarGz),
+			("node-v26.13.1-darwin-arm64.tar.gz", LockTarget::Aarch64Macos, ArchiveFormat::TarGz),
 			("node-v26.13.1-win-x64.zip", LockTarget::X86_64WindowsMsvc, ArchiveFormat::Zip),
 			("node-v26.13.1-win-arm64.zip", LockTarget::Aarch64WindowsMsvc, ArchiveFormat::Zip),
 		];
