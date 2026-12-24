@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fmt};
 
@@ -8,6 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::_asset_selection::select_with;
+use super::_backend::ArchiveFormat;
 use crate::tools::lock::{self, GithubAsset, GithubLock, LockTarget};
 use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::{Prefix, Version, split_lane, tag_version};
@@ -192,6 +194,16 @@ pub(crate) fn install_path(api_url: Option<&Url>, full_name: &str, tag_name: &st
 	};
 	let full_name = full_name.to_ascii_lowercase();
 	PathBuf::from(format!("github_{}{}", full_name.replace(['.', '/', '-'], "_"), suffix)).join(tag_component(tag_name))
+}
+
+// a single file download has no name of its own, so its command is named after the repository
+pub(crate) fn files(full_name: &str, format: &ArchiveFormat, target: LockTarget) -> Option<BTreeMap<String, String>> {
+	if !format.is_single_file() {
+		return None;
+	}
+	let (_, repo) = full_name.rsplit_once('/').unwrap_or(("", full_name));
+	let ext = if target.target().os == "windows" { ".exe" } else { "" };
+	Some(BTreeMap::from([(repo.to_owned(), format!("{repo}{ext}"))]))
 }
 
 pub(crate) fn resolution_cache_path(data_dir: &Path, api_url: Option<&Url>, full_name: &str) -> PathBuf {

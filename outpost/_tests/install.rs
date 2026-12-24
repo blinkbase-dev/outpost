@@ -207,6 +207,47 @@ mod github {
 	}
 
 	#[test]
+	fn installs_raw_binary_named_after_repo() {
+		let runtime = tokio::runtime::Runtime::new().unwrap();
+		let server = runtime.block_on(MockServer::start());
+		let api_url = server.uri();
+		let libc = if cfg!(windows) { "msvc" } else { "gnu" };
+		let asset = format!("tool-{}-{}-{libc}{}", std::env::consts::OS, std::env::consts::ARCH, std::env::consts::EXE_SUFFIX);
+		let release = json!({
+			"tag_name": "v1.0.0",
+			"draft": false,
+			"prerelease": false,
+			"assets": [{
+				"name": asset,
+				"browser_download_url": format!("{api_url}/owner/repo/releases/download/v1.0.0/{asset}"),
+				"size": 6,
+				"digest": format!("sha256:{}", _sha256(b"binary")),
+			}],
+		});
+		let mock = Mock::given(method("GET"))
+			.and(path("/repos/owner/repo/releases/tags/1.0.0"))
+			.respond_with(ResponseTemplate::new(200).set_body_json(release));
+		runtime.block_on(mock.mount(&server));
+		let mock = Mock::given(method("GET"))
+			.and(path(format!("/owner/repo/releases/download/v1.0.0/{asset}")))
+			.respond_with(ResponseTemplate::new(200).set_body_bytes(b"binary"));
+		runtime.block_on(mock.mount(&server));
+		let config = formatdoc! {r#"
+		[tools]
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
+		"#};
+		let fixture = Fixture::new(&config);
+		let output = fixture.run(OP, &["install"], &[DEV]);
+		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+		// the command is named after the repository, not the asset
+		let binary = format!("repo{}", std::env::consts::EXE_SUFFIX);
+		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
+		let installed = fixture.config_dir.join("tools").join(install_path).join(&binary);
+		assert_eq!(std::fs::read(installed).unwrap(), b"binary");
+		assert!(fixture.config_dir.join("shims").join(&binary).exists());
+	}
+
+	#[test]
 	fn installs_two_versions_of_same_tool() {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());

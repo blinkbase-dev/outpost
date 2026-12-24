@@ -259,7 +259,7 @@ fn _files(name: &str, format: &ArchiveFormat, asset_files: &[AquaAssetFile]) -> 
 		files.insert(file.name.clone(), file.path.clone());
 	}
 	// the download is one file, so every command must point to it
-	if matches!(format, ArchiveFormat::Raw | ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Zst) {
+	if format.is_single_file() {
 		let first = files.values().next();
 		if files.values().any(|path| path.contains('/') || Some(path) != first) {
 			return Err(AquaError::UnsupportedFiles(name.to_owned()));
