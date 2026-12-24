@@ -201,6 +201,8 @@ pub(crate) struct AquaOptionsTable {
 	#[serde(default)]
 	pub(crate) expose: Option<Vec<String>>,
 	#[serde(default)]
+	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
+	#[serde(default)]
 	pub(crate) env: Option<IndexMap<String, String>>,
 }
 

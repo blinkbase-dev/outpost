@@ -57,7 +57,11 @@ pub(crate) fn aqua_request(identity: AquaIdentity) -> ToolRequest {
 		scope: ConfigScope::Project,
 		lock_path: PathBuf::from("outpost.lock"),
 		env: Default::default(),
-		tool: RequestedTool::Aqua(AquaRequest { identity, expose: None }),
+		tool: RequestedTool::Aqua(AquaRequest {
+			identity,
+			expose: None,
+			rename_shims: None,
+		}),
 	}
 }
 

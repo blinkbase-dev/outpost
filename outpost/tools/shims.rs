@@ -324,15 +324,17 @@ fn _index_shims(state: &State, catalog: &Catalog<'_>) -> Result<ShimIndex, ShimE
 		let mut names: BTreeMap<String, Vec<&PathBuf>> = BTreeMap::new();
 		for binary in binaries {
 			// windows strips the executable extension and folds case
-			let name = if cfg!(windows) {
-				binary.file_stem().and_then(OsStr::to_str).map(str::to_ascii_lowercase)
-			} else {
-				binary.file_name().and_then(OsStr::to_str).map(str::to_owned)
-			};
-			let Some(name) = name else {
+			let command = if cfg!(windows) { binary.file_stem() } else { binary.file_name() };
+			let Some(command) = command.and_then(OsStr::to_str) else {
 				continue;
 			};
-			let name = _apply_rename_shims(name, binary, rules.as_ref())?;
+			let name = if cfg!(windows) { command.to_ascii_lowercase() } else { command.to_owned() };
+			// aqua patterns match command names such as gh, not file paths such as bin/gh
+			let source = match items[0].locked_tool {
+				LockedTool::Aqua(_) => Path::new(command),
+				_ => binary.as_path(),
+			};
+			let name = _apply_rename_shims(name, source, rules.as_ref())?;
 			names.entry(name).or_default().push(binary);
 		}
 		for (name, binaries) in names {
@@ -435,14 +437,11 @@ fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(Glo
 	let mut pairs: BTreeSet<(&'a str, &'a str)> = BTreeSet::new();
 	for request in requests {
 		let rename_shims = match &request.tool {
+			RequestedTool::Aqua(req) => req.rename_shims.as_ref(),
 			RequestedTool::Github(req) => req.rename_shims.as_ref(),
-			RequestedTool::Aqua(_)
-			| RequestedTool::Java(_)
-			| RequestedTool::Node(_)
-			| RequestedTool::Npm(_)
-			| RequestedTool::Python(_)
-			| RequestedTool::Pypi(_)
-			| RequestedTool::Rust(_) => None,
+			RequestedTool::Java(_) | RequestedTool::Node(_) | RequestedTool::Npm(_) | RequestedTool::Python(_) | RequestedTool::Pypi(_) | RequestedTool::Rust(_) => {
+				None
+			}
 		};
 		let Some(rename_shims) = rename_shims else {
 			continue;
@@ -464,13 +463,13 @@ fn _compile_rename_shims<'a>(requests: &[&'a ToolRequest]) -> Result<Option<(Glo
 	Ok(Some((builder.build().map_err(ShimError::Rename)?, targets)))
 }
 
-fn _apply_rename_shims(name: String, binary: &Path, rules: Option<&(GlobSet, Vec<String>)>) -> Result<String, ShimError> {
+fn _apply_rename_shims(name: String, source: &Path, rules: Option<&(GlobSet, Vec<String>)>) -> Result<String, ShimError> {
 	let Some((globset, targets)) = rules else {
 		return Ok(name);
 	};
 	// several rules can match one binary, so keep the distinct targets
 	let mut matched = BTreeSet::new();
-	for index in globset.matches(binary) {
+	for index in globset.matches(source) {
 		matched.insert(targets[index].as_str());
 	}
 	let mut matched = matched.into_iter();

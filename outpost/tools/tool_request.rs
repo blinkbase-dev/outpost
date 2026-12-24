@@ -152,21 +152,14 @@ impl RequestedTool {
 					requested: parse_plain_version(&table.version).map_err(invalid_version)?,
 				},
 				expose: _expose_patterns(path, key, table.expose.as_deref())?,
+				rename_shims: _rename_shims(path, key, table.rename_shims.as_ref())?,
 			})),
 			(ToolKey::Github { full_name }, ToolOptions::Github(table)) => {
 				let (lane, version) = parse_github_version(&table.version).map_err(invalid_version)?;
 				let version = version.ok_or_else(|| invalid_version(ParseVersionError::EmptyVersion))?;
 				let search_paths = _search_paths(path, key, table.search_paths.as_deref(), || vec![PathBuf::new()])?;
 				let expose = _expose_patterns(path, key, table.expose.as_deref())?;
-				// sources are globs matched against install-relative paths and targets are plain shim names
-				for (source, target) in table.rename_shims.iter().flatten() {
-					if source.trim().is_empty() || target.trim().is_empty() || !_is_plain_name(target) {
-						return Err(ToolRequestError::InvalidRenameShims {
-							path: path.to_path_buf(),
-							key: key.to_owned(),
-						});
-					}
-				}
+				let rename_shims = _rename_shims(path, key, table.rename_shims.as_ref())?;
 				Ok(Self::Github(GithubRequest {
 					identity: GithubIdentity {
 						api_url: table.api_url.clone(),
@@ -176,7 +169,7 @@ impl RequestedTool {
 					},
 					search_paths,
 					expose,
-					rename_shims: table.rename_shims.clone(),
+					rename_shims,
 				}))
 			}
 			(ToolKey::Java, ToolOptions::Java(table)) => {
@@ -354,6 +347,19 @@ fn _expose_patterns(path: &Path, key: &str, expose: Option<&[String]>) -> Result
 	Ok(expose.map(<[String]>::to_vec))
 }
 
+// sources are globs matched against command names for aqua or install-relative paths for github, targets are plain shim names
+fn _rename_shims(path: &Path, key: &str, rename_shims: Option<&BTreeMap<String, String>>) -> Result<Option<BTreeMap<String, String>>, ToolRequestError> {
+	for (source, target) in rename_shims.into_iter().flatten() {
+		if source.trim().is_empty() || target.trim().is_empty() || !_is_plain_name(target) {
+			return Err(ToolRequestError::InvalidRenameShims {
+				path: path.to_path_buf(),
+				key: key.to_owned(),
+			});
+		}
+	}
+	Ok(rename_shims.cloned())
+}
+
 fn _is_plain_name(name: &str) -> bool {
 	let mut components = Path::new(name).components();
 	matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
@@ -363,6 +369,7 @@ fn _is_plain_name(name: &str) -> bool {
 pub(crate) struct AquaRequest {
 	pub(crate) identity: AquaIdentity,
 	pub(crate) expose: Option<Vec<String>>,
+	pub(crate) rename_shims: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
