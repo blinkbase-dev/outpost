@@ -72,7 +72,8 @@ fn _stale_installs<'a>(state: &State, catalog: &'a Catalog<'_>, install_paths: O
 			.binaries
 			.get(path)
 			.is_none_or(|stored| stored.search_paths != indexed.search_paths || stored.expose != indexed.expose);
-		if is_included || is_changed {
+		let is_aqua = matches!(items[0].locked_tool, LockedTool::Aqua(_)); // always indexed because the lock can change and nothing is searched
+		if is_included || is_changed || is_aqua {
 			stale.push(StaleInstall {
 				path,
 				items,
@@ -115,14 +116,9 @@ fn _expose<'a>(requests: &[&'a ToolRequest]) -> Option<Vec<(&'a ToolRequest, &'a
 fn _expose_binaries(install: &StaleInstall<'_>, tools_dir: &Path, target: LockTarget, mut binaries: Vec<PathBuf>) -> Result<Vec<PathBuf>, ShimError> {
 	let expose = install.expose.as_deref();
 	match install.items[0].locked_tool {
-		// the lock lists the commands and patterns match their names such as gh, not file paths such as bin/gh
-		LockedTool::Aqua(lock) => {
-			let files = aqua::tool_binaries(lock, target);
-			let mut commands: Vec<PathBuf> = files.keys().cloned().collect();
-			if let Some(patterns) = expose {
-				_expose_matching_binaries(patterns, &mut commands)?;
-			}
-			binaries = commands.iter().map(|command| files[command].clone()).collect();
+		// the binaries come from the lock instead of the search
+		LockedTool::Aqua(_) => {
+			_expose_aqua_binaries(install, target, &mut binaries)?;
 		}
 		// a missing list keeps every binary and an empty list keeps none
 		LockedTool::Github(_) => {
@@ -174,6 +170,23 @@ fn _expose_matching_binaries(patterns: &[(&ToolRequest, &str)], binaries: &mut V
 			eprintln!("warning: no binary matches '{pattern}' in {identity}\n  from {}", request.config_path.display());
 		}
 	}
+	Ok(())
+}
+
+fn _expose_aqua_binaries(install: &StaleInstall<'_>, target: LockTarget, binaries: &mut Vec<PathBuf>) -> Result<(), ShimError> {
+	// locks that share an install can list different commands
+	let mut files = BTreeMap::new();
+	for item in install.items {
+		if let LockedTool::Aqua(lock) = item.locked_tool {
+			files.extend(aqua::tool_binaries(lock, target));
+		}
+	}
+	// patterns match command names such as gh, not file paths such as bin/gh
+	let mut commands: Vec<PathBuf> = files.keys().cloned().collect();
+	if let Some(patterns) = &install.expose {
+		_expose_matching_binaries(patterns, &mut commands)?;
+	}
+	*binaries = commands.iter().map(|command| files[command].clone()).collect();
 	Ok(())
 }
 

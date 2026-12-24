@@ -196,10 +196,9 @@ impl InstallSession {
 		}
 		// new installs have no links yet, and a changed lock can add commands to old ones
 		for lock in _missing_links(&catalog, selected, &self.tools_dir) {
-			let install_path = aqua::install_path(lock);
-			match aqua::create_links(lock, &self.tools_dir.join(&install_path), self.target) {
-				Ok(()) => self.installed_paths.push(install_path),
-				Err(error) => self.install_errors.push(format!("aqua:{}@{}: {error}", lock.identity.name, lock.version)),
+			let install_dir = self.tools_dir.join(aqua::install_path(lock));
+			if let Err(error) = aqua::create_links(lock, &install_dir, self.target) {
+				self.install_errors.push(format!("aqua:{}@{}: {error}", lock.identity.name, lock.version));
 			}
 		}
 	}
