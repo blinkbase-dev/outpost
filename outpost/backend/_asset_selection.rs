@@ -41,8 +41,8 @@ fn score(name: &str, format: &ArchiveFormat, target: &Target) -> Option<i32> {
 	}
 	score += match format {
 		ArchiveFormat::TarZst => 4,
-		ArchiveFormat::TarXz => 3,
-		ArchiveFormat::TarGz => 2,
+		ArchiveFormat::TarGz => 3,
+		ArchiveFormat::TarXz => 2,
 		ArchiveFormat::Zip => 1,
 		ArchiveFormat::Raw | ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Zst | ArchiveFormat::Tar => return None,
 	};
