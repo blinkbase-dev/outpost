@@ -8,8 +8,8 @@ use crate::_fixtures::{Fixture, OP};
 fn installs_and_runs_pypi_tool() {
 	let config = indoc! {r#"
 	[tools]
+	"aqua:astral-sh/uv" = "=0.13.7"
 	"core:python" = "3.14.10"
-	"github:astral-sh/uv" = "0.13.7"
 	"pypi:tqdm" = "4.70.1"
 	"#};
 	let fixture = Fixture::new(config);
