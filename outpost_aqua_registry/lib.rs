@@ -13,6 +13,7 @@ pub use package::{
 	AquaFormat,
 	AquaOs,
 	AquaPackageError,
+	AquaPackageView,
 	AquaPlatform,
 	AquaVersionProvider,
 };

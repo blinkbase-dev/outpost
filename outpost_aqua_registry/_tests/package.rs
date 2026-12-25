@@ -9,6 +9,7 @@ use outpost_aqua_registry::{
 	AquaOs,
 	AquaPackageError,
 	AquaPackageType,
+	AquaPackageView,
 	AquaPlatform,
 	AquaRegistry,
 	AquaVersionProvider,
@@ -21,7 +22,10 @@ mod asset {
 
 	fn _asset(package: &str, version: &str, os: AquaOs, arch: AquaArch) -> Result<Option<AquaAsset>, AquaPackageError> {
 		let platform = AquaPlatform { os, arch, variants: &[] };
-		registry(package).package("alias").unwrap().asset(version, &platform, &BTreeMap::new())
+		AquaPackageView::new(registry(package).package("alias").unwrap())
+			.with_version(version)
+			.with_platform(&platform)
+			.asset(&BTreeMap::new())
 	}
 
 	#[test]
@@ -207,7 +211,7 @@ mod asset {
 		        asset: universal
 		"#})
 		.unwrap();
-		let package = registry.package("o/r").unwrap();
+		let view = AquaPackageView::new(registry.package("o/r").unwrap());
 		let cases = [
 			(AquaOs::Linux, AquaArch::Amd64, "musl", "linux_x86_64_musl"), // only the first matching override applies
 			(AquaOs::Linux, AquaArch::Amd64, "", "Linux_x86_64"),
@@ -221,7 +225,8 @@ mod asset {
 				arch,
 				variants: &[("libc", libc)],
 			};
-			let asset = package.asset("v1", &platform, &BTreeMap::new()).unwrap().unwrap();
+			let view = view.clone().with_version("v1").with_platform(&platform);
+			let asset = view.asset(&BTreeMap::new()).unwrap().unwrap();
 			assert_eq!(asset.name, expected, "{platform:?}");
 		}
 	}
@@ -330,7 +335,8 @@ mod asset {
 			        default: default
 			"};
 			let registry = AquaRegistry::parse(&yaml).unwrap();
-			let asset = registry.package("o/r").unwrap().asset("v1", &platform, &vars).unwrap().unwrap();
+			let view = AquaPackageView::new(registry.package("o/r").unwrap()).with_version("v1");
+			let asset = view.with_platform(&platform).asset(&vars).unwrap().unwrap();
 			assert_eq!(asset.name, expected, "{template} {vars:?}");
 		}
 	}
@@ -402,7 +408,9 @@ mod version {
 			name: tool
 			{field}
 			"};
-			let accepted = registry(&package).package("alias").unwrap().accepts_version(version).unwrap();
+			let accepted = AquaPackageView::new(registry(&package).package("alias").unwrap())
+				.accepts_version(version)
+				.unwrap();
 			assert_eq!(accepted, expected, "{version}\n{package}");
 		}
 	}
@@ -424,7 +432,7 @@ mod version {
 		    version_prefix: cli-
 		version_filter: Version not contains "-"
 		"#});
-		let package = registry.package("alias").unwrap();
+		let view = AquaPackageView::new(registry.package("alias").unwrap());
 		let cases = [
 			// only the first matching override decides
 			("v0.9.0", false),
@@ -438,7 +446,7 @@ mod version {
 			("cli-1.0.0-rc1", true),
 		];
 		for (version, expected) in cases {
-			assert_eq!(package.accepts_version(version).unwrap(), expected, "{version}");
+			assert_eq!(view.accepts_version(version).unwrap(), expected, "{version}");
 		}
 	}
 
@@ -458,9 +466,10 @@ mod version {
 			    {field}
 			no_asset: true
 			"#});
-			let package = registry.package("alias").unwrap();
-			assert_eq!(package.accepts_version("v1").unwrap(), expected, "{field}");
-			assert_eq!(package.asset("v1", &platform, &BTreeMap::new()).is_ok(), expected, "{field}");
+			let view = AquaPackageView::new(registry.package("alias").unwrap());
+			assert_eq!(view.accepts_version("v1").unwrap(), expected, "{field}");
+			let asset = view.with_version("v1").with_platform(&platform).asset(&BTreeMap::new());
+			assert_eq!(asset.is_ok(), expected, "{field}");
 		}
 	}
 
@@ -494,12 +503,12 @@ mod version {
 			version_source: {version_source:?}
 			"};
 			let registry = registry(&package);
-			let provider = registry.package("alias").unwrap().version_provider(None).unwrap();
+			let provider = AquaPackageView::new(registry.package("alias").unwrap()).version_provider().unwrap();
 			assert_eq!(provider, Some(expected), "{package}");
 		}
 		// a package without a repository has no origin
 		let registry = registry("type: http\nname: tool");
-		assert_eq!(registry.package("alias").unwrap().version_provider(None).unwrap(), None);
+		assert_eq!(AquaPackageView::new(registry.package("alias").unwrap()).version_provider().unwrap(), None);
 	}
 
 	#[test]
@@ -519,7 +528,7 @@ mod version {
 		  - version_constraint: semver("<3.0.0")
 		    version_source: github_tag
 		"#});
-		let package = registry.package("alias").unwrap();
+		let view = AquaPackageView::new(registry.package("alias").unwrap());
 		let github = AquaVersionProvider::GithubReleases { owner: "o", repo: "r" };
 		let gitlab = AquaVersionProvider::ForgeReleases {
 			r#type: AquaPackageType::GitlabRelease,
@@ -528,14 +537,15 @@ mod version {
 			repo: "r",
 		};
 		let cases = [
-			(None, github),           // without a current version no override applies
-			(Some("v0.9.0"), gitlab), // switching type drops the host of the package
-			(Some("v1.0.0"), AquaVersionProvider::GithubReleases { owner: "a", repo: "b" }),
-			(Some("v2.0.0"), AquaVersionProvider::GithubTags { owner: "o", repo: "r" }),
-			(Some("v3.0.0"), github),
+			("v0.9.0", gitlab), // switching type drops the host of the package
+			("v1.0.0", AquaVersionProvider::GithubReleases { owner: "a", repo: "b" }),
+			("v2.0.0", AquaVersionProvider::GithubTags { owner: "o", repo: "r" }),
+			("v3.0.0", github),
 		];
+		// without a version no override applies
+		assert_eq!(view.version_provider().unwrap(), Some(github));
 		for (version, expected) in cases {
-			assert_eq!(package.version_provider(version).unwrap(), Some(expected), "{version:?}");
+			assert_eq!(view.clone().with_version(version).version_provider().unwrap(), Some(expected), "{version}");
 		}
 	}
 
@@ -553,7 +563,9 @@ mod version {
 			name: tool
 			{field}
 			"};
-			let error = registry(&package).package("alias").unwrap().accepts_version("v1").unwrap_err();
+			let error = AquaPackageView::new(registry(&package).package("alias").unwrap())
+				.accepts_version("v1")
+				.unwrap_err();
 			assert_eq!(error.to_string(), "invalid aqua expression 'Foo':\nunknown name 'Foo'", "{package}");
 		}
 	}
@@ -580,7 +592,7 @@ mod version {
 			{field}
 			"};
 			let registry = registry(&package);
-			let error = registry.package("alias").unwrap().version_provider(None).unwrap_err();
+			let error = AquaPackageView::new(registry.package("alias").unwrap()).version_provider().unwrap_err();
 			assert_eq!(error.to_string(), expected, "{package}");
 		}
 	}
@@ -592,7 +604,10 @@ mod checksum {
 	fn _checksum(package: &str) -> Result<Option<AquaAssetChecksum>, AquaPackageError> {
 		let (os, arch) = (AquaOs::Linux, AquaArch::Amd64);
 		let platform = AquaPlatform { os, arch, variants: &[] };
-		let asset = registry(package).package("alias").unwrap().asset("v1", &platform, &BTreeMap::new())?;
+		let asset = AquaPackageView::new(registry(package).package("alias").unwrap())
+			.with_version("v1")
+			.with_platform(&platform)
+			.asset(&BTreeMap::new())?;
 		Ok(asset.unwrap().checksum)
 	}
 

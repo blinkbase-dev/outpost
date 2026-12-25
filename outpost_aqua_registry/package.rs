@@ -26,101 +26,6 @@ use crate::registry::{
 };
 use crate::template::{AquaTemplate, AquaTemplateError, AquaTemplateInput};
 
-impl AquaPackage {
-	// return the provider that lists the package versions, or none when the package has no repository and requires a pinned version
-	// a current version reads the provider from the version override it falls under
-	pub fn version_provider(&self, current_version: Option<&str>) -> Result<Option<AquaVersionProvider<'_>>, AquaPackageError> {
-		let package = match current_version {
-			Some(version) => self._for_version(version),
-			None => AquaEffectivePackage::new(self),
-		};
-		match package.r#type {
-			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease => {
-				return Ok(Some(AquaVersionProvider::ForgeReleases {
-					r#type: package.r#type,
-					host: _host(package.r#type, package.host).ok_or(AquaPackageError::MissingField("host"))?,
-					owner: package.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?,
-					repo: package.repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?,
-				}));
-			}
-			AquaPackageType::GithubArchive | AquaPackageType::GithubContent | AquaPackageType::GithubRelease | AquaPackageType::Http => {}
-			r#type => return Err(AquaPackageError::UnsupportedType(r#type)),
-		}
-		if package.go_version_path.is_some() {
-			return Err(AquaPackageError::UnsupportedGoProxy);
-		}
-		let Some((owner, repo)) = package.repo_owner.zip(package.repo_name) else {
-			return Ok(None);
-		};
-		Ok(Some(match package.version_source {
-			Some(AquaVersionSource::GithubTag) => AquaVersionProvider::GithubTags { owner, repo },
-			_ => AquaVersionProvider::GithubReleases { owner, repo },
-		}))
-	}
-
-	// decide whether the package allows a version, leaving prereleases and drafts to the caller
-	pub fn accepts_version(&self, version: &str) -> Result<bool, AquaPackageError> {
-		let prefix = _empty_as_none(self.version_prefix.as_deref());
-		let filter = _empty_as_none(self.version_filter.as_deref());
-		let no_asset = self.no_asset.unwrap_or_default();
-		if _version_matches_filter(_empty_as_none(self.version_constraint.as_deref()), filter, version, prefix)? {
-			return Ok(!no_asset);
-		}
-		// when the package does not match, the first version override that matches gives the answer
-		for version_override in self.version_overrides.iter().flatten() {
-			let prefix = version_override.version_prefix.as_deref().map_or(prefix, _empty_as_none);
-			let filter = version_override.version_filter.as_deref().or(filter);
-			let constraint = _empty_as_none(version_override.version_constraint.as_deref());
-			if _version_matches_filter(constraint, filter, version, prefix)? {
-				// an error message means the version cannot be installed, so it counts as no asset
-				let no_asset = match version_override.error_message.as_deref() {
-					Some(message) => !message.is_empty(),
-					None => version_override.no_asset.unwrap_or(no_asset),
-				};
-				return Ok(!no_asset);
-			}
-		}
-		Ok(false)
-	}
-
-	// none when the package does not support the platform
-	pub fn asset(&self, version: &str, platform: &AquaPlatform<'_>, vars: &BTreeMap<String, String>) -> Result<Option<AquaAsset>, AquaPackageError> {
-		let mut package = self._for_version(version);
-		package.apply_platform_override(platform);
-		if !package.supports(platform) {
-			return Ok(None);
-		}
-		let vars = package.vars(vars)?;
-		if package.no_asset {
-			return Err(AquaPackageError::NoAsset);
-		}
-		if let Some(message) = package.error_message {
-			return Err(AquaPackageError::Message(message.to_owned()));
-		}
-		package.render(version, platform, &vars).map(Some)
-	}
-
-	fn _for_version(&self, version: &str) -> AquaEffectivePackage<'_> {
-		let mut package = AquaEffectivePackage::new(self);
-		let Some(constraint) = _empty_as_none(self.version_constraint.as_deref()) else {
-			return package;
-		};
-		if _version_matches(constraint, version, package.version_prefix) {
-			return package;
-		}
-		// a version override applies only when the package's own constraint does not match the version
-		let version_override = self.version_overrides.iter().flatten().find(|version_override| {
-			let prefix = version_override.version_prefix.as_deref().map_or(package.version_prefix, _empty_as_none);
-			let constraint = version_override.version_constraint.as_deref();
-			constraint.is_some_and(|constraint| _version_matches(constraint, version, prefix))
-		});
-		if let Some(version_override) = version_override {
-			package.apply_version_override(version_override);
-		}
-		package
-	}
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AquaVersionProvider<'a> {
 	GithubReleases {
@@ -250,8 +155,13 @@ impl AquaAssetChecksum {
 	}
 }
 
-// the package as it applies to one version and platform
-struct AquaEffectivePackage<'a> {
+// a view of a package whose fields can be replaced by its version and platform overrides
+#[derive(Clone)]
+pub struct AquaPackageView<'a> {
+	package: &'a AquaPackage,
+	version: Option<&'a str>,
+	platform: Option<AquaPlatform<'a>>,
+	// the package fields, which the overrides replace
 	r#type: AquaPackageType,
 	name: Option<&'a str>,
 	host: Option<&'a str>,
@@ -281,9 +191,12 @@ struct AquaEffectivePackage<'a> {
 	error_message: Option<&'a str>,
 }
 
-impl<'a> AquaEffectivePackage<'a> {
-	fn new(package: &'a AquaPackage) -> Self {
+impl<'a> AquaPackageView<'a> {
+	pub fn new(package: &'a AquaPackage) -> Self {
 		Self {
+			package,
+			version: None,
+			platform: None,
 			r#type: package.r#type,
 			name: _empty_as_none(package.name.as_deref()),
 			host: _empty_as_none(package.host.as_deref()),
@@ -314,8 +227,32 @@ impl<'a> AquaEffectivePackage<'a> {
 		}
 	}
 
+	// apply the version override that the version falls under, which must happen before the platform override
+	pub fn with_version(mut self, version: &'a str) -> Self {
+		self.version = Some(version);
+		let constraint = _empty_as_none(self.package.version_constraint.as_deref());
+		// a version override applies only when the package's own constraint does not match the version
+		if constraint.is_some_and(|constraint| !_version_matches(constraint, version, self.version_prefix)) {
+			let version_override = self.package.version_overrides.iter().flatten().find(|version_override| {
+				let constraint = version_override.version_constraint.as_deref();
+				let prefix = version_override.version_prefix.as_deref().map_or(self.version_prefix, _empty_as_none);
+				constraint.is_some_and(|constraint| _version_matches(constraint, version, prefix))
+			});
+			if let Some(version_override) = version_override {
+				self._apply_version_override(version_override);
+			}
+		}
+		self
+	}
+
+	pub fn with_platform(mut self, platform: &AquaPlatform<'a>) -> Self {
+		self.platform = Some(*platform);
+		self._apply_platform_override(platform);
+		self
+	}
+
 	// a field present in the override replaces the current value, but an empty string is ignored unless the field is version_prefix, go_version_path or error_message
-	fn apply_version_override(&mut self, version_override: &'a AquaVersionOverride) {
+	fn _apply_version_override(&mut self, version_override: &'a AquaVersionOverride) {
 		if let Some(r#type) = version_override.r#type {
 			self._reset_for_type(r#type);
 			self.r#type = r#type;
@@ -352,7 +289,7 @@ impl<'a> AquaEffectivePackage<'a> {
 	}
 
 	// the format override for the os applies first, then only the first matching override
-	fn apply_platform_override(&mut self, platform: &AquaPlatform<'_>) {
+	fn _apply_platform_override(&mut self, platform: &AquaPlatform<'_>) {
 		let os = platform.os.as_str();
 		let arch = platform.arch.as_str();
 		if let Some(format_override) = self.format_overrides.iter().find(|format_override| format_override.goos == os) {
@@ -386,93 +323,6 @@ impl<'a> AquaEffectivePackage<'a> {
 		self.complete_windows_ext = platform_override.complete_windows_ext.or(self.complete_windows_ext);
 		self.windows_ext = _empty_as_none(platform_override.windows_ext.as_deref()).or(self.windows_ext);
 		self.checksum = platform_override.checksum.as_ref().or(self.checksum);
-	}
-
-	// a package without supported envs runs everywhere
-	fn supports(&self, platform: &AquaPlatform<'_>) -> bool {
-		let Some(envs) = self.supported_envs else {
-			return true;
-		};
-		_envs_match(envs, platform, self.rosetta2, self.windows_arm_emulation)
-	}
-
-	// a var keeps the user's value or else the first default it is given, and a required var without either fails
-	// the user's vars pass through even when the package does not declare them
-	fn vars(&self, user_vars: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, AquaPackageError> {
-		let mut vars = user_vars.clone();
-		for var in self.vars.into_iter().flatten() {
-			if var.name.is_empty() {
-				return Err(AquaPackageError::MissingField("var name"));
-			}
-			if vars.contains_key(&var.name) {
-				continue;
-			}
-			match &var.default {
-				Some(default) => {
-					vars.insert(var.name.clone(), default.clone());
-				}
-				None if var.required.unwrap_or_default() => return Err(AquaPackageError::MissingVar(var.name.clone())),
-				None => {}
-			}
-		}
-		Ok(vars)
-	}
-
-	fn render(&self, version: &str, platform: &AquaPlatform<'_>, vars: &BTreeMap<String, String>) -> Result<AquaAsset, AquaPackageError> {
-		let semver = self.version_prefix.and_then(|prefix| version.strip_prefix(prefix)).unwrap_or(version);
-		// on arm64 a package marked for rosetta2 or windows arm emulation downloads its amd64 build
-		let arch = match _emulates_amd64(platform, self.rosetta2, self.windows_arm_emulation) {
-			true => "amd64",
-			false => platform.arch.as_str(),
-		};
-		// a github archive is always the tar.gz that github generates for the tag
-		let format_name = match self.r#type {
-			AquaPackageType::GithubArchive | AquaPackageType::GoBuild => "tar.gz",
-			_ => self.format.unwrap_or_default(),
-		};
-		let input = AquaTemplateInput {
-			version: Some(version),
-			semver: Some(semver),
-			goos: Some(platform.os.as_str()),
-			goarch: Some(platform.arch.as_str()),
-			os: Some(_replace(&self.replacements, platform.os.as_str())),
-			arch: Some(_replace(&self.replacements, arch)),
-			format: Some(format_name),
-			vars: Some(vars),
-			..AquaTemplateInput::default()
-		};
-		let (url, name, asset) = self._locate_asset(&input, version, platform)?;
-		// when the package names no format, the asset name decides it, so foo, foo.exe and foo.jar are raw and foo.tar.gz is tar.gz
-		let format = match format_name {
-			"" if Path::new(&asset).extension().is_none_or(|ext| ext == "exe" || ext == "jar") => "raw",
-			"" => _split_ext(&asset).1.ok_or_else(|| AquaPackageError::UnknownFormat(asset.clone()))?,
-			format => format,
-		};
-		let format = match format {
-			"raw" => AquaFormat::Raw,
-			"tar" => AquaFormat::Tar,
-			"tar.gz" | "tgz" => AquaFormat::TarGz,
-			"tar.xz" | "txz" => AquaFormat::TarXz,
-			"tar.zst" => AquaFormat::TarZst,
-			"gz" => AquaFormat::Gz,
-			"xz" => AquaFormat::Xz,
-			"zst" => AquaFormat::Zst,
-			"zip" => AquaFormat::Zip,
-			format => return Err(AquaPackageError::UnsupportedFormat(format.to_owned())),
-		};
-		let files = self._locate_files(&input, &asset, format, version, platform)?;
-		let checksum = self._locate_checksum(&input, &url, &asset, version, platform, arch)?;
-		Ok(AquaAsset {
-			r#type: self.r#type,
-			repo_owner: self.repo_owner.map(str::to_owned),
-			repo_name: self.repo_name.map(str::to_owned),
-			url,
-			name,
-			format,
-			files,
-			checksum,
-			private: self.private,
-		})
 	}
 
 	// switching type drops the fields only the old type used, because an override cannot unset them
@@ -534,6 +384,159 @@ impl<'a> AquaEffectivePackage<'a> {
 			}
 			AquaPackageType::Unknown => {}
 		}
+	}
+}
+
+impl<'a> AquaPackageView<'a> {
+	// return the provider that lists the package versions, or none for a package without a repository, which needs an exact version
+	pub fn version_provider(&self) -> Result<Option<AquaVersionProvider<'a>>, AquaPackageError> {
+		match self.r#type {
+			AquaPackageType::ForgejoRelease | AquaPackageType::GiteaRelease | AquaPackageType::GitlabRelease => {
+				return Ok(Some(AquaVersionProvider::ForgeReleases {
+					r#type: self.r#type,
+					host: _host(self.r#type, self.host).ok_or(AquaPackageError::MissingField("host"))?,
+					owner: self.repo_owner.ok_or(AquaPackageError::MissingField("repo_owner"))?,
+					repo: self.repo_name.ok_or(AquaPackageError::MissingField("repo_name"))?,
+				}));
+			}
+			AquaPackageType::GithubArchive | AquaPackageType::GithubContent | AquaPackageType::GithubRelease | AquaPackageType::Http => {}
+			r#type => return Err(AquaPackageError::UnsupportedType(r#type)),
+		}
+		if self.go_version_path.is_some() {
+			return Err(AquaPackageError::UnsupportedGoProxy);
+		}
+		let Some((owner, repo)) = self.repo_owner.zip(self.repo_name) else {
+			return Ok(None);
+		};
+		Ok(Some(match self.version_source {
+			Some(AquaVersionSource::GithubTag) => AquaVersionProvider::GithubTags { owner, repo },
+			_ => AquaVersionProvider::GithubReleases { owner, repo },
+		}))
+	}
+
+	// decide whether the package allows a version, leaving prereleases and drafts to the caller
+	pub fn accepts_version(&self, version: &str) -> Result<bool, AquaPackageError> {
+		let prefix = _empty_as_none(self.package.version_prefix.as_deref());
+		let filter = _empty_as_none(self.package.version_filter.as_deref());
+		let no_asset = self.package.no_asset.unwrap_or_default();
+		if _version_matches_filter(_empty_as_none(self.package.version_constraint.as_deref()), filter, version, prefix)? {
+			return Ok(!no_asset);
+		}
+		// when the package does not match, the first version override that matches gives the answer
+		for version_override in self.package.version_overrides.iter().flatten() {
+			let prefix = version_override.version_prefix.as_deref().map_or(prefix, _empty_as_none);
+			let filter = version_override.version_filter.as_deref().or(filter);
+			let constraint = _empty_as_none(version_override.version_constraint.as_deref());
+			if _version_matches_filter(constraint, filter, version, prefix)? {
+				// an error message means the version cannot be installed, so it counts as no asset
+				let no_asset = match version_override.error_message.as_deref() {
+					Some(message) => !message.is_empty(),
+					None => version_override.no_asset.unwrap_or(no_asset),
+				};
+				return Ok(!no_asset);
+			}
+		}
+		Ok(false)
+	}
+
+	// none when the package does not support the platform
+	pub fn asset(&self, vars: &BTreeMap<String, String>) -> Result<Option<AquaAsset>, AquaPackageError> {
+		let version = self.version.ok_or(AquaPackageError::MissingField("version"))?;
+		let platform = self.platform.ok_or(AquaPackageError::MissingField("platform"))?;
+		let is_supported = match self.supported_envs {
+			Some(envs) => _envs_match(envs, &platform, self.rosetta2, self.windows_arm_emulation),
+			None => true, // a package without supported envs runs everywhere
+		};
+		if !is_supported {
+			return Ok(None);
+		}
+		let vars = self._vars(vars)?;
+		if self.no_asset {
+			return Err(AquaPackageError::NoAsset);
+		}
+		if let Some(message) = self.error_message {
+			return Err(AquaPackageError::Message(message.to_owned()));
+		}
+		self._render(version, &platform, &vars).map(Some)
+	}
+
+	// a var keeps the user's value or else the first default it is given, and a required var without either fails
+	// the user's vars pass through even when the package does not declare them
+	fn _vars(&self, user_vars: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, AquaPackageError> {
+		let mut vars = user_vars.clone();
+		for var in self.vars.into_iter().flatten() {
+			if var.name.is_empty() {
+				return Err(AquaPackageError::MissingField("var name"));
+			}
+			if vars.contains_key(&var.name) {
+				continue;
+			}
+			match &var.default {
+				Some(default) => {
+					vars.insert(var.name.clone(), default.clone());
+				}
+				None if var.required.unwrap_or_default() => return Err(AquaPackageError::MissingVar(var.name.clone())),
+				None => {}
+			}
+		}
+		Ok(vars)
+	}
+
+	fn _render(&self, version: &str, platform: &AquaPlatform<'_>, vars: &BTreeMap<String, String>) -> Result<AquaAsset, AquaPackageError> {
+		let semver = self.version_prefix.and_then(|prefix| version.strip_prefix(prefix)).unwrap_or(version);
+		// on arm64 a package marked for rosetta2 or windows arm emulation downloads its amd64 build
+		let arch = match _emulates_amd64(platform, self.rosetta2, self.windows_arm_emulation) {
+			true => "amd64",
+			false => platform.arch.as_str(),
+		};
+		// a github archive is always the tar.gz that github generates for the tag
+		let format_name = match self.r#type {
+			AquaPackageType::GithubArchive | AquaPackageType::GoBuild => "tar.gz",
+			_ => self.format.unwrap_or_default(),
+		};
+		let input = AquaTemplateInput {
+			version: Some(version),
+			semver: Some(semver),
+			goos: Some(platform.os.as_str()),
+			goarch: Some(platform.arch.as_str()),
+			os: Some(_replace(&self.replacements, platform.os.as_str())),
+			arch: Some(_replace(&self.replacements, arch)),
+			format: Some(format_name),
+			vars: Some(vars),
+			..AquaTemplateInput::default()
+		};
+		let (url, name, asset) = self._locate_asset(&input, version, platform)?;
+		// when the package names no format, the asset name decides it, so foo, foo.exe and foo.jar are raw and foo.tar.gz is tar.gz
+		let format = match format_name {
+			"" if Path::new(&asset).extension().is_none_or(|ext| ext == "exe" || ext == "jar") => "raw",
+			"" => _split_ext(&asset).1.ok_or_else(|| AquaPackageError::UnknownFormat(asset.clone()))?,
+			format => format,
+		};
+		let format = match format {
+			"raw" => AquaFormat::Raw,
+			"tar" => AquaFormat::Tar,
+			"tar.gz" | "tgz" => AquaFormat::TarGz,
+			"tar.xz" | "txz" => AquaFormat::TarXz,
+			"tar.zst" => AquaFormat::TarZst,
+			"gz" => AquaFormat::Gz,
+			"xz" => AquaFormat::Xz,
+			"zst" => AquaFormat::Zst,
+			"zip" => AquaFormat::Zip,
+			format => return Err(AquaPackageError::UnsupportedFormat(format.to_owned())),
+		};
+		let files = self._locate_files(&input, &asset, format, version, platform)?;
+		let checksum = self._locate_checksum(&input, &url, &asset, version, platform, arch)?;
+		Ok(AquaAsset {
+			r#type: self.r#type,
+			repo_owner: self.repo_owner.map(str::to_owned),
+			repo_name: self.repo_name.map(str::to_owned),
+			url,
+			name,
+			format,
+			files,
+			checksum,
+			private: self.private,
+		})
 	}
 
 	fn _locate_asset(&self, input: &AquaTemplateInput<'_>, version: &str, platform: &AquaPlatform<'_>) -> Result<(Url, String, String), AquaPackageError> {
