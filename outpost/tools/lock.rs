@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -79,7 +79,7 @@ pub(crate) fn acquire(data_dir: &Path) -> Result<File, LockError> {
 pub(crate) struct Locks {
 	lock_by_path: BTreeMap<PathBuf, Lock>, // keyed by the lock file path
 	tool_index_by_identity: HashMap<PathBuf, HashMap<Identity, usize>>,
-	changed: BTreeSet<PathBuf>,
+	changes: BTreeMap<PathBuf, Vec<LockChange>>,
 }
 
 impl Locks {
@@ -106,7 +106,7 @@ impl Locks {
 		Self {
 			lock_by_path,
 			tool_index_by_identity,
-			changed: BTreeSet::new(),
+			changes: BTreeMap::new(),
 		}
 	}
 
@@ -121,36 +121,51 @@ impl Locks {
 			unreachable!("every request's lock is read before install");
 		};
 		let identity = entry.identity();
-		match indexes.get(&identity).copied() {
+		let change = match indexes.get(&identity).copied() {
 			Some(index) if lock.tools[index] == entry => return,
-			Some(index) => lock.tools[index] = entry,
+			Some(index) => {
+				lock.tools[index] = entry.clone();
+				LockChange::Replaced(entry)
+			}
 			None => {
 				indexes.insert(identity, lock.tools.len());
-				lock.tools.push(entry);
+				lock.tools.push(entry.clone());
+				LockChange::Added(entry)
 			}
-		}
-		self.changed.insert(path.clone());
+		};
+		self.changes.entry(path.clone()).or_default().push(change);
 	}
 
-	pub(crate) fn retain(&mut self, mut keep: impl FnMut(&PathBuf, &LockedTool) -> bool) {
+	pub(crate) fn retain(&mut self, keep: impl Fn(&PathBuf, &LockedTool) -> bool) {
 		for (path, lock) in &mut self.lock_by_path {
-			let len = lock.tools.len();
-			lock.tools.retain(|tool| keep(path, tool));
-			if lock.tools.len() != len {
-				// reindex because dropped entries shift the positions after them
-				let indexes = self.tool_index_by_identity.entry(path.clone()).or_default();
-				indexes.clear();
-				for (index, tool) in lock.tools.iter().enumerate() {
-					indexes.insert(tool.identity(), index);
-				}
-				self.changed.insert(path.clone());
+			let removed: Vec<_> = lock.tools.extract_if(.., |tool| !keep(path, tool)).map(LockChange::Removed).collect();
+			if removed.is_empty() {
+				continue;
+			}
+			self.changes.entry(path.clone()).or_default().extend(removed);
+			// reindex because dropped entries shift the positions after them
+			let indexes = self.tool_index_by_identity.entry(path.clone()).or_default();
+			indexes.clear();
+			for (index, tool) in lock.tools.iter().enumerate() {
+				indexes.insert(tool.identity(), index);
 			}
 		}
+	}
+
+	pub(crate) fn changes(&self, writable: &[&PathBuf]) -> Vec<(&PathBuf, Vec<&LockChange>)> {
+		let mut changes_by_path = Vec::new();
+		for (path, changes) in self.changes.iter().filter(|(path, _)| writable.contains(path)) {
+			let mut changes: Vec<&LockChange> = changes.iter().collect();
+			// keep the old and new entry of one tool next to each other
+			changes.sort_by_key(|change| change.tool().identity().family_key());
+			changes_by_path.push((path, changes));
+		}
+		changes_by_path
 	}
 
 	// only changed locks are written so a config without tools never gets an empty lock
 	pub(crate) fn write(&self, writable: &[&PathBuf]) -> Result<(), LockError> {
-		for path in self.changed.iter().filter(|path| writable.contains(path)) {
+		for path in self.changes.keys().filter(|path| writable.contains(path)) {
 			write(path, &self.lock_by_path[path])?;
 		}
 		Ok(())
@@ -238,6 +253,32 @@ impl Locks {
 
 	pub(crate) fn iter(&self) -> impl Iterator<Item = (&PathBuf, &Lock)> {
 		self.lock_by_path.iter()
+	}
+}
+
+pub(crate) enum LockChange {
+	Added(LockedTool),
+	Removed(LockedTool),
+	Replaced(LockedTool),
+}
+
+impl LockChange {
+	fn tool(&self) -> &LockedTool {
+		match self {
+			Self::Added(tool) | Self::Removed(tool) | Self::Replaced(tool) => tool,
+		}
+	}
+}
+
+impl fmt::Display for LockChange {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		let sign = match self {
+			Self::Added(_) => '+',
+			Self::Removed(_) => '-',
+			Self::Replaced(_) => '~',
+		};
+		let tool = self.tool();
+		write!(f, "{sign} {} ({})", tool.identity(), tool.version())
 	}
 }
 
@@ -1116,24 +1157,42 @@ mod locks_tests {
 		let untouched = tmp.path().join("untouched.lock");
 		let changed = tmp.path().join("changed.lock");
 		let registered = tmp.path().join("registered.lock");
-		let lock: LockedTool = gh_lock(gh_identity("owner/repo", "latest"), "v1.0.0").into();
+		let kept: LockedTool = gh_lock(gh_identity("owner/repo", "latest"), "v1.0.0").into();
+		let removed: LockedTool = gh_lock(gh_identity("owner/tool", "1"), "v1.0.0").into();
+		let replaced: LockedTool = gh_lock(gh_identity("owner/repo", "latest"), "v1.1.0").into();
+		let added: LockedTool = gh_lock(gh_identity("owner/tool", "2"), "v2.0.0").into();
+		let lock = |tools: &[&LockedTool]| Lock {
+			version: 1,
+			tools: tools.iter().copied().cloned().collect(),
+		};
 		let mut locks = Locks::new(BTreeMap::from([
-			(untouched.clone(), Lock {
-				version: 1,
-				tools: vec![lock.clone()],
-			}),
-			(changed.clone(), Lock::default()),
-			(registered.clone(), Lock::default()),
+			(untouched.clone(), lock(&[&kept])),
+			(changed.clone(), lock(&[&kept, &removed])),
+			(registered.clone(), lock(&[&removed])),
 		]));
-		for path in [&untouched, &changed, &registered] {
-			locks.upsert(path, lock.clone());
-		}
-		locks.write(&[&untouched, &changed]).unwrap();
+		locks.retain(|_, tool| *tool != removed);
+		locks.upsert(&untouched, kept);
+		locks.upsert(&changed, replaced.clone());
+		locks.upsert(&changed, added.clone());
+		let writable = [&untouched, &changed];
+		locks.write(&writable).unwrap();
 		// an identical entry leaves its lock unchanged so it is not written
 		assert!(!untouched.exists());
-		assert_eq!(read_unverified(&changed).unwrap().tools, [lock]);
+		assert_eq!(read_unverified(&changed).unwrap().tools, [replaced, added]);
 		// a registered lock is not writable so it is never written
 		assert!(!registered.exists());
+		// only the written lock is reported, with the entries of one tool next to each other
+		let changes = locks.changes(&writable);
+		let [(path, changes)] = changes.as_slice() else {
+			panic!("expected one changed lock");
+		};
+		let changes: Vec<String> = changes.iter().map(ToString::to_string).collect();
+		assert_eq!(*path, &changed);
+		assert_eq!(changes, [
+			"~ github:owner/repo@latest (v1.1.0)",
+			"- github:owner/tool@1 (v1.0.0)",
+			"+ github:owner/tool@2 (v2.0.0)",
+		]);
 	}
 
 	#[cfg(windows)]
