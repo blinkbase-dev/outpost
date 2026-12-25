@@ -46,6 +46,7 @@ pub(crate) fn install() -> Result<(), Error> {
 		has_pypi |= matches!(request.tool, RequestedTool::Pypi(_));
 	}
 	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| match &request.tool {
+		RequestedTool::Aqua(req) => has_pypi && req.identity.name == "astral-sh/uv",
 		RequestedTool::Github(req) => has_pypi && req.identity.full_name == "astral-sh/uv",
 		RequestedTool::Node(_) => has_npm,
 		RequestedTool::Python(req) => has_pypi && req.identity.variant == PythonVariant::Default,
@@ -230,6 +231,13 @@ impl InstallSession {
 			for tool in self.locks.get(&config.lock_path).into_iter().flat_map(|lock| &lock.tools) {
 				let install_dir = || self.tools_dir.join(tool.install_path(self.target));
 				match tool {
+					LockedTool::Aqua(lock) if lock.identity.name == "astral-sh/uv" => {
+						let binaries = aqua::tool_binaries(lock, self.target);
+						// the binary can be in a subfolder of the install
+						bt.uv = binaries
+							.get(Path::new("uv"))
+							.and_then(|binary| install_dir().join(binary).parent().map(Path::to_path_buf));
+					}
 					LockedTool::Github(lock) if lock.identity.full_name == "astral-sh/uv" => bt.uv = Some(install_dir()),
 					LockedTool::Node(_) => bt.node = Some(install_dir()),
 					LockedTool::Python(lock) if lock.identity.variant == PythonVariant::Default => {
