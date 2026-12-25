@@ -20,13 +20,12 @@ fn runs_tool_and_forwards_args() {
 	tag_name = "v1.2.3"
 	"#};
 	let fixture = Fixture::new(config).with_lock(lock);
-	let nested = format!("bin/{}", _binary("tool"));
-	fixture.script("github_owner_repo/1.2.3", &nested, 7);
+	fixture.script("github_owner_repo/1.2.3", &_binary("bin/tool"), 7);
 	let output = fixture.run(OP, &["shim"], &[]);
 	assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 	for args in [
 		&["exec", "github:owner/repo", "--", "tool", "hello", "world"][..],
-		&["exec", "github:owner/repo", "--", &nested, "hello", "world"],
+		&["exec", "github:owner/repo", "--", &_binary("bin/tool"), "hello", "world"],
 		&["exec", "--", "tool", "hello", "world"],
 	] {
 		let output = fixture.run(OP, args, &[]);
@@ -41,7 +40,8 @@ fn runs_tool_and_forwards_args() {
 fn reports_failures() {
 	let config = indoc! {r#"
 	[tools]
-	"github:owner/repo" = "1.2.3"
+	"github:owner/repo" = { version = "1.2.3", expose = ["removed*", "tool*"] }
+	"github:owner/unindexed" = "1.2.3"
 	"#};
 	let other_version = indoc! {r#"
 	[tools]
@@ -61,22 +61,35 @@ fn reports_failures() {
 	lane = ""
 	requested = "1.2.3"
 	tag_name = "v1.2.3"
+
+	[[tool]]
+	backend = "github"
+	api_url = ""
+	full_name = "owner/unindexed"
+	lane = ""
+	requested = "1.2.3"
+	tag_name = "v1.2.3"
 	"#};
 	let fixture = Fixture::new(config).with_lock(lock);
-	fixture.script("github_owner_repo/1.2.3", &_binary("tool"), 7);
+	fixture.script("github_owner_repo/1.2.3", &_binary("bin/hidden"), 7);
 	let removed = fixture.script("github_owner_repo/1.2.3", &_binary("removed"), 7);
+	fixture.script("github_owner_repo/1.2.3", &_binary("tool"), 7);
 	let output = fixture.run(OP, &["shim"], &[]);
 	assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+	// these changes are made after indexing, so the index is out of date
 	std::fs::remove_file(removed).unwrap();
+	fixture.script("github_owner_unindexed/1.2.3", &_binary("tool"), 7);
 	#[rustfmt::skip]
 	let cases = [
-		(config, &["exec", "github:owner/repo", "--", "unknown"][..], "'unknown' was not found in"),
-		(config, &["exec", "--", "unknown"], "no installed tool provides 'unknown'"),
-		(config, &["exec", "github:owner/repo", "--", "removed"], "'removed' was not found in"),
-		(config, &["exec", "--", "removed"], "'removed' was not found in"),
+		(config, &["exec", "github:owner/repo", "--", "removed"][..], "'removed' was not found in"),
+		(config, &["exec", "github:owner/repo", "--", "hidden"], "'hidden' was not found in"),
+		(config, &["exec", "github:owner/repo", "--", &_binary("bin/hidden")], "was not found in"),
+		(config, &["exec", "github:owner/unindexed", "--", "tool"], "'github:owner/unindexed' has no indexed binaries"),
 		(other_version, &["exec", "github:owner/repo", "--", "tool"], "'github:owner/repo' is not installed"),
-		(other_version, &["exec", "--", "tool"], "'tool' is not installed for 'github:owner/repo@2.0.0'"),
 		(other_tool, &["exec", "github:owner/repo", "--", "tool"], "'github:owner/repo' is not requested by the current config"),
+		(config, &["exec", "--", "unknown"], "no installed tool provides 'unknown'"),
+		(config, &["exec", "--", "removed"], "'removed' was not found in"),
+		(other_version, &["exec", "--", "tool"], "'tool' is not installed for 'github:owner/repo@2.0.0'"),
 		(other_tool, &["exec", "--", "tool"], "'tool' is provided by tools that the current config does not request:\n  github:owner/repo@1.2.3"),
 	];
 	for (config, args, error) in cases {
@@ -252,7 +265,7 @@ mod github {
 			.with_lock(&lock("1.0.0"))
 			.with_env("dev", config)
 			.with_env_lock("dev", &lock("2.0.0"));
-		fixture.script("github_owner_repo/1.0.0", &format!("bin/{}", _binary("tool")), 7);
+		fixture.script("github_owner_repo/1.0.0", &_binary("bin/tool"), 7);
 		let dev_tool = fixture.script("github_owner_repo/2.0.0", &_binary("tool"), 8);
 		let output = fixture.run(OP, &["shim"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -326,8 +339,7 @@ mod npm {
 		let fixture = Fixture::new(base).with_lock(lock).with_env("dev", dev).with_env_lock("dev", dev_lock);
 		let base_node = fixture.write_script("core_node/24.1.0", &_binary("node"), "echo node 24", "echo node 24");
 		fixture.write_script("core_node/26.1.0", &_binary("node"), "echo node 26", "echo node 26");
-		let tool = format!("node_modules/.bin/{}", _binary("tool"));
-		fixture.write_script("npm_tool/1.0.0_0f561464", &tool, "node", "call node");
+		fixture.write_script("npm_tool/1.0.0_0f561464", &_binary("node_modules/.bin/tool"), "node", "call node");
 		let output = fixture.run(OP, &["shim"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		// the dev config comes first but the base config requests the tool
@@ -438,7 +450,7 @@ mod rust {
 			.with_env("dev", config)
 			.with_env_lock("dev", &lock("1.100.1"));
 		// every version runs the same rustup proxy
-		fixture.script_env("core_rust", &format!("cargo/bin/{}", _binary("rustc")), &["RUSTUP_TOOLCHAIN"]);
+		fixture.script_env("core_rust", &_binary("cargo/bin/rustc"), &["RUSTUP_TOOLCHAIN"]);
 		let output = fixture.run(OP, &["shim"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		for args in [&["exec", "core:rust", "--", "rustc"][..], &["exec", "--", "rustc"]] {
