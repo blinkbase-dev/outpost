@@ -65,13 +65,7 @@ pub(crate) fn install() -> Result<(), Error> {
 		}
 		unresolved_req.is_none()
 	});
-	if let Err(error) = session.resolve(&rest) {
-		// the first tools are already installed so they still get their shims
-		if !first.is_empty() {
-			session.finish(&requests)?;
-		}
-		return Err(error);
-	}
+	session.resolve(&rest)?;
 	session.install(&requests, &rest);
 	session.finish(&requests)
 }
