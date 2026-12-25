@@ -90,6 +90,92 @@ fn installs_and_runs_gh() {
 }
 
 #[test]
+fn installs_and_runs_jq() {
+	let config = indoc! {r#"
+	[tools]
+	"github:jqlang/jq" = "jq-1.8.2"
+	"#};
+	let fixture = Fixture::new(config);
+	let output = fixture.run(OP, &["install"], &[]);
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	assert!(stdout.contains("github:jqlang/jq@jq-1.8.2"), "{stdout}");
+	let install_path = _install_path("", "jqlang_jq", "jq_1.8.2");
+	assert!(fixture.config_dir.join("tools").join(install_path).is_dir());
+	let lock = fixture.lock();
+	// win64 and windows-amd64 are the same file and the first name is selected
+	let expected_lock = indoc! {r#"
+	version = 1
+
+	[[tool]]
+	backend = "github"
+	api_url = ""
+	full_name = "jqlang/jq"
+	lane = "jq-"
+	requested = "1.8.2"
+	tag_name = "jq-1.8.2"
+
+	[[tool.asset]]
+	targets = [
+	 "x86_64-linux-gnu",
+	 "x86_64-linux-musl",
+	]
+	url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"
+	size = 2267912
+	format = "raw"
+	integrity = "sha256:b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f"
+
+	[[tool.asset]]
+	targets = [
+	 "aarch64-linux-gnu",
+	 "aarch64-linux-musl",
+	]
+	url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"
+	size = 1797688
+	format = "raw"
+	integrity = "sha256:8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309"
+
+	[[tool.asset]]
+	targets = ["x86_64-macos"]
+	url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-amd64"
+	size = 871768
+	format = "raw"
+	integrity = "sha256:e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0"
+
+	[[tool.asset]]
+	targets = ["aarch64-macos"]
+	url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-arm64"
+	size = 841504
+	format = "raw"
+	integrity = "sha256:2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e"
+
+	[[tool.asset]]
+	targets = ["x86_64-windows-msvc"]
+	url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-win64.exe"
+	size = 1035264
+	format = "raw"
+	integrity = "sha256:a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627"
+
+	[[tool.asset]]
+	targets = ["aarch64-windows-msvc"]
+	url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-arm64.exe"
+	size = 973312
+	format = "raw"
+	integrity = "sha256:083b5377392bc57cf27052b6d20a2d927770683bca844632901ff38b4b7b0ac7"
+	"#};
+	assert_eq!(lock, expected_lock);
+	// the shim is named after the repository, not the asset
+	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "jq.exe" } else { "jq" });
+	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
+	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
+	let stdout = String::from_utf8(output.stdout).unwrap();
+	let stderr = String::from_utf8(output.stderr).unwrap();
+	assert!(output.status.success(), "{stderr}");
+	assert!(stdout.contains("jq-1.8.2"), "{stdout}");
+}
+
+#[test]
 fn installs_and_runs_nextest_lane() {
 	let config = indoc! {r#"
 	[tools]

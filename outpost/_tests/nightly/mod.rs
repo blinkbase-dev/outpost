@@ -1,3 +1,4 @@
+mod aqua;
 mod github;
 mod java;
 mod node;
