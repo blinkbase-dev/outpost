@@ -1,3 +1,4 @@
+pub(crate) mod _lib;
 pub(crate) mod archive;
 pub(crate) mod candidates;
 pub(crate) mod catalog;

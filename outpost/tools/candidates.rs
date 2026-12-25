@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::{fmt, fs, io};
 
+use super::_lib::is_executable;
 use super::tool_request::{self, ToolRequest, ToolRequestError};
 use crate::config::loader;
 use crate::config::loader::LoadError;
@@ -53,7 +54,7 @@ pub(crate) fn find_binaries(install_dir: &Path, search_paths: &[impl AsRef<Path>
 				Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
 				Err(error) => return Err(error),
 			};
-			if metadata.is_file() && _is_executable(&metadata) {
+			if metadata.is_file() && is_executable(&metadata) {
 				matches.push(entry.path());
 			}
 		}
@@ -82,7 +83,7 @@ pub(crate) fn find_binaries_cached(install_dir: &Path, search_paths: &[impl AsRe
 			}
 			let path = install_dir.join(path);
 			match fs::metadata(&path) {
-				Ok(metadata) if metadata.is_file() && _is_executable(&metadata) => matches.push(path),
+				Ok(metadata) if metadata.is_file() && is_executable(&metadata) => matches.push(path),
 				Ok(_) => {
 					invalid = true;
 					break;
@@ -143,7 +144,7 @@ pub(crate) fn find_binaries_by_tool<S: AsRef<Path>>(tools_dir: &Path, installs: 
 					Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
 					Err(error) => return Err(error),
 				};
-				if metadata.is_file() && _is_executable(&metadata) {
+				if metadata.is_file() && is_executable(&metadata) {
 					matches.push(path);
 				}
 			}
@@ -185,17 +186,6 @@ fn _binary_matches_any(file_name: &OsStr) -> bool {
 	} else {
 		true
 	}
-}
-
-#[cfg(unix)]
-fn _is_executable(metadata: &fs::Metadata) -> bool {
-	use std::os::unix::fs::PermissionsExt;
-	metadata.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn _is_executable(_metadata: &fs::Metadata) -> bool {
-	true
 }
 
 pub(crate) fn run(

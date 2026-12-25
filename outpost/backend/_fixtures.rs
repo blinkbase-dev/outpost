@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use reqwest::Client;
 use tokio::fs;
 
+use super::_backend::ArchiveFormat;
 use crate::config::loader::ConfigScope;
-use crate::tools::lock::{GithubLock, Lock, LockedTool, Locks};
-use crate::tools::tool_request::{GithubRequest, RequestedTool, ToolRequest};
-use crate::tools::tool_spec::GithubIdentity;
+use crate::tools::lock::{AquaAsset, AquaLock, GithubLock, Lock, LockTarget, LockedTool, Locks};
+use crate::tools::tool_request::{AquaRequest, GithubRequest, RequestedTool, ToolRequest};
+use crate::tools::tool_spec::{AquaIdentity, GithubIdentity};
 use crate::tools::version::Version;
 
 // tests run in parallel so each file gets a lock to keep a reader from seeing a partial write
@@ -48,6 +49,35 @@ pub(crate) fn progress_events<T: Send + 'static>() -> (Arc<dyn Fn(T) + Send + Sy
 		Arc::new(move |event| events.lock().unwrap().push(event))
 	};
 	(progress, events)
+}
+
+pub(crate) fn aqua_request(identity: AquaIdentity) -> ToolRequest {
+	ToolRequest {
+		config_path: PathBuf::from("outpost.toml"),
+		scope: ConfigScope::Project,
+		lock_path: PathBuf::from("outpost.lock"),
+		env: Default::default(),
+		tool: RequestedTool::Aqua(AquaRequest { identity, expose: None }),
+	}
+}
+
+pub(crate) fn aqua_lock(name: &str, files: &[(&str, &str)]) -> AquaLock {
+	AquaLock {
+		identity: AquaIdentity {
+			name: name.to_owned(),
+			vars: BTreeMap::new(),
+			requested: Version::Latest,
+		},
+		version: "v1.0.0".to_owned(),
+		assets: vec![AquaAsset {
+			targets: vec![LockTarget::X86_64LinuxGnu],
+			url: String::new(),
+			size: None,
+			format: ArchiveFormat::TarGz,
+			integrity: String::new(),
+			files: files.iter().map(|&(command, file)| (command.to_owned(), file.to_owned())).collect(),
+		}],
+	}
 }
 
 pub(crate) fn gh_identity(full_name: &str, version: &str) -> GithubIdentity {

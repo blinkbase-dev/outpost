@@ -9,7 +9,7 @@ use reqwest::Client;
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
-use crate::backend::aqua::{AquaBackend, AquaOptions};
+use crate::backend::aqua::{self, AquaBackend, AquaOptions};
 use crate::backend::github::{GithubBackend, GithubOptions};
 use crate::backend::java::{JavaBackend, TemurinOptions};
 use crate::backend::node::{NodeBackend, NodeOptions};
@@ -21,7 +21,7 @@ use crate::config::loader::{self, ConfigFile, ConfigScope};
 use crate::config::locate::{self, ConfigPaths};
 use crate::config::state::{self, State};
 use crate::tools::catalog::Catalog;
-use crate::tools::lock::{self, Installer, LockTarget, LockedTool, Locks};
+use crate::tools::lock::{self, AquaLock, Installer, LockTarget, LockedTool, Locks};
 use crate::tools::resolution_cache::ResolutionCache;
 use crate::tools::tool_request::{self, RequestedTool, ToolRequest};
 use crate::tools::tool_spec::Identity;
@@ -192,6 +192,14 @@ impl InstallSession {
 					self.installed_paths.push(install_path);
 				}
 				Err(error) => self.install_errors.push(format!("{tool}: {error}")),
+			}
+		}
+		// new installs have no links yet, and a changed lock can add commands to old ones
+		for lock in _missing_links(&catalog, selected, &self.tools_dir) {
+			let install_path = aqua::install_path(lock);
+			match aqua::create_links(lock, &self.tools_dir.join(&install_path), self.target) {
+				Ok(()) => self.installed_paths.push(install_path),
+				Err(error) => self.install_errors.push(format!("aqua:{}@{}: {error}", lock.identity.name, lock.version)),
 			}
 		}
 	}
@@ -601,6 +609,21 @@ fn _missing_installs<'a>(catalog: &Catalog<'a>, selected: &[&'a ToolRequest], to
 	missing
 }
 
+// installed aqua tools with missing or non-executable command links
+fn _missing_links<'a>(catalog: &Catalog<'a>, selected: &[&ToolRequest], tools_dir: &Path) -> Vec<&'a AquaLock> {
+	let mut missing = Vec::new();
+	for request in selected {
+		let Some(LockedTool::Aqua(lock)) = catalog.lock_for(&request.lock_path, request.tool.identity()) else {
+			continue;
+		};
+		let install_dir = tools_dir.join(aqua::install_path(lock));
+		if install_dir.exists() && !aqua::has_links(lock, &install_dir, catalog.target()) {
+			missing.push(lock);
+		}
+	}
+	missing
+}
+
 #[cfg(test)]
 mod missing_installs_tests {
 	use tempfile::TempDir;
@@ -661,6 +684,32 @@ mod missing_installs_tests {
 		let missing = _missing_installs(&catalog, &[&requests[0], &requests[1]], tools.path());
 		assert_eq!(missing[&Installer::Archive].len(), 1);
 		assert_eq!(missing[&Installer::Archive][0].1.version(), "v2.0.0");
+	}
+}
+
+#[cfg(test)]
+mod missing_links_tests {
+	use super::*;
+	use crate::backend::_fixtures::{aqua_lock, aqua_request, locks};
+
+	#[test]
+	fn finds_installed_tools_with_missing_links() {
+		let tools = tempfile::tempdir().unwrap();
+		let files = [("tool", "tool"), ("toolx", "tool")];
+		let linked = aqua_lock("owner/linked", &files);
+		let unlinked = aqua_lock("owner/unlinked", &files);
+		let not_installed = aqua_lock("owner/not-installed", &files);
+		for lock in [&linked, &unlinked] {
+			let install_dir = tools.path().join(aqua::install_path(lock));
+			std::fs::create_dir_all(&install_dir).unwrap();
+			std::fs::write(install_dir.join("tool"), b"binary").unwrap();
+		}
+		aqua::create_links(&linked, &tools.path().join(aqua::install_path(&linked)), LockTarget::X86_64LinuxGnu).unwrap();
+		let requests = [&linked, &unlinked, &not_installed].map(|lock| aqua_request(lock.identity.clone()));
+		let selected: Vec<_> = requests.iter().collect();
+		let locks = locks([&linked, &unlinked, &not_installed].map(|lock| LockedTool::Aqua(lock.clone())).to_vec());
+		let catalog = Catalog::new(LockTarget::X86_64LinuxGnu, &locks, &requests);
+		assert_eq!(_missing_links(&catalog, &selected, tools.path()), [&unlinked]);
 	}
 }
 
