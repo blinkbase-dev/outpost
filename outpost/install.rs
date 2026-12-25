@@ -76,7 +76,7 @@ pub(crate) fn install() -> Result<(), Error> {
 	session.finish(&requests)
 }
 
-pub(crate) struct InstallSession {
+struct InstallSession {
 	_install_lock: File,
 	paths: ConfigPaths,
 	data_dir: PathBuf,
@@ -99,7 +99,7 @@ pub(crate) struct InstallSession {
 }
 
 impl InstallSession {
-	pub(crate) fn start() -> Result<Self, Error> {
+	fn start() -> Result<Self, Error> {
 		let cwd = std::env::current_dir()?;
 		let paths = locate::locate(&cwd)?;
 		let data_dir = paths.data_dir.clone().ok_or("no data directory")?;
@@ -137,8 +137,8 @@ impl InstallSession {
 		})
 	}
 
-	pub(crate) fn resolve(&mut self, selected: &[&ToolRequest]) -> Result<(), Error> {
-		let (identities, grouped_requests, envs) = _unresolved_requests(self, selected);
+	fn resolve(&mut self, selected: &[&ToolRequest]) -> Result<(), Error> {
+		let (identities, grouped_requests, envs) = self._unresolved_requests(selected);
 		let resolved = if identities.is_empty() {
 			Vec::new()
 		} else {
@@ -148,7 +148,16 @@ impl InstallSession {
 				.map(|tool_requests| self.backend_tools.get(&tool_requests[0].lock_path).cloned().unwrap_or_default())
 				.collect();
 			let (list, sink) = _progress_list(&identities);
-			let resolving = resolve_parallel(identities.clone(), backend_tools, envs, self.http.clone(), &mut cache, &self.data_dir, sink);
+			let resolving = resolve_parallel(
+				identities.clone(),
+				backend_tools,
+				envs,
+				self.http.clone(),
+				&self.semaphore,
+				&mut cache,
+				&self.data_dir,
+				sink,
+			);
 			let resolved = self.runtime.block_on(resolving)?;
 			drop(list);
 			// print after the progress clears so a redraw cannot erase the warning
@@ -178,7 +187,7 @@ impl InstallSession {
 		Ok(())
 	}
 
-	pub(crate) fn install(&mut self, requests: &[ToolRequest], selected: &[&ToolRequest]) {
+	fn install(&mut self, requests: &[ToolRequest], selected: &[&ToolRequest]) {
 		// a pypi tool that failed to resolve can still have an entry for another python version
 		let resolved: Vec<&ToolRequest> = selected.iter().copied().filter(|request| self._is_resolved(request)).collect();
 		let catalog = Catalog::new(self.target, &self.locks, requests);
@@ -186,7 +195,7 @@ impl InstallSession {
 		let (bar, offsets) = _progress_bar(&missing);
 		let installers = missing
 			.iter()
-			.map(|(installer, tools)| _install(self, *installer, tools, &catalog, &bar, offsets[installer]));
+			.map(|(installer, tools)| self._install(*installer, tools, &catalog, &bar, offsets[installer]));
 		let installs = self.runtime.block_on(join_all(installers));
 		drop(bar);
 		for (&(_, tool), result) in missing.values().flatten().zip(installs.into_iter().flatten()) {
@@ -208,7 +217,7 @@ impl InstallSession {
 		}
 	}
 
-	pub(crate) fn finish(mut self, requests: &[ToolRequest]) -> Result<(), Error> {
+	fn finish(mut self, requests: &[ToolRequest]) -> Result<(), Error> {
 		drop(self.runtime);
 		// index binaries of new installs and rebuild every shim so config changes apply
 		let catalog = Catalog::new(self.target, &self.locks, requests);
@@ -230,6 +239,32 @@ impl InstallSession {
 		if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
 	}
 
+	#[allow(clippy::type_complexity)]
+	fn _unresolved_requests<'a>(&self, selected: &[&'a ToolRequest]) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
+		let mut index: HashMap<Identity, usize> = HashMap::new();
+		let mut identities = Vec::new();
+		let mut grouped_requests: Vec<Vec<&'a ToolRequest>> = Vec::new();
+		let mut envs = Vec::new();
+		for &request in selected {
+			if self._is_resolved(request) {
+				continue;
+			}
+			let identity = request.tool.identity();
+			// group by identity so a tool requested by several configs resolves once
+			// npm and pypi tools are not grouped because each config can use a different node or python
+			match index.get(&identity) {
+				Some(&index) if !matches!(identity, Identity::Npm(_) | Identity::Pypi(_)) => grouped_requests[index].push(request),
+				_ => {
+					index.insert(identity.clone(), grouped_requests.len());
+					identities.push(identity);
+					grouped_requests.push(vec![request]);
+					envs.push(request.env.clone());
+				}
+			}
+		}
+		(identities, grouped_requests, envs)
+	}
+
 	// a pypi tool is resolved for one python version, so its entry does not count for another one
 	fn _is_resolved(&self, request: &ToolRequest) -> bool {
 		match self.locks.tool(&request.lock_path, &request.tool.identity()) {
@@ -239,6 +274,136 @@ impl InstallSession {
 			}
 			Some(_) => true,
 			None => false,
+		}
+	}
+
+	async fn _install<'a>(
+		&self,
+		installer: Installer,
+		tools: &[(&'a PathBuf, &'a LockedTool)],
+		catalog: &Catalog<'a>,
+		bar: &Arc<progress::ProgressBar>,
+		offset: usize,
+	) -> Vec<Result<(), Error>> {
+		let bar = Arc::clone(bar);
+		let no_env = BTreeMap::new();
+		let env = |lock_path: &'a PathBuf, tool: &LockedTool| {
+			let requests = catalog.requests_for(lock_path, tool.identity());
+			requests.first().map_or(&no_env, |request| &request.env)
+		};
+		match installer {
+			Installer::Archive => {
+				let progress: archive::ArchiveProgressFn = Arc::new(move |event| {
+					bar.record(progress::ProgressEvent {
+						index: offset + event.index,
+						component: None,
+						stage: match event.stage {
+							archive::ArchiveStage::Download => progress::Stage::Download,
+							archive::ArchiveStage::Extract => progress::Stage::Extract,
+						},
+						subject: String::new(),
+						done: event.done,
+						total: event.total,
+						unit: progress::Unit::Bytes,
+						finished: event.finished,
+					})
+				});
+				archive::install_parallel(
+					tools,
+					self.target,
+					&self.http,
+					&self.semaphore,
+					&self.pool,
+					&self.downloads_dir,
+					&self.tools_dir,
+					progress,
+				)
+				.await
+			}
+			Installer::Npm => {
+				let progress: npm::NpmProgressFn = Arc::new(move |event| {
+					bar.record(progress::ProgressEvent {
+						index: offset + event.index,
+						component: None,
+						stage: progress::Stage::Install,
+						subject: event.package,
+						done: event.done,
+						total: event.total,
+						unit: progress::Unit::Packages,
+						finished: event.finished,
+					})
+				});
+				let tools: Vec<(&LockedTool, Option<PathBuf>, &BTreeMap<String, String>)> = tools
+					.iter()
+					.map(|&(lock_path, tool)| (tool, self.backend_tools[lock_path].node.clone(), env(lock_path, tool)))
+					.collect();
+				NpmBackend
+					.install_packages(&tools, self.target, &self.semaphore, &self.tools_dir, progress)
+					.await
+					.into_iter()
+					.map(|result| result.map_err(Into::into))
+					.collect()
+			}
+			Installer::Uv => {
+				let progress: pypi::PypiProgressFn = Arc::new(move |event| {
+					let packages: Vec<_> = event.downloads.into_iter().map(|(name, _)| name).collect();
+					bar.record(progress::ProgressEvent {
+						index: offset + event.index,
+						component: None,
+						stage: match event.stage {
+							pypi::PypiStage::Download => progress::Stage::Download,
+							pypi::PypiStage::Install => progress::Stage::Install,
+						},
+						subject: packages.join(", "),
+						done: event.done,
+						total: 0,
+						unit: progress::Unit::Bytes,
+						finished: event.finished,
+					})
+				});
+				let tools: Vec<_> = tools
+					.iter()
+					.map(|&(lock_path, tool)| {
+						let bt = &self.backend_tools[lock_path];
+						(tool, bt.uv.clone(), bt.python.clone(), env(lock_path, tool))
+					})
+					.collect();
+				PypiBackend
+					.install_packages(&tools, self.target, &self.semaphore, &self.tools_dir, progress)
+					.await
+					.into_iter()
+					.map(|result| result.map_err(Into::into))
+					.collect()
+			}
+			Installer::Rustup => {
+				let options = match RustOptions::from_process() {
+					Ok(options) => options,
+					Err(error) => return tools.iter().map(|_| Err(error.to_string().into())).collect(),
+				};
+				let progress: rust::RustProgressFn = Arc::new(move |event| {
+					bar.record(progress::ProgressEvent {
+						index: offset + event.index,
+						component: event.component,
+						stage: match event.stage {
+							rust::RustStage::Download => progress::Stage::Download,
+							rust::RustStage::Extract => progress::Stage::Extract,
+							rust::RustStage::Install => progress::Stage::Install,
+						},
+						subject: String::new(),
+						done: event.done,
+						total: event.total,
+						unit: progress::Unit::Bytes,
+						finished: event.finished,
+					})
+				});
+				let tools: Vec<(&LockedTool, &BTreeMap<String, String>)> = tools.iter().map(|&(lock_path, tool)| (tool, env(lock_path, tool))).collect();
+				RustBackend::new(self.http.clone(), options)
+					.install_toolchains(&tools, self.target, &self.semaphore, &self.pool, &self.downloads_dir, &self.tools_dir, progress)
+					.await
+					.into_iter()
+					.map(|result| result.map_err(Into::into))
+					.collect()
+			}
 		}
 	}
 }
@@ -320,46 +485,18 @@ struct BackendTools {
 	python_version: Option<String>, // without the patch number, as in 3.14
 }
 
-#[allow(clippy::type_complexity)]
-fn _unresolved_requests<'a>(
-	session: &InstallSession,
-	selected: &[&'a ToolRequest],
-) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
-	let mut index: HashMap<Identity, usize> = HashMap::new();
-	let mut identities = Vec::new();
-	let mut grouped_requests: Vec<Vec<&'a ToolRequest>> = Vec::new();
-	let mut envs = Vec::new();
-	for &request in selected {
-		if session._is_resolved(request) {
-			continue;
-		}
-		let identity = request.tool.identity();
-		// group by identity so a tool requested by several configs resolves once
-		// npm and pypi tools are not grouped because each config can use a different node or python
-		match index.get(&identity) {
-			Some(&index) if !matches!(identity, Identity::Npm(_) | Identity::Pypi(_)) => grouped_requests[index].push(request),
-			_ => {
-				index.insert(identity.clone(), grouped_requests.len());
-				identities.push(identity);
-				grouped_requests.push(vec![request]);
-				envs.push(request.env.clone());
-			}
-		}
-	}
-	(identities, grouped_requests, envs)
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn resolve_parallel(
 	identities: Vec<Identity>,
 	backend_tools: Vec<BackendTools>,
 	envs: Vec<BTreeMap<String, String>>,
 	http: Client,
+	semaphore: &Arc<Semaphore>,
 	cache: &mut ResolutionCache,
 	data_dir: &Path,
 	progress: ResolveProgressFn,
 ) -> Result<Vec<Result<LockedTool, Error>>, Error> {
 	let mut resolved: Vec<Option<Result<LockedTool, Error>>> = identities.iter().map(|_| None).collect();
-	let semaphore = Arc::new(Semaphore::new(8));
 	let mut handles = Vec::with_capacity(identities.len());
 	let aqua_backend = Arc::new(AquaBackend::new(http.clone(), AquaOptions::from_process(), data_dir));
 	let github_options = Arc::new(GithubOptions::from_process());
@@ -372,20 +509,20 @@ async fn resolve_parallel(
 	for (index, ((identity, bt), env)) in identities.into_iter().zip(backend_tools).zip(envs).enumerate() {
 		if let Some(resolution) = cache.get(&identity) {
 			// a cache hit starts and finishes at once
-			progress(ResolveProgress {
+			progress(progress_list::ProgressEvent {
 				index,
-				stage: ResolveStage::Resolve,
+				stage: progress_list::Stage::Resolve,
 				done: false,
 			});
-			progress(ResolveProgress {
+			progress(progress_list::ProgressEvent {
 				index,
-				stage: ResolveStage::Resolve,
+				stage: progress_list::Stage::Resolve,
 				done: true,
 			});
 			resolved[index] = Some(Ok(resolution));
 			continue;
 		}
-		let semaphore = Arc::clone(&semaphore);
+		let semaphore = Arc::clone(semaphore);
 		let http = http.clone();
 		let aqua_backend = Arc::clone(&aqua_backend);
 		let github_options = Arc::clone(&github_options);
@@ -397,9 +534,9 @@ async fn resolve_parallel(
 		handles.push(tokio::spawn(async move {
 			let permit = semaphore.acquire_owned().await;
 			// start on either outcome so every finish has a start
-			progress(ResolveProgress {
+			progress(progress_list::ProgressEvent {
 				index,
-				stage: ResolveStage::Resolve,
+				stage: progress_list::Stage::Resolve,
 				done: false,
 			});
 			let result = match permit {
@@ -426,9 +563,9 @@ async fn resolve_parallel(
 				},
 				Err(error) => Err(error.into()),
 			};
-			progress(ResolveProgress {
+			progress(progress_list::ProgressEvent {
 				index,
-				stage: ResolveStage::Resolve,
+				stage: progress_list::Stage::Resolve,
 				done: true,
 			});
 			(index, result)
@@ -449,32 +586,14 @@ async fn resolve_parallel(
 	)
 }
 
-pub(crate) type ResolveProgressFn = Arc<dyn Fn(ResolveProgress) + Send + Sync>;
-
-pub(crate) struct ResolveProgress {
-	pub(crate) index: usize,
-	pub(crate) stage: ResolveStage,
-	pub(crate) done: bool,
-}
-
-pub(crate) enum ResolveStage {
-	Resolve,
-}
+type ResolveProgressFn = Arc<dyn Fn(progress_list::ProgressEvent) + Send + Sync>;
 
 fn _progress_list(identities: &[Identity]) -> (Arc<progress_list::ProgressList>, ResolveProgressFn) {
 	let labels = identities.iter().map(Identity::to_string).collect::<Vec<_>>();
 	let list = Arc::new(progress_list::ProgressList::new(labels));
 	let sink: ResolveProgressFn = {
 		let list = Arc::clone(&list);
-		Arc::new(move |event| {
-			list.record(progress_list::ProgressEvent {
-				index: event.index,
-				stage: match event.stage {
-					ResolveStage::Resolve => progress_list::Stage::Resolve,
-				},
-				done: event.done,
-			});
-		})
+		Arc::new(move |event| list.record(event))
 	};
 	(list, sink)
 }
@@ -490,144 +609,6 @@ fn _progress_bar(missing: &BTreeMap<Installer, Vec<(&PathBuf, &LockedTool)>>) ->
 		start += tools.len();
 	}
 	(bar, offsets)
-}
-
-async fn _install<'a>(
-	session: &InstallSession,
-	installer: Installer,
-	tools: &[(&'a PathBuf, &'a LockedTool)],
-	catalog: &Catalog<'a>,
-	bar: &Arc<progress::ProgressBar>,
-	offset: usize,
-) -> Vec<Result<(), Error>> {
-	let bar = Arc::clone(bar);
-	let no_env = BTreeMap::new();
-	let env = |lock_path: &'a PathBuf, tool: &LockedTool| {
-		let requests = catalog.requests_for(lock_path, tool.identity());
-		requests.first().map_or(&no_env, |request| &request.env)
-	};
-	match installer {
-		Installer::Archive => {
-			let progress: archive::ArchiveProgressFn = Arc::new(move |event| {
-				bar.record(progress::ProgressEvent {
-					index: offset + event.index,
-					component: None,
-					stage: match event.stage {
-						archive::ArchiveStage::Download => progress::Stage::Download,
-						archive::ArchiveStage::Extract => progress::Stage::Extract,
-					},
-					subject: String::new(),
-					done: event.done,
-					total: event.total,
-					unit: progress::Unit::Bytes,
-					finished: event.finished,
-				})
-			});
-			archive::install_parallel(
-				tools,
-				session.target,
-				&session.http,
-				&session.semaphore,
-				&session.pool,
-				&session.downloads_dir,
-				&session.tools_dir,
-				progress,
-			)
-			.await
-		}
-		Installer::Npm => {
-			let progress: npm::NpmProgressFn = Arc::new(move |event| {
-				bar.record(progress::ProgressEvent {
-					index: offset + event.index,
-					component: None,
-					stage: progress::Stage::Install,
-					subject: event.package,
-					done: event.done,
-					total: event.total,
-					unit: progress::Unit::Packages,
-					finished: event.finished,
-				})
-			});
-			let tools: Vec<(&LockedTool, Option<PathBuf>, &BTreeMap<String, String>)> = tools
-				.iter()
-				.map(|&(lock_path, tool)| (tool, session.backend_tools[lock_path].node.clone(), env(lock_path, tool)))
-				.collect();
-			NpmBackend
-				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
-				.await
-				.into_iter()
-				.map(|result| result.map_err(Into::into))
-				.collect()
-		}
-		Installer::Uv => {
-			let progress: pypi::PypiProgressFn = Arc::new(move |event| {
-				let packages: Vec<_> = event.downloads.into_iter().map(|(name, _)| name).collect();
-				bar.record(progress::ProgressEvent {
-					index: offset + event.index,
-					component: None,
-					stage: match event.stage {
-						pypi::PypiStage::Download => progress::Stage::Download,
-						pypi::PypiStage::Install => progress::Stage::Install,
-					},
-					subject: packages.join(", "),
-					done: event.done,
-					total: 0,
-					unit: progress::Unit::Bytes,
-					finished: event.finished,
-				})
-			});
-			let tools: Vec<_> = tools
-				.iter()
-				.map(|&(lock_path, tool)| {
-					let bt = &session.backend_tools[lock_path];
-					(tool, bt.uv.clone(), bt.python.clone(), env(lock_path, tool))
-				})
-				.collect();
-			PypiBackend
-				.install_packages(&tools, session.target, &session.semaphore, &session.tools_dir, progress)
-				.await
-				.into_iter()
-				.map(|result| result.map_err(Into::into))
-				.collect()
-		}
-		Installer::Rustup => {
-			let options = match RustOptions::from_process() {
-				Ok(options) => options,
-				Err(error) => return tools.iter().map(|_| Err(error.to_string().into())).collect(),
-			};
-			let progress: rust::RustProgressFn = Arc::new(move |event| {
-				bar.record(progress::ProgressEvent {
-					index: offset + event.index,
-					component: event.component,
-					stage: match event.stage {
-						rust::RustStage::Download => progress::Stage::Download,
-						rust::RustStage::Extract => progress::Stage::Extract,
-						rust::RustStage::Install => progress::Stage::Install,
-					},
-					subject: String::new(),
-					done: event.done,
-					total: event.total,
-					unit: progress::Unit::Bytes,
-					finished: event.finished,
-				})
-			});
-			let tools: Vec<(&LockedTool, &BTreeMap<String, String>)> = tools.iter().map(|&(lock_path, tool)| (tool, env(lock_path, tool))).collect();
-			RustBackend::new(session.http.clone(), options)
-				.install_toolchains(
-					&tools,
-					session.target,
-					&session.semaphore,
-					&session.pool,
-					&session.downloads_dir,
-					&session.tools_dir,
-					progress,
-				)
-				.await
-				.into_iter()
-				.map(|result| result.map_err(Into::into))
-				.collect()
-		}
-	}
 }
 
 fn _update_lock_entries(locks: &mut Locks, grouped_requests: &[Vec<&ToolRequest>], resolved: &[Result<LockedTool, Error>]) {
@@ -844,6 +825,7 @@ mod resolve_tests {
 			vec![BackendTools::default(); 3],
 			vec![BTreeMap::new(); 3],
 			http(),
+			&Arc::new(Semaphore::new(8)),
 			&mut cache,
 			data_dir.path(),
 			progress,
