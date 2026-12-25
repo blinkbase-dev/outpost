@@ -39,24 +39,32 @@ pub(crate) fn install() -> Result<(), Error> {
 	let requested: HashSet<(&PathBuf, Identity)> = requests.iter().map(|request| (&request.lock_path, request.tool.identity())).collect();
 	session.locks.retain(|path, tool| requested.contains(&(path, tool.identity())));
 	// npm tools need node on disk and pypi tools need uv and python, so these go first
-	let mut has_npm = false;
-	let mut has_pypi = false;
-	for request in &selected {
-		has_npm |= matches!(request.tool, RequestedTool::Npm(_));
-		has_pypi |= matches!(request.tool, RequestedTool::Pypi(_));
-	}
-	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| match &request.tool {
-		RequestedTool::Aqua(req) => has_pypi && req.identity.name == "astral-sh/uv",
-		RequestedTool::Github(req) => has_pypi && req.identity.full_name == "astral-sh/uv",
-		RequestedTool::Node(_) => has_npm,
-		RequestedTool::Python(req) => has_pypi && req.identity.variant == PythonVariant::Default,
-		_ => false,
-	});
+	let requirements = BackendRequirements::from(&selected);
+	let required: Vec<&ToolRequest> = selected
+		.iter()
+		.flat_map(|request| requirements[&request.lock_path].required_by(request))
+		.collect();
+	let (first, mut rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| required.contains(request));
 	if !first.is_empty() {
 		session.resolve(&first)?;
 		session.install(&requests, &first);
 	}
-	session.backend_tools = session._backend_tools();
+	session.backend_tools = requirements
+		.iter()
+		.map(|(&lock_path, required)| (lock_path.clone(), required.locate(&session)))
+		.collect();
+	// skip tools with an unresolved requirement
+	rest.retain(|request| {
+		let reqs = requirements[&request.lock_path].required_by(request);
+		let unresolved_req = reqs.into_iter().find(|req| !session._is_resolved(req));
+		if let Some(req) = unresolved_req {
+			let (tool, req) = (request.tool.identity(), req.tool.identity());
+			let path = request.config_path.display();
+			let error = format!("{tool}: skipped because {req} failed to resolve\n  from {path}");
+			session.resolve_errors.push(error);
+		}
+		unresolved_req.is_none()
+	});
 	if let Err(error) = session.resolve(&rest) {
 		// the first tools are already installed so they still get their shims
 		if !first.is_empty() {
@@ -86,6 +94,7 @@ pub(crate) struct InstallSession {
 	semaphore: Arc<Semaphore>,
 	pool: Arc<ThreadPool>,
 	installed_paths: Vec<PathBuf>,
+	resolve_errors: Vec<String>,
 	install_errors: Vec<String>,
 }
 
@@ -123,12 +132,13 @@ impl InstallSession {
 			semaphore: Arc::new(Semaphore::new(8)),
 			pool: Arc::new(ThreadPoolBuilder::new().build()?),
 			installed_paths: Vec::new(),
+			resolve_errors: Vec::new(),
 			install_errors: Vec::new(),
 		})
 	}
 
 	pub(crate) fn resolve(&mut self, selected: &[&ToolRequest]) -> Result<(), Error> {
-		let (identities, grouped_requests, envs) = _unpinned_requests(self, selected);
+		let (identities, grouped_requests, envs) = _unresolved_requests(self, selected);
 		let resolved = if identities.is_empty() {
 			Vec::new()
 		} else {
@@ -158,27 +168,21 @@ impl InstallSession {
 		self.locks.check()?;
 		self.locks.check_urls(&writable_locks)?;
 		self.locks.write(&writable_locks)?;
-		let resolve_failed = resolved.iter().filter(|result| result.is_err()).count();
-		if resolve_failed > 0 {
-			state::register_config(&mut self.state, &self.paths.system, &self.paths.project);
-			state::write(&self.data_dir, &self.state, self.state_text.as_deref())?;
-			let mut messages = Vec::new();
-			for ((identity, tool_requests), result) in identities.iter().zip(&grouped_requests).zip(&resolved) {
-				if let Err(error) = result {
-					messages.push(format!("{identity}: {error}"));
-					messages.extend(tool_requests.iter().map(|request| format!("  from {}", request.config_path.display())));
-				}
+		for ((identity, tool_requests), result) in identities.iter().zip(&grouped_requests).zip(&resolved) {
+			if let Err(error) = result {
+				let mut lines = vec![format!("{identity}: {error}")];
+				lines.extend(tool_requests.iter().map(|request| format!("  from {}", request.config_path.display())));
+				self.resolve_errors.push(lines.join("\n"));
 			}
-			messages.push(format!("failed to resolve {resolve_failed} tool(s)"));
-			return Err(messages.join("\n").into());
 		}
 		Ok(())
 	}
 
-	// install tools missing from disk and keep their errors for finish
 	pub(crate) fn install(&mut self, requests: &[ToolRequest], selected: &[&ToolRequest]) {
+		// a pypi tool that failed to resolve can still have an entry for another python version
+		let resolved: Vec<&ToolRequest> = selected.iter().copied().filter(|request| self._is_resolved(request)).collect();
 		let catalog = Catalog::new(self.target, &self.locks, requests);
-		let missing = _missing_installs(&catalog, selected, &self.tools_dir);
+		let missing = _missing_installs(&catalog, &resolved, &self.tools_dir);
 		let (bar, offsets) = _progress_bar(&missing);
 		let installers = missing
 			.iter()
@@ -196,7 +200,7 @@ impl InstallSession {
 			}
 		}
 		// new installs have no links yet, and a changed lock can add or change commands of old ones
-		for lock in _missing_links(&catalog, selected, &self.tools_dir) {
+		for lock in _missing_links(&catalog, &resolved, &self.tools_dir) {
 			let install_dir = self.tools_dir.join(aqua::install_path(lock));
 			if let Err(error) = aqua::create_links(lock, &install_dir, self.target) {
 				self.install_errors.push(format!("aqua:{}@{}: {error}", lock.identity.name, lock.version));
@@ -213,43 +217,97 @@ impl InstallSession {
 		state::register_config(&mut self.state, &self.paths.system, &self.paths.project);
 		state::write(&self.data_dir, &self.state, self.state_text.as_deref())?;
 		let generate_err = shims::generate(&self.state, &self.shims_dir).err();
-		let mut messages = self.install_errors;
-		if !messages.is_empty() {
-			messages.push(format!("failed to install {} tool(s)", messages.len()));
+		let mut messages = Vec::new();
+		for (action, errors) in [("resolve", self.resolve_errors), ("install", self.install_errors)] {
+			if !errors.is_empty() {
+				let summary = format!("failed to {action} {} tool(s)", errors.len());
+				messages.extend(errors);
+				messages.push(summary);
+			}
 		}
 		messages.extend(index_err.map(|error| error.to_string()));
 		messages.extend(generate_err.map(|error| error.to_string()));
 		if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
 	}
 
-	// a config without its own node, uv or python inherits it from the closest parent config
-	fn _backend_tools(&self) -> HashMap<PathBuf, BackendTools> {
-		let mut bt = BackendTools::default();
-		let mut bt_by_lock_path = HashMap::new();
-		// configs are ordered closest first so the reverse walk lets closer tools replace farther ones
-		for config in self.configs.iter().rev().filter(|config| config.scope != ConfigScope::Registered) {
-			for tool in self.locks.get(&config.lock_path).into_iter().flat_map(|lock| &lock.tools) {
-				let install_dir = || self.tools_dir.join(tool.install_path(self.target));
-				match tool {
-					LockedTool::Aqua(lock) if lock.identity.name == "astral-sh/uv" => {
-						let binaries = aqua::tool_binaries(lock, self.target);
-						// the binary can be in a subfolder of the install
-						bt.uv = binaries
-							.get(Path::new("uv"))
-							.and_then(|binary| install_dir().join(binary).parent().map(Path::to_path_buf));
-					}
-					LockedTool::Github(lock) if lock.identity.full_name == "astral-sh/uv" => bt.uv = Some(install_dir()),
-					LockedTool::Node(_) => bt.node = Some(install_dir()),
-					LockedTool::Python(lock) if lock.identity.variant == PythonVariant::Default => {
-						bt.python = Some(install_dir());
-						bt.python_version = lock.version.rsplit_once('.').map(|(version, _)| version.to_owned());
-					}
-					_ => {}
-				}
+	// a pypi tool is resolved for one python version, so its entry does not count for another one
+	fn _is_resolved(&self, request: &ToolRequest) -> bool {
+		match self.locks.tool(&request.lock_path, &request.tool.identity()) {
+			Some(LockedTool::Pypi(lock)) => {
+				let python_version = &self.backend_tools[&request.lock_path].python_version;
+				python_version.as_ref().is_none_or(|version| *version == lock.python_version)
 			}
-			bt_by_lock_path.insert(config.lock_path.clone(), bt.clone());
+			Some(_) => true,
+			None => false,
 		}
-		bt_by_lock_path
+	}
+}
+
+// the node, uv and python requests of a config, inherited from the closest parent when not defined
+#[derive(Clone, Copy, Default)]
+struct BackendRequirements<'a> {
+	node: Option<&'a ToolRequest>,
+	uv: Option<&'a ToolRequest>,
+	python: Option<&'a ToolRequest>,
+}
+
+impl<'a> BackendRequirements<'a> {
+	fn from(selected: &[&'a ToolRequest]) -> HashMap<&'a PathBuf, Self> {
+		let mut current = Self::default();
+		let mut requirements_by_lock_path = HashMap::new();
+		// requests are ordered closest config first so the reverse walk lets closer ones replace farther ones
+		for &request in selected.iter().rev() {
+			match &request.tool {
+				RequestedTool::Aqua(req) if req.identity.name == "astral-sh/uv" => current.uv = Some(request),
+				RequestedTool::Github(req) if req.identity.full_name == "astral-sh/uv" => current.uv = Some(request),
+				RequestedTool::Node(_) => current.node = Some(request),
+				RequestedTool::Python(req) if req.identity.variant == PythonVariant::Default => current.python = Some(request),
+				_ => {}
+			}
+			// each request overwrites the entry of its config
+			requirements_by_lock_path.insert(&request.lock_path, current);
+		}
+		requirements_by_lock_path
+	}
+
+	// the requests that must be installed before a tool can be resolved
+	fn required_by(&self, request: &ToolRequest) -> Vec<&'a ToolRequest> {
+		match request.tool {
+			RequestedTool::Npm(_) => self.node.into_iter().collect(),
+			RequestedTool::Pypi(_) => self.uv.into_iter().chain(self.python).collect(),
+			_ => Vec::new(),
+		}
+	}
+
+	// find the install folders of the requests through their lock entries
+	fn locate(&self, session: &InstallSession) -> BackendTools {
+		let mut bt = BackendTools::default();
+		for request in [self.node, self.uv, self.python].into_iter().flatten() {
+			let Some(tool) = session.locks.tool(&request.lock_path, &request.tool.identity()) else {
+				continue;
+			};
+			let install_dir = session.tools_dir.join(tool.install_path(session.target));
+			match tool {
+				LockedTool::Aqua(lock) => {
+					let binaries = aqua::tool_binaries(lock, session.target);
+					bt.uv = binaries
+						.get(Path::new("uv"))
+						.and_then(|binary| install_dir.join(binary).parent().map(Path::to_path_buf));
+				}
+				LockedTool::Github(_) => {
+					bt.uv = Some(install_dir);
+				}
+				LockedTool::Node(_) => {
+					bt.node = Some(install_dir);
+				}
+				LockedTool::Python(lock) => {
+					bt.python = Some(install_dir);
+					bt.python_version = lock.version.rsplit_once('.').map(|(version, _)| version.to_owned());
+				}
+				_ => {}
+			}
+		}
+		bt
 	}
 }
 
@@ -263,27 +321,19 @@ struct BackendTools {
 }
 
 #[allow(clippy::type_complexity)]
-fn _unpinned_requests<'a>(session: &InstallSession, selected: &[&'a ToolRequest]) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
+fn _unresolved_requests<'a>(
+	session: &InstallSession,
+	selected: &[&'a ToolRequest],
+) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
 	let mut index: HashMap<Identity, usize> = HashMap::new();
 	let mut identities = Vec::new();
 	let mut grouped_requests: Vec<Vec<&'a ToolRequest>> = Vec::new();
 	let mut envs = Vec::new();
 	for &request in selected {
-		let identity = request.tool.identity();
-		// skip requests with an entry in their own lock so locked entries stay pinned
-		if let Some(tool) = session.locks.tool(&request.lock_path, &identity) {
-			// pypi packages are locked for one python version, so they are resolved again for another one
-			let python_changed = match tool {
-				LockedTool::Pypi(lock) => {
-					let python_version = &session.backend_tools[&request.lock_path].python_version;
-					python_version.as_ref().is_some_and(|version| *version != lock.python_version)
-				}
-				_ => false,
-			};
-			if !python_changed {
-				continue;
-			}
+		if session._is_resolved(request) {
+			continue;
 		}
+		let identity = request.tool.identity();
 		// group by identity so a tool requested by several configs resolves once
 		// npm and pypi tools are not grouped because each config can use a different node or python
 		match index.get(&identity) {
