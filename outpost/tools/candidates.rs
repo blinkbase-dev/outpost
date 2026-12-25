@@ -103,7 +103,7 @@ pub(crate) fn find_binaries_cached(install_dir: &Path, search_paths: &[impl AsRe
 	find_binaries(install_dir, search_paths, name)
 }
 
-pub(crate) fn find_binaries_by_tool<S: AsRef<Path>>(tools_dir: &Path, installs: &[(&Path, Vec<S>)]) -> io::Result<Vec<Option<Vec<PathBuf>>>> {
+pub(crate) fn find_binaries_by_tool<S: AsRef<Path>>(tools_dir: &Path, installs: &[(&Path, &[S])]) -> io::Result<Vec<Option<Vec<PathBuf>>>> {
 	let mut found = Vec::with_capacity(installs.len());
 	for (install_path, search_paths) in installs {
 		let install_dir = tools_dir.join(install_path);
@@ -498,9 +498,9 @@ mod tests {
 		_binary(&tools, &format!("github_a/1/a/b/{nested}"));
 		_binary(&tools, &format!("github_b/1/{tool}"));
 		let index = find_binaries_by_tool(&tools, &[
-			(Path::new("github_a/1"), vec![""]),
-			(Path::new("github_b/1"), vec![""]),
-			(Path::new("missing/1"), vec![""]),
+			(Path::new("github_a/1"), &[""]),
+			(Path::new("github_b/1"), &[""]),
+			(Path::new("missing/1"), &[""]),
 		])
 		.unwrap();
 		assert_eq!(index, vec![
@@ -519,7 +519,7 @@ mod tests {
 		let tool = if cfg!(windows) { "tool.exe" } else { "tool" };
 		_binary(&tools, &format!("github_a/1/{tool}"));
 		std::fs::write(install.join(if cfg!(windows) { "readme.md" } else { "readme" }), b"text").unwrap();
-		let index = find_binaries_by_tool(&tools, &[(Path::new("github_a/1"), vec![""])]).unwrap();
+		let index = find_binaries_by_tool(&tools, &[(Path::new("github_a/1"), &[""])]).unwrap();
 		assert_eq!(index, vec![Some(vec![PathBuf::from(tool)])]);
 	}
 
@@ -542,7 +542,7 @@ mod tests {
 			eprintln!("skipping: cannot create a file symlink");
 			return;
 		}
-		let index = find_binaries_by_tool(&tools, &[(Path::new("github_a/1"), vec![""])]).unwrap();
+		let index = find_binaries_by_tool(&tools, &[(Path::new("github_a/1"), &[""])]).unwrap();
 		assert_eq!(index, vec![Some(Vec::new())]);
 	}
 }

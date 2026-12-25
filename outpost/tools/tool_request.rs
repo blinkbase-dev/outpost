@@ -129,6 +129,15 @@ impl RequestedTool {
 		}
 	}
 
+	pub(crate) fn expose(&self) -> Option<&[String]> {
+		match self {
+			Self::Aqua(req) => req.expose.as_deref(),
+			Self::Github(req) => req.expose.as_deref(),
+			Self::Pypi(req) => req.expose.as_deref(),
+			Self::Java(_) | Self::Node(_) | Self::Npm(_) | Self::Python(_) | Self::Rust(_) => None,
+		}
+	}
+
 	fn parse(path: &Path, key: &str, tool: &ToolTable, env: &BTreeMap<String, String>) -> Result<Self, ToolRequestError> {
 		let invalid_version = |error| ToolRequestError::Version {
 			path: path.to_path_buf(),
