@@ -73,8 +73,7 @@ impl PythonBackend {
 						url: metadata.url.clone(),
 						size: 0,
 						format,
-						// a download published without a checksum installs unverified
-						integrity: metadata.sha256.as_deref().map(|hex| format!("sha256:{hex}")).unwrap_or_default(),
+						integrity: format!("sha256:{}", metadata.sha256.as_deref()?), // skip the target when its download has no checksum
 					})
 				},
 				|asset| (asset.url.as_str(), &mut asset.targets),
