@@ -962,12 +962,29 @@ mod lock {
 		"#};
 		let fixture = Fixture::new(&config).with_env("dev", &config);
 		let first = fixture.run(OP, &["install"], &[DEV]);
-		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+		let stderr = String::from_utf8(first.stderr).unwrap();
+		assert!(first.status.success(), "{stderr}");
+		let config_dir = std::fs::canonicalize(&fixture.config_dir).unwrap();
+		let base_path = config_dir.join("outpost.lock").display().to_string();
+		let dev_path = config_dir.join("outpost.dev.lock").display().to_string();
+		let expected = formatdoc! {"
+		updated {dev_path}
+		  + github:owner/repo@=1.0.0 ({api_url}/) (v1.0.0)
+		updated {base_path}
+		  + github:owner/repo@=1.0.0 ({api_url}/) (v1.0.0)
+		"};
+		assert_eq!(stderr, expected);
 		let dev_lock = fixture.env_lock("dev");
 		std::fs::write(fixture.config_dir.join("outpost.toml"), "").unwrap();
 		// nothing is installed so this also checks that a run without installs still prunes
 		let second = fixture.run(OP, &["install"], &[DEV]);
-		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+		let stderr = String::from_utf8(second.stderr).unwrap();
+		assert!(second.status.success(), "{stderr}");
+		let expected = formatdoc! {"
+		updated {base_path}
+		  - github:owner/repo@=1.0.0 ({api_url}/) (v1.0.0)
+		"};
+		assert_eq!(stderr, expected);
 		let lock = fixture.lock();
 		assert!(!lock.contains("[[tool]]"), "{lock}");
 		assert_eq!(fixture.env_lock("dev"), dev_lock);
