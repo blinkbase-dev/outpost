@@ -746,6 +746,41 @@ mod search_paths_tests {
 }
 
 #[cfg(test)]
+mod aqua_tests {
+	use indoc::indoc;
+
+	use super::tests::_config;
+	use super::*;
+	use crate::backend::_fixtures::aqua_request;
+
+	#[test]
+	fn parses_aqua_requests() {
+		let body = indoc! {r#"
+		[tools]
+		"aqua:codeberg.org/mergiraf/mergiraf" = "latest"
+		"aqua:owner/tool" = { version = "=1.0.0", vars = { channel = "stable" }, expose = ["tool"], rename_shims = { "tool" = "renamed" } }
+		"#};
+		let config = _config("outpost.toml", body);
+		let mergiraf = aqua_request(AquaIdentity {
+			name: "codeberg.org/mergiraf/mergiraf".to_owned(),
+			vars: BTreeMap::new(),
+			requested: Version::Latest,
+		});
+		let mut tool = aqua_request(AquaIdentity {
+			name: "owner/tool".to_owned(),
+			vars: BTreeMap::from([("channel".to_owned(), "stable".to_owned())]),
+			requested: Version::Exact("1.0.0".to_owned()),
+		});
+		let RequestedTool::Aqua(req) = &mut tool.tool else {
+			panic!("expected an aqua request");
+		};
+		req.expose = Some(vec!["tool".to_owned()]);
+		req.rename_shims = Some(BTreeMap::from([("tool".to_owned(), "renamed".to_owned())]));
+		assert_eq!(requests(&[config]).unwrap(), vec![mergiraf, tool]);
+	}
+}
+
+#[cfg(test)]
 mod java_tests {
 	use indoc::formatdoc;
 
