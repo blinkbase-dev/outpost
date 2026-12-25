@@ -804,6 +804,52 @@ mod rename_shims {
 	}
 
 	#[test]
+	fn renames_aqua_shims_by_command() {
+		let binary = if cfg!(windows) { "tool.exe" } else { "tool" };
+		let renamed = if cfg!(windows) { "renamed.exe" } else { "renamed" };
+		let config = indoc! {r#"
+		[tools]
+		"aqua:owner/tool" = { version = "latest", rename_shims = { "tool" = "renamed" } }
+		"#};
+		let lock = formatdoc! {r#"
+		version = 1
+
+		[[tool]]
+		backend = "aqua"
+		name = "owner/tool"
+		requested = "latest"
+		version = "v1.0.0"
+
+		[[tool.asset]]
+		targets = [
+		 "x86_64-linux-gnu",
+		 "aarch64-linux-gnu",
+		 "x86_64-linux-musl",
+		 "aarch64-linux-musl",
+		 "x86_64-macos",
+		 "aarch64-macos",
+		 "x86_64-windows-msvc",
+		 "aarch64-windows-msvc",
+		]
+		url = "https://example.com/tool.tar.gz"
+		format = "tar_gz"
+		integrity = ""
+
+		[tool.asset.files]
+		tool = "bin/{binary}"
+		"#};
+		let fixture = Fixture::new(config).with_lock(&lock);
+		fixture.script("aqua_owner_tool/1.0.0", &format!("bin/{binary}"), 7);
+		let output = fixture.run(OP, &["shim"], &[]);
+		let stderr = String::from_utf8(output.stderr).unwrap();
+		assert!(output.status.success(), "{stderr}");
+		// the pattern matches the command name tool, not the file path bin/tool
+		let shims = std::fs::read_dir(fixture.config_dir.join("shims")).unwrap();
+		let names: Vec<_> = shims.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+		assert_eq!(names, [renamed]);
+	}
+
+	#[test]
 	fn renames_duplicated_binaries_apart() {
 		let binary = if cfg!(windows) { "tool.cmd" } else { "tool" };
 		let nested = format!("nested/{binary}");
