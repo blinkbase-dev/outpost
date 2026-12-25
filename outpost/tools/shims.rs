@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
-use super::catalog::{Catalog, PinnedInstall};
+use super::catalog::{Catalog, InstallItem};
 use super::lock::{LockTarget, LockedTool, PypiLock};
 use super::tool_request::{RequestedTool, ToolRequest};
 use crate::backend::{aqua, pypi};
@@ -31,8 +31,8 @@ pub(crate) fn index_binaries_at(state: &mut State, catalog: &Catalog<'_>, instal
 	let installs = _stale_installs(state, catalog, install_paths);
 	let mut walks = Vec::new();
 	for install in &installs {
-		let search_paths = match install.pinned.locks.first() {
-			Some((_, LockedTool::Aqua(_))) => &[], // the lock lists the files, so there is nothing to search
+		let search_paths = match install.items[0].locked_tool {
+			LockedTool::Aqua(_) => &[], // the lock lists the files, so there is nothing to search
 			_ => install.search_paths.as_slice(),
 		};
 		walks.push((install.path, search_paths));
@@ -52,7 +52,7 @@ pub(crate) fn index_binaries_at(state: &mut State, catalog: &Catalog<'_>, instal
 
 struct StaleInstall<'a> {
 	path: &'a Path,
-	pinned: &'a PinnedInstall<'a>,
+	items: &'a [InstallItem<'a>],
 	search_paths: Vec<&'a Path>,
 	expose: Option<Vec<(&'a ToolRequest, &'a str)>>,
 	indexed: IndexedBinaries,
@@ -62,9 +62,10 @@ struct StaleInstall<'a> {
 fn _stale_installs<'a>(state: &State, catalog: &'a Catalog<'_>, install_paths: Option<&[PathBuf]>) -> Vec<StaleInstall<'a>> {
 	let filter: Option<HashSet<_>> = install_paths.map(|install_paths| install_paths.iter().collect());
 	let mut stale = Vec::new();
-	for (path, pinned) in catalog.pinned_installs() {
-		let search_paths = _search_paths(&pinned.requests);
-		let expose = _expose(&pinned.requests);
+	for (path, items) in catalog.installs() {
+		let requests: Vec<_> = items.iter().flat_map(|item| &item.requests).copied().collect();
+		let search_paths = _search_paths(&requests);
+		let expose = _expose(&requests);
 		let indexed = IndexedBinaries::new(&search_paths, expose.as_deref());
 		let is_included = filter.as_ref().is_none_or(|filter| filter.contains(path)); // no filter includes every install
 		let is_changed = state
@@ -74,7 +75,7 @@ fn _stale_installs<'a>(state: &State, catalog: &'a Catalog<'_>, install_paths: O
 		if is_included || is_changed {
 			stale.push(StaleInstall {
 				path,
-				pinned,
+				items,
 				search_paths,
 				expose,
 				indexed,
@@ -113,9 +114,9 @@ fn _expose<'a>(requests: &[&'a ToolRequest]) -> Option<Vec<(&'a ToolRequest, &'a
 
 fn _expose_binaries(install: &StaleInstall<'_>, tools_dir: &Path, target: LockTarget, mut binaries: Vec<PathBuf>) -> Result<Vec<PathBuf>, ShimError> {
 	let expose = install.expose.as_deref();
-	match install.pinned.locks.first() {
+	match install.items[0].locked_tool {
 		// the lock lists the commands and patterns match their names such as gh, not file paths such as bin/gh
-		Some((_, LockedTool::Aqua(lock))) => {
+		LockedTool::Aqua(lock) => {
 			let files = aqua::tool_binaries(lock, target);
 			let mut commands: Vec<PathBuf> = files.keys().cloned().collect();
 			if let Some(patterns) = expose {
@@ -124,16 +125,16 @@ fn _expose_binaries(install: &StaleInstall<'_>, tools_dir: &Path, target: LockTa
 			binaries = commands.iter().map(|command| files[command].clone()).collect();
 		}
 		// a missing list keeps every binary and an empty list keeps none
-		Some((_, LockedTool::Github(_))) => {
+		LockedTool::Github(_) => {
 			if let Some(patterns) = expose {
 				_expose_matching_binaries(patterns, &mut binaries)?;
 			}
 		}
 		// an empty or missing list keeps only the tool's own binaries
-		Some((_, LockedTool::Pypi(lock))) => {
+		LockedTool::Pypi(lock) => {
 			_expose_pypi_binaries(lock, &tools_dir.join(install.path), expose.unwrap_or_default(), &mut binaries)?;
 		}
-		Some((_, LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Rust(_))) | None => {}
+		LockedTool::Java(_) | LockedTool::Node(_) | LockedTool::Npm(_) | LockedTool::Python(_) | LockedTool::Rust(_) => {}
 	}
 	Ok(binaries)
 }
@@ -292,18 +293,19 @@ struct ShimIndex {
 fn _index_shims(state: &State, catalog: &Catalog<'_>) -> Result<ShimIndex, ShimError> {
 	let mut shims: BTreeMap<String, Vec<ShimEntry>> = BTreeMap::new();
 	let mut conflicts: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-	for (install_path, pinned) in catalog.pinned_installs() {
+	for (install_path, items) in catalog.installs() {
 		let install_path = install_path.as_path();
 		let Some(IndexedBinaries { binaries, .. }) = state.binaries.get(install_path) else {
 			continue;
 		};
-		let rules = _compile_rename_shims(&pinned.requests)?;
+		let requests: Vec<_> = items.iter().flat_map(|item| &item.requests).copied().collect();
+		let rules = _compile_rename_shims(&requests)?;
 		// a version pinned by several lock files gets its shims once, not once per lock
 		let mut identities = HashSet::new();
 		let mut locked_tools = Vec::new();
-		for &(_, locked) in &pinned.locks {
-			if identities.insert((locked.identity(), locked.version())) {
-				locked_tools.push(locked);
+		for item in items {
+			if identities.insert((item.locked_tool.identity(), item.locked_tool.version())) {
+				locked_tools.push(item.locked_tool);
 			}
 		}
 		let mut names: BTreeMap<String, Vec<&PathBuf>> = BTreeMap::new();
