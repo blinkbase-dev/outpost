@@ -11,9 +11,9 @@ use outpost_aqua_registry::{
 	AquaChecksumAlgorithm,
 	AquaFormat,
 	AquaOs,
-	AquaPackage,
 	AquaPackageError,
 	AquaPackageType,
+	AquaPackageView,
 	AquaPlatform,
 	AquaRegistry,
 	AquaRegistryError,
@@ -51,11 +51,12 @@ impl AquaBackend {
 	pub(crate) async fn resolve(&self, identity: &AquaIdentity) -> Result<AquaLock, AquaError> {
 		let registry = self._registry().await?;
 		let package = registry.package(&identity.name).ok_or_else(|| AquaError::NoPackage(identity.name.clone()))?;
-		let version = self._select_version(identity, package).await?;
+		let view = AquaPackageView::new(package);
+		let version = self._select_version(identity, &view).await?;
 		let github_release = OnceCell::new();
 		let mut checksum_files = HashMap::new();
 		let mut assets: Vec<AquaAsset> = Vec::new();
-		for (target, asset) in _select_assets(identity, package, &version)? {
+		for (target, asset) in _select_assets(identity, view, &version)? {
 			let format = _format(asset.format);
 			let files = _files(&identity.name, &format, &asset.files)?;
 			// one download can hold different files per target, such as bin/tool and bin/tool.exe
@@ -106,12 +107,12 @@ impl AquaBackend {
 		self.registry.get_or_try_init(parse).await
 	}
 
-	async fn _select_version(&self, identity: &AquaIdentity, package: &AquaPackage) -> Result<String, AquaError> {
+	async fn _select_version(&self, identity: &AquaIdentity, view: &AquaPackageView<'_>) -> Result<String, AquaError> {
 		let github = &self.client.github;
 		let version = match &identity.requested {
-			Version::Latest => match package.version_provider(None)? {
-				Some(AquaVersionProvider::GithubReleases { owner, repo }) => _latest_github_release(github, &format!("{owner}/{repo}"), package).await?,
-				Some(AquaVersionProvider::GithubTags { owner, repo }) => _latest_github_tag(github, &format!("{owner}/{repo}"), package).await?,
+			Version::Latest => match view.version_provider()? {
+				Some(AquaVersionProvider::GithubReleases { owner, repo }) => _latest_github_release(github, &format!("{owner}/{repo}"), view).await?,
+				Some(AquaVersionProvider::GithubTags { owner, repo }) => _latest_github_tag(github, &format!("{owner}/{repo}"), view).await?,
 				Some(AquaVersionProvider::ForgeReleases { .. }) | None => return Err(AquaError::UnsupportedLatest(identity.name.clone())),
 			},
 			Version::Prefix(_) => {
@@ -120,7 +121,7 @@ impl AquaBackend {
 					version: identity.requested.to_string(),
 				});
 			}
-			Version::Exact(version) => _exact_version(github, package, version).await?,
+			Version::Exact(version) => _exact_version(github, view, version).await?,
 			Version::Native(_) => unreachable!("this backend never parses native versions"),
 		};
 		version.ok_or_else(|| AquaError::NoMatchingVersion {
@@ -130,11 +131,11 @@ impl AquaBackend {
 	}
 }
 
-async fn _latest_github_release(github: &GithubClient, full_name: &str, package: &AquaPackage) -> Result<Option<String>, AquaError> {
+async fn _latest_github_release(github: &GithubClient, full_name: &str, view: &AquaPackageView<'_>) -> Result<Option<String>, AquaError> {
 	match github.latest_release(full_name).await {
 		Ok(raw) => {
 			let release: GithubRelease = serde_json::from_str(&raw).map_err(GithubError::from)?;
-			if package.accepts_version(&release.tag_name)? {
+			if view.accepts_version(&release.tag_name)? {
 				return Ok(Some(release.tag_name));
 			}
 		}
@@ -146,7 +147,7 @@ async fn _latest_github_release(github: &GithubClient, full_name: &str, package:
 		let (body, has_next) = github.releases(full_name, page).await?;
 		let releases: Vec<GithubRelease> = serde_json::from_str(&body).map_err(GithubError::from)?;
 		for release in releases {
-			if !release.draft && !release.prerelease && package.accepts_version(&release.tag_name)? {
+			if !release.draft && !release.prerelease && view.accepts_version(&release.tag_name)? {
 				return Ok(Some(release.tag_name));
 			}
 		}
@@ -158,14 +159,14 @@ async fn _latest_github_release(github: &GithubClient, full_name: &str, package:
 }
 
 // tags are sorted by name from high to low, so pick the highest version, or the first tag if none look like versions
-async fn _latest_github_tag(github: &GithubClient, full_name: &str, package: &AquaPackage) -> Result<Option<String>, AquaError> {
+async fn _latest_github_tag(github: &GithubClient, full_name: &str, view: &AquaPackageView<'_>) -> Result<Option<String>, AquaError> {
 	let mut best: Option<(Option<Semver>, String)> = None;
 	for page in 1..=3 {
 		let (body, has_next) = github.tags(full_name, page).await?;
 		let tags: Vec<GithubTag> = serde_json::from_str(&body).map_err(GithubError::from)?;
 		for tag in tags {
 			let version = tag_version(&tag.name).or_else(|| tag_version(split_lane(&tag.name).1));
-			if version.as_ref().is_some_and(|version| !version.pre.is_empty()) || !package.accepts_version(&tag.name)? {
+			if version.as_ref().is_some_and(|version| !version.pre.is_empty()) || !view.accepts_version(&tag.name)? {
 				continue;
 			}
 			if best.as_ref().is_none_or(|(best, _)| version > *best) {
@@ -179,13 +180,13 @@ async fn _latest_github_tag(github: &GithubClient, full_name: &str, package: &Aq
 	Ok(best.map(|(_, tag)| tag))
 }
 
-async fn _exact_version(github: &GithubClient, package: &AquaPackage, version: &str) -> Result<Option<String>, AquaError> {
+async fn _exact_version(github: &GithubClient, view: &AquaPackageView<'_>, version: &str) -> Result<Option<String>, AquaError> {
 	let alternate = match version.strip_prefix('v') {
 		Some(stripped) => stripped.to_owned(),
 		None => format!("v{version}"),
 	};
 	for tag in [version.to_owned(), alternate] {
-		match package.version_provider(Some(&tag))? {
+		match view.clone().with_version(&tag).version_provider()? {
 			// some tags have no release so only the tag is checked
 			Some(AquaVersionProvider::GithubReleases { owner, repo } | AquaVersionProvider::GithubTags { owner, repo }) => {
 				match github.tag(&format!("{owner}/{repo}"), &tag).await {
@@ -201,10 +202,11 @@ async fn _exact_version(github: &GithubClient, package: &AquaPackage, version: &
 	Ok(None)
 }
 
-fn _select_assets(identity: &AquaIdentity, package: &AquaPackage, version: &str) -> Result<Vec<(LockTarget, RegistryAsset)>, AquaError> {
+fn _select_assets(identity: &AquaIdentity, view: AquaPackageView<'_>, version: &str) -> Result<Vec<(LockTarget, RegistryAsset)>, AquaError> {
+	let view = view.with_version(version);
 	let mut assets = Vec::new();
 	for target in LockTarget::ALL {
-		match package.asset(version, &_platform(target), &identity.vars) {
+		match view.clone().with_platform(&_platform(target)).asset(&identity.vars) {
 			Ok(Some(asset)) if asset.private => return Err(AquaError::UnsupportedPrivate(identity.name.clone())),
 			Ok(Some(asset)) => assets.push((target, asset)),
 			// some packages have a pkg or dmg for macos but archives for the other targets
@@ -764,13 +766,14 @@ mod github_tests {
 		let identity = _identity("google/magika", "latest");
 		for (fields, expected) in cases {
 			let registry = _magika_registry(fields);
-			let version = backend._select_version(&identity, registry.package("google/magika").unwrap()).await;
+			let view = AquaPackageView::new(registry.package("google/magika").unwrap());
+			let version = backend._select_version(&identity, &view).await;
 			assert_eq!(version.unwrap(), expected, "{fields}");
 		}
 		// matches rc1 to rc3, which are prereleases and never selected as latest
 		let registry = _magika_registry("version_prefix: python-v0.6.1-rc");
-		let package = registry.package("google/magika").unwrap();
-		let error = backend._select_version(&identity, package).await.err().unwrap();
+		let view = AquaPackageView::new(registry.package("google/magika").unwrap());
+		let error = backend._select_version(&identity, &view).await.err().unwrap();
 		assert!(matches!(error, AquaError::NoMatchingVersion { .. }), "{error}");
 	}
 
@@ -783,22 +786,22 @@ mod github_tests {
 		}
 		let backend = _backend(&server, Path::new("unused"));
 		let registry = _magika_registry("");
-		let package = registry.package("google/magika").unwrap();
+		let view = AquaPackageView::new(registry.package("google/magika").unwrap());
 		let cases = [("=v0.5.0", "v0.5.0"), ("=0.5.0", "v0.5.0"), ("=v1.0.0", "1.0.0")];
 		for (requested, expected) in cases {
-			let version = backend._select_version(&_identity("google/magika", requested), package).await;
+			let version = backend._select_version(&_identity("google/magika", requested), &view).await;
 			assert_eq!(version.unwrap(), expected, "{requested}");
 		}
-		let error = backend._select_version(&_identity("google/magika", "=9.9.9"), package).await.err().unwrap();
+		let error = backend._select_version(&_identity("google/magika", "=9.9.9"), &view).await.err().unwrap();
 		assert!(matches!(error, AquaError::NoMatchingVersion { .. }), "{error}");
-		let error = backend._select_version(&_identity("google/magika", "1.0"), package).await.err().unwrap();
+		let error = backend._select_version(&_identity("google/magika", "1.0"), &view).await.err().unwrap();
 		assert!(matches!(error, AquaError::UnsupportedPrefix { .. }), "{error}");
 		let registry = _mergiraf_registry();
 		let name = "codeberg.org/mergiraf/mergiraf";
-		let package = registry.package(name).unwrap();
-		let version = backend._select_version(&_identity(name, "=v0.20.0"), package).await;
+		let view = AquaPackageView::new(registry.package(name).unwrap());
+		let version = backend._select_version(&_identity(name, "=v0.20.0"), &view).await;
 		assert_eq!(version.unwrap(), "v0.20.0");
-		let error = backend._select_version(&_identity(name, "latest"), package).await.err().unwrap();
+		let error = backend._select_version(&_identity(name, "latest"), &view).await.err().unwrap();
 		assert!(matches!(error, AquaError::UnsupportedLatest(_)), "{error}");
 	}
 }
@@ -823,7 +826,7 @@ mod asset_tests {
 		"};
 		let registry = AquaRegistry::parse(&registry).unwrap();
 		let identity = _identity("o/r", "latest");
-		for (_, asset) in _select_assets(&identity, registry.package("o/r").unwrap(), "v1.0.0")? {
+		for (_, asset) in _select_assets(&identity, AquaPackageView::new(registry.package("o/r").unwrap()), "v1.0.0")? {
 			_files(&identity.name, &_format(asset.format), &asset.files)?;
 		}
 		Ok(())
@@ -833,8 +836,8 @@ mod asset_tests {
 	async fn selects_assets_by_libc() {
 		let registry = AquaRegistry::parse(&_snapshot_registry().await).unwrap();
 		let identity = _identity("tailwindlabs/tailwindcss", "latest");
-		let package = registry.package(&identity.name).unwrap();
-		let assets = _select_assets(&identity, package, "v4.3.5").unwrap();
+		let view = AquaPackageView::new(registry.package(&identity.name).unwrap());
+		let assets = _select_assets(&identity, view, "v4.3.5").unwrap();
 		let assets: Vec<_> = assets.iter().map(|(target, asset)| (*target, asset.name.as_str())).collect();
 		let expected = [
 			(LockTarget::X86_64LinuxGnu, "tailwindcss-linux-x64"),
