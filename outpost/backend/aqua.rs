@@ -20,6 +20,7 @@ use outpost_aqua_registry::{
 	AquaVersionProvider,
 };
 use reqwest::{Client, StatusCode, Url};
+use same_file::is_same_file;
 use semver::Version as Semver;
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
@@ -251,7 +252,7 @@ fn _files(name: &str, format: &ArchiveFormat, asset_files: &[AquaAssetFile]) -> 
 	let mut files = BTreeMap::new();
 	for file in asset_files {
 		// a package can choose the name of a link, but install only creates links named after the command
-		if file.link.as_ref().is_some_and(|link| Path::new(link) != binary_path(&file.name, &file.path)) {
+		if file.link.as_ref().is_some_and(|link| Path::new(link) != link_path(&file.name, &file.path)) {
 			return Err(AquaError::UnsupportedLink {
 				name: name.to_owned(),
 				command: file.name.clone(),
@@ -319,13 +320,16 @@ pub(crate) fn install_path(lock: &AquaLock) -> PathBuf {
 pub(crate) fn tool_binaries(lock: &AquaLock, target: LockTarget) -> BTreeMap<PathBuf, PathBuf> {
 	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
 	let files = asset.into_iter().flat_map(|asset| &asset.files);
-	files.map(|(command, file)| (PathBuf::from(command), binary_path(command, file))).collect()
+	files.map(|(command, file)| (PathBuf::from(command), link_path(command, file))).collect()
 }
 
 pub(crate) fn has_links(lock: &AquaLock, install_dir: &Path, target: LockTarget) -> bool {
-	tool_binaries(lock, target).values().all(|binary| {
-		let metadata = std::fs::metadata(install_dir.join(binary));
-		metadata.is_ok_and(|metadata| metadata.is_file() && is_executable(&metadata))
+	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
+	asset.into_iter().flat_map(|asset| &asset.files).all(|(command, file)| {
+		let path = install_dir.join(file);
+		let link = install_dir.join(link_path(command, file));
+		let is_usable = std::fs::metadata(&link).is_ok_and(|metadata| metadata.is_file() && is_executable(&metadata));
+		is_usable && is_same_file(path, link).unwrap_or_default()
 	})
 }
 
@@ -333,12 +337,15 @@ pub(crate) fn create_links(lock: &AquaLock, install_dir: &Path, target: LockTarg
 	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
 	for (command, file) in asset.into_iter().flat_map(|asset| &asset.files) {
 		let path = install_dir.join(file);
-		let link = install_dir.join(binary_path(command, file));
+		let link = install_dir.join(link_path(command, file));
 		// some archives do not store the permission
-		let mut result = make_executable(&path);
-		if !link.exists() {
-			result = result.and_then(|()| std::fs::hard_link(path, link)); // windows symlinks need extra rights
-		}
+		let result = make_executable(&path).and_then(|()| match is_same_file(&path, &link) {
+			Ok(true) => Ok(()),
+			// a changed lock can point the command to another file
+			Ok(false) => std::fs::remove_file(&link).and_then(|()| std::fs::hard_link(&path, &link)),
+			// the link does not exist yet
+			Err(_) => std::fs::hard_link(&path, &link), // windows symlinks need extra rights
+		});
 		result.map_err(|source| AquaError::Link {
 			command: command.clone(),
 			file: file.clone(),
@@ -348,8 +355,8 @@ pub(crate) fn create_links(lock: &AquaLock, install_dir: &Path, target: LockTarg
 	Ok(())
 }
 
-// install links the command name to the file when they differ
-pub(crate) fn binary_path(command: &str, file: &str) -> PathBuf {
+// the link sits next to the file and keeps its extension
+pub(crate) fn link_path(command: &str, file: &str) -> PathBuf {
 	let ext = [".exe", ".bat", ".cmd"].into_iter().find(|ext| file.ends_with(ext)).unwrap_or_default();
 	Path::new(file).with_file_name(format!("{command}{ext}"))
 }
@@ -964,7 +971,7 @@ mod unit_tests {
 	}
 
 	#[test]
-	fn names_binary_paths_by_command() {
+	fn names_link_paths_by_command() {
 		let cases = [
 			("tool", "tool", "tool"),
 			("tool", "bin/tool-v1.2.3", "bin/tool"),
@@ -972,7 +979,7 @@ mod unit_tests {
 			("tool", "bin/run.cmd", "bin/tool.cmd"),
 		];
 		for (command, file, expected) in cases {
-			assert_eq!(binary_path(command, file), PathBuf::from(expected));
+			assert_eq!(link_path(command, file), PathBuf::from(expected));
 		}
 	}
 

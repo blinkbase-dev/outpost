@@ -194,7 +194,7 @@ impl InstallSession {
 				Err(error) => self.install_errors.push(format!("{tool}: {error}")),
 			}
 		}
-		// new installs have no links yet, and a changed lock can add commands to old ones
+		// new installs have no links yet, and a changed lock can add or change commands of old ones
 		for lock in _missing_links(&catalog, selected, &self.tools_dir) {
 			let install_dir = self.tools_dir.join(aqua::install_path(lock));
 			if let Err(error) = aqua::create_links(lock, &install_dir, self.target) {
@@ -608,7 +608,7 @@ fn _missing_installs<'a>(catalog: &Catalog<'a>, selected: &[&'a ToolRequest], to
 	missing
 }
 
-// installed aqua tools with missing or non-executable command links
+// installed aqua tools with missing, outdated or non-executable command links
 fn _missing_links<'a>(catalog: &Catalog<'a>, selected: &[&ToolRequest], tools_dir: &Path) -> Vec<&'a AquaLock> {
 	let mut missing = Vec::new();
 	for request in selected {
