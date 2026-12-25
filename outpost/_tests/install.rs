@@ -617,29 +617,48 @@ mod npm {
 	use super::*;
 
 	#[test]
-	fn keeps_node_when_npm_tools_fail_to_resolve() {
+	fn installs_resolved_tools_when_others_fail() {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
-		let dist_url = server.uri();
+		let server_url = server.uri();
 		runtime.block_on(node::_mock_node_release(&server));
+		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
 		let config = indoc! {r#"
 		[tools]
 		"core:node" = "26.13.1"
 		"npm:tool" = "1.0.0"
 		"#};
-		let fixture = Fixture::new(config);
-		let output = fixture.run(OP, &["install"], &[("OUTPOST_NODE_DIST_URL", dist_url.as_str())]);
+		// the server has no node 99
+		let dev_config = formatdoc! {r#"
+		[tools]
+		"core:node" = "99"
+		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{server_url}" }}
+		"npm:other" = "1.0.0"
+		"#};
+		let fixture = Fixture::new(config).with_env("dev", &dev_config);
+		let output = fixture.run(OP, &["install"], &[DEV, ("OUTPOST_NODE_DIST_URL", server_url.as_str())]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
-		// the mock archive has no npm-cli.js
-		assert!(stderr.contains("npm:tool@1.0.0: npm not found at"), "{stderr}");
+		let errors = [
+			"core:node@99: no node release found matching version '99'",
+			"npm:other@1.0.0: skipped because core:node@99 failed to resolve",
+			"npm:tool@1.0.0: npm not found at", // the mock archive has no npm-cli.js
+			"failed to resolve 3 tool(s)",
+		];
+		for error in errors {
+			assert!(stderr.contains(error), "{error}:\n{stderr}");
+		}
 		let stdout = String::from_utf8(output.stdout).unwrap();
-		assert!(stdout.contains("core:node@v26.13.1"), "{stdout}");
-		let lock = fixture.lock();
-		assert!(lock.contains(r#"backend = "node""#), "{lock}");
-		assert!(!lock.contains(r#"backend = "npm""#), "{lock}");
-		let shim = if cfg!(windows) { "node.exe" } else { "node" };
-		assert!(fixture.config_dir.join("shims").join(shim).exists());
+		for tool in ["core:node@v26.13.1", "github:owner/repo@v1.0.0"] {
+			assert!(stdout.contains(tool), "{tool}:\n{stdout}");
+		}
+		for (lock, backend) in [(fixture.lock(), "node"), (fixture.env_lock("dev"), "github")] {
+			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
+			assert!(lock.contains(&format!(r#"backend = "{backend}""#)), "{lock}");
+		}
+		for shim in [if cfg!(windows) { "node.exe" } else { "node" }, binary] {
+			assert!(fixture.config_dir.join("shims").join(shim).exists(), "{shim}");
+		}
 	}
 }
 
