@@ -44,34 +44,17 @@ pub(crate) fn install() -> Result<(), Error> {
 		.iter()
 		.flat_map(|request| requirements[&request.lock_path].required_by(request))
 		.collect();
-	let (first, mut rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| required.contains(request));
-	if !first.is_empty() {
-		session.resolve(&first)?;
-		session.install(&requests, &first);
-	}
-	session.backend_tools = requirements
-		.iter()
-		.map(|(&lock_path, required)| (lock_path.clone(), required.locate(&session)))
-		.collect();
-	// skip tools with an unresolved requirement
-	rest.retain(|request| {
-		let reqs = requirements[&request.lock_path].required_by(request);
-		let unresolved_req = reqs.into_iter().find(|req| !session._is_resolved(req));
-		if let Some(req) = unresolved_req {
-			let (tool, req) = (request.tool.identity(), req.tool.identity());
-			let path = request.config_path.display();
-			let error = format!("{tool}: skipped because {req} failed to resolve\n  from {path}");
-			session.resolve_errors.push(error);
-		}
-		unresolved_req.is_none()
-	});
-	session.resolve(&rest)?;
+	let (first, rest): (Vec<&ToolRequest>, Vec<&ToolRequest>) = selected.into_iter().partition(|request| required.contains(request));
+	session.resolve(&first, &[])?;
+	session.install(&requests, &first);
+	let rest = session.locate_requirements(&requirements, rest);
+	session.resolve(&rest, &[])?;
 	session.install(&requests, &rest);
 	session.finish(&requests)
 }
 
-struct InstallSession {
-	_install_lock: File,
+pub(crate) struct InstallSession {
+	_lock: File,
 	paths: ConfigPaths,
 	data_dir: PathBuf,
 	downloads_dir: PathBuf,
@@ -80,8 +63,8 @@ struct InstallSession {
 	target: LockTarget,
 	state: State,
 	state_text: Option<String>,
-	configs: Vec<ConfigFile>,
-	locks: Locks,
+	pub(crate) configs: Vec<ConfigFile>,
+	pub(crate) locks: Locks,
 	backend_tools: HashMap<PathBuf, BackendTools>, // by lock path, filled after the first tools are installed
 	runtime: Runtime,
 	http: Client,
@@ -93,7 +76,7 @@ struct InstallSession {
 }
 
 impl InstallSession {
-	fn start() -> Result<Self, Error> {
+	pub(crate) fn start() -> Result<Self, Error> {
 		let cwd = std::env::current_dir()?;
 		let paths = locate::locate(&cwd)?;
 		let data_dir = paths.data_dir.clone().ok_or("no data directory")?;
@@ -104,12 +87,12 @@ impl InstallSession {
 		std::fs::create_dir_all(&data_dir)?;
 		std::fs::create_dir_all(&downloads_dir)?;
 		std::fs::create_dir_all(&tools_dir)?;
-		let install_lock = lock::acquire(&data_dir)?;
+		let lock = lock::acquire(&data_dir)?;
 		let (state, state_text) = state::read(&data_dir)?;
 		let configs = loader::load(&paths, &state.registered_paths)?;
 		let locks = Locks::read(&configs)?;
 		Ok(Self {
-			_install_lock: install_lock,
+			_lock: lock,
 			paths,
 			data_dir,
 			downloads_dir,
@@ -131,8 +114,8 @@ impl InstallSession {
 		})
 	}
 
-	fn resolve(&mut self, selected: &[&ToolRequest]) -> Result<(), Error> {
-		let (identities, grouped_requests, envs) = self._unresolved_requests(selected);
+	pub(crate) fn resolve(&mut self, selected: &[&ToolRequest], upgrades: &[&ToolRequest]) -> Result<(), Error> {
+		let (identities, grouped_requests, envs) = self._requests_to_resolve(selected, upgrades);
 		let resolved = if identities.is_empty() {
 			Vec::new()
 		} else {
@@ -176,7 +159,7 @@ impl InstallSession {
 		Ok(())
 	}
 
-	fn install(&mut self, requests: &[ToolRequest], selected: &[&ToolRequest]) {
+	pub(crate) fn install(&mut self, requests: &[ToolRequest], selected: &[&ToolRequest]) {
 		// a pypi tool that failed to resolve can still have an entry for another python version
 		let resolved: Vec<&ToolRequest> = selected.iter().copied().filter(|request| self._is_resolved(request)).collect();
 		let catalog = Catalog::new(self.target, &self.locks, requests);
@@ -206,7 +189,31 @@ impl InstallSession {
 		}
 	}
 
-	fn finish(mut self, requests: &[ToolRequest]) -> Result<(), Error> {
+	// locate the installed requirements and skip tools whose requirements failed to resolve
+	pub(crate) fn locate_requirements<'a>(
+		&mut self,
+		requirements: &HashMap<&PathBuf, BackendRequirements>,
+		mut selected: Vec<&'a ToolRequest>,
+	) -> Vec<&'a ToolRequest> {
+		self.backend_tools = requirements
+			.iter()
+			.map(|(&lock_path, required)| (lock_path.clone(), required.locate(self)))
+			.collect();
+		selected.retain(|request| {
+			let reqs = requirements[&request.lock_path].required_by(request);
+			let unresolved_req = reqs.into_iter().find(|req| !self._is_resolved(req));
+			if let Some(req) = unresolved_req {
+				let (tool, req) = (request.tool.identity(), req.tool.identity());
+				let path = request.config_path.display();
+				let error = format!("{tool}: skipped because {req} failed to resolve\n  from {path}");
+				self.resolve_errors.push(error);
+			}
+			unresolved_req.is_none()
+		});
+		selected
+	}
+
+	pub(crate) fn finish(mut self, requests: &[ToolRequest]) -> Result<(), Error> {
 		for (path, changes) in self.locks.changes(&self._writable_locks()) {
 			eprintln!("updated {}", path.display());
 			for change in changes {
@@ -241,13 +248,17 @@ impl InstallSession {
 	}
 
 	#[allow(clippy::type_complexity)]
-	fn _unresolved_requests<'a>(&self, selected: &[&'a ToolRequest]) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
+	fn _requests_to_resolve<'a>(
+		&self,
+		selected: &[&'a ToolRequest],
+		upgrades: &[&ToolRequest],
+	) -> (Vec<Identity>, Vec<Vec<&'a ToolRequest>>, Vec<BTreeMap<String, String>>) {
 		let mut index: HashMap<Identity, usize> = HashMap::new();
 		let mut identities = Vec::new();
 		let mut grouped_requests: Vec<Vec<&'a ToolRequest>> = Vec::new();
 		let mut envs = Vec::new();
 		for &request in selected {
-			if self._is_resolved(request) {
+			if self._is_resolved(request) && !upgrades.contains(&request) {
 				continue;
 			}
 			let identity = request.tool.identity();
@@ -411,14 +422,14 @@ impl InstallSession {
 
 // the node, uv and python requests of a config, inherited from the closest parent when not defined
 #[derive(Clone, Copy, Default)]
-struct BackendRequirements<'a> {
+pub(crate) struct BackendRequirements<'a> {
 	node: Option<&'a ToolRequest>,
 	uv: Option<&'a ToolRequest>,
 	python: Option<&'a ToolRequest>,
 }
 
 impl<'a> BackendRequirements<'a> {
-	fn from(selected: &[&'a ToolRequest]) -> HashMap<&'a PathBuf, Self> {
+	pub(crate) fn from(selected: &[&'a ToolRequest]) -> HashMap<&'a PathBuf, Self> {
 		let mut current = Self::default();
 		let mut requirements_by_lock_path = HashMap::new();
 		// requests are ordered closest config first so the reverse walk lets closer ones replace farther ones
@@ -437,7 +448,7 @@ impl<'a> BackendRequirements<'a> {
 	}
 
 	// the requests that must be installed before a tool can be resolved
-	fn required_by(&self, request: &ToolRequest) -> Vec<&'a ToolRequest> {
+	pub(crate) fn required_by(&self, request: &ToolRequest) -> Vec<&'a ToolRequest> {
 		match request.tool {
 			RequestedTool::Npm(_) => self.node.into_iter().collect(),
 			RequestedTool::Pypi(_) => self.uv.into_iter().chain(self.python).collect(),

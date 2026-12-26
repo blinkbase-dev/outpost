@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::_fixtures::{_binary, _install_path, DEV, Fixture, OP};
+use crate::_fixtures::{_install_path, _script, DEV, Fixture, OP};
 
 #[test]
 fn runs_tool_and_forwards_args() {
@@ -20,12 +20,12 @@ fn runs_tool_and_forwards_args() {
 	tag_name = "v1.2.3"
 	"#};
 	let fixture = Fixture::new(config).with_lock(lock);
-	fixture.script("github_owner_repo/1.2.3", &_binary("bin/tool"), 7);
+	fixture.script("github_owner_repo/1.2.3", &_script("bin/tool"), 7);
 	let output = fixture.run(OP, &["shim"], &[]);
 	assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 	for args in [
 		&["exec", "github:owner/repo", "--", "tool", "hello", "world"][..],
-		&["exec", "github:owner/repo", "--", &_binary("bin/tool"), "hello", "world"],
+		&["exec", "github:owner/repo", "--", &_script("bin/tool"), "hello", "world"],
 		&["exec", "--", "tool", "hello", "world"],
 	] {
 		let output = fixture.run(OP, args, &[]);
@@ -71,19 +71,19 @@ fn reports_failures() {
 	tag_name = "v1.2.3"
 	"#};
 	let fixture = Fixture::new(config).with_lock(lock);
-	fixture.script("github_owner_repo/1.2.3", &_binary("bin/hidden"), 7);
-	let removed = fixture.script("github_owner_repo/1.2.3", &_binary("removed"), 7);
-	fixture.script("github_owner_repo/1.2.3", &_binary("tool"), 7);
+	fixture.script("github_owner_repo/1.2.3", &_script("bin/hidden"), 7);
+	let removed = fixture.script("github_owner_repo/1.2.3", &_script("removed"), 7);
+	fixture.script("github_owner_repo/1.2.3", &_script("tool"), 7);
 	let output = fixture.run(OP, &["shim"], &[]);
 	assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 	// these changes are made after indexing, so the index is out of date
 	std::fs::remove_file(removed).unwrap();
-	fixture.script("github_owner_unindexed/1.2.3", &_binary("tool"), 7);
+	fixture.script("github_owner_unindexed/1.2.3", &_script("tool"), 7);
 	#[rustfmt::skip]
 	let cases = [
 		(config, &["exec", "github:owner/repo", "--", "removed"][..], "'removed' was not found in"),
 		(config, &["exec", "github:owner/repo", "--", "hidden"], "'hidden' was not found in"),
-		(config, &["exec", "github:owner/repo", "--", &_binary("bin/hidden")], "was not found in"),
+		(config, &["exec", "github:owner/repo", "--", &_script("bin/hidden")], "was not found in"),
 		(config, &["exec", "github:owner/unindexed", "--", "tool"], "'github:owner/unindexed' has no indexed binaries"),
 		(other_version, &["exec", "github:owner/repo", "--", "tool"], "'github:owner/repo' is not installed"),
 		(other_tool, &["exec", "github:owner/repo", "--", "tool"], "'github:owner/repo' is not requested by the current config"),
@@ -125,7 +125,7 @@ mod env {
 		tag_name = "v1.2.3"
 		"#};
 		let fixture = Fixture::new(config).with_lock(lock);
-		fixture.script_env("github_owner_repo/1.2.3", &_binary("tool"), &["SHARED", "OWN"]);
+		fixture.script_env("github_owner_repo/1.2.3", &_script("tool"), &["SHARED", "OWN"]);
 		let output = fixture.run(OP, &["shim"], &[]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		// OWN falls back to a variable the fixture passes to op
@@ -151,7 +151,7 @@ mod github {
 		let origin_b = "https://b.example.com";
 		let path_a = _install_path(origin_a, "owner_repo", "1.2.3");
 		let path_b = _install_path(origin_b, "owner_repo", "1.2.3");
-		let name = _binary("tool");
+		let name = _script("tool");
 		let base = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "1.2.3", api_url = "{origin_a}" }}
@@ -265,8 +265,8 @@ mod github {
 			.with_lock(&lock("1.0.0"))
 			.with_env("dev", config)
 			.with_env_lock("dev", &lock("2.0.0"));
-		fixture.script("github_owner_repo/1.0.0", &_binary("bin/tool"), 7);
-		let dev_tool = fixture.script("github_owner_repo/2.0.0", &_binary("tool"), 8);
+		fixture.script("github_owner_repo/1.0.0", &_script("bin/tool"), 7);
+		let dev_tool = fixture.script("github_owner_repo/2.0.0", &_script("tool"), 8);
 		let output = fixture.run(OP, &["shim"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		let commands = [&["exec", "github:owner/repo", "--", "tool"][..], &["exec", "--", "tool"]];
@@ -337,9 +337,9 @@ mod npm {
 		version = "v26.1.0"
 		"#};
 		let fixture = Fixture::new(base).with_lock(lock).with_env("dev", dev).with_env_lock("dev", dev_lock);
-		let base_node = fixture.write_script("core_node/24.1.0", &_binary("node"), "echo node 24", "echo node 24");
-		fixture.write_script("core_node/26.1.0", &_binary("node"), "echo node 26", "echo node 26");
-		fixture.write_script("npm_tool/1.0.0_0f561464", &_binary("node_modules/.bin/tool"), "node", "call node");
+		let base_node = fixture.write_script("core_node/24.1.0", &_script("node"), "echo node 24", "echo node 24");
+		fixture.write_script("core_node/26.1.0", &_script("node"), "echo node 26", "echo node 26");
+		fixture.write_script("npm_tool/1.0.0_0f561464", &_script("node_modules/.bin/tool"), "node", "call node");
 		let output = fixture.run(OP, &["shim"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		// the dev config comes first but the base config requests the tool
@@ -374,7 +374,7 @@ mod python {
 	fn runs_binary_from_the_variant_selected_by_precedence() {
 		let default_path = "core_python/3.14.10+20261124";
 		let freethreaded_path = "core_python/3.14.10+20261124+freethreaded";
-		let (python3, python3t) = (_binary("python3"), _binary("python3.14t"));
+		let (python3, python3t) = (_script("python3"), _script("python3.14t"));
 		let config = indoc! {r#"
 		[tools]
 		"core:python" = "3.14"
@@ -450,7 +450,7 @@ mod rust {
 			.with_env("dev", config)
 			.with_env_lock("dev", &lock("1.100.1"));
 		// every version runs the same rustup proxy
-		fixture.script_env("core_rust", &_binary("cargo/bin/rustc"), &["RUSTUP_TOOLCHAIN"]);
+		fixture.script_env("core_rust", &_script("cargo/bin/rustc"), &["RUSTUP_TOOLCHAIN"]);
 		let output = fixture.run(OP, &["shim"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		for args in [&["exec", "core:rust", "--", "rustc"][..], &["exec", "--", "rustc"]] {

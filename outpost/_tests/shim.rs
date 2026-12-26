@@ -142,7 +142,7 @@ mod index_binaries {
 	use indoc::{formatdoc, indoc};
 
 	use super::*;
-	use crate::_fixtures::_binary;
+	use crate::_fixtures::_script;
 
 	const LOCK: &str = indoc! {r#"
 	version = 1
@@ -265,7 +265,7 @@ mod index_binaries {
 
 	#[test]
 	fn indexes_files_listed_in_a_lock() {
-		let (tool, toolx, other) = (_binary("tool"), _binary("toolx"), _binary("other"));
+		let (tool, toolx, other) = (_script("tool"), _script("toolx"), _script("other"));
 		let lock = formatdoc! {r#"
 		version = 1
 

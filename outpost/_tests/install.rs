@@ -1,75 +1,24 @@
 use std::path::{Path, PathBuf};
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use indoc::{formatdoc, indoc};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::_fixtures::{_install_path, _toml_path, DEV, Fixture, OP};
-
-fn _tarball(files: &[(&Path, &[u8])]) -> Vec<u8> {
-	let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
-	for (name, bytes) in files {
-		let mut header = tar::Header::new_gnu();
-		header.set_path(name).unwrap();
-		header.set_size(bytes.len() as u64);
-		header.set_mode(0o755);
-		header.set_cksum();
-		builder.append(&header, *bytes).unwrap();
-	}
-	builder.into_inner().unwrap().finish().unwrap()
-}
-
-fn _release_data(server: &MockServer, version: &str) -> (serde_json::Value, Vec<u8>, String, &'static str) {
-	// pick an asset name that the selector accepts on this host
-	let libc = if cfg!(windows) { "msvc" } else { "gnu" };
-	let asset = format!("tool-{}-{}-{libc}.tar.gz", std::env::consts::OS, std::env::consts::ARCH);
-	let binary = if cfg!(windows) { "tool.exe" } else { "tool" };
-	let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
-	let nested = Path::new("bin").join(helper);
-	let content = format!("binary {version}");
-	let bytes = _tarball(&[(Path::new(binary), content.as_bytes()), (&nested, content.as_bytes())]);
-	let release = json!({
-		"tag_name": format!("v{version}"),
-		"draft": false,
-		"prerelease": false,
-		"assets": [{
-			"name": asset,
-			"browser_download_url": format!("{}/owner/repo/releases/download/v{version}/{asset}", server.uri()),
-			"size": bytes.len(),
-			"digest": format!("sha256:{}", _sha256(&bytes)),
-		}],
-	});
-	(release, bytes, asset, binary)
-}
-
-async fn _mock_release(server: &MockServer, version: &str) -> (String, &'static str) {
-	let (release, bytes, asset, binary) = _release_data(server, version);
-	Mock::given(method("GET"))
-		.and(path(format!("/repos/owner/repo/releases/tags/{version}")))
-		.respond_with(ResponseTemplate::new(200).set_body_json(release.clone()))
-		.mount(server)
-		.await;
-	Mock::given(method("GET"))
-		.and(path("/repos/owner/repo/releases/latest"))
-		.respond_with(ResponseTemplate::new(200).set_body_json(release.clone()))
-		.mount(server)
-		.await;
-	Mock::given(method("GET"))
-		.and(path("/repos/owner/repo/releases"))
-		.respond_with(ResponseTemplate::new(200).set_body_json(json!([release])))
-		.mount(server)
-		.await;
-	Mock::given(method("GET"))
-		.and(path(format!("/owner/repo/releases/download/v{version}/{asset}")))
-		.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
-		.mount(server)
-		.await;
-	(asset, binary)
-}
+use crate::_fixtures::{
+	_binary,
+	_github_release,
+	_install_path,
+	_mock_github_release,
+	_mock_node_release,
+	_release_tarball,
+	_sha256,
+	_tarball,
+	_toml_path,
+	DEV,
+	Fixture,
+	OP,
+};
 
 // names this host the way the lock does
 fn _lock_target() -> String {
@@ -85,16 +34,12 @@ fn _lock_target() -> String {
 	format!("{}-{}{libc}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
-fn _sha256(bytes: &[u8]) -> String {
-	Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[test]
 fn skips_installed_tools() {
 	let runtime = tokio::runtime::Runtime::new().unwrap();
 	let server = runtime.block_on(MockServer::start());
 	let api_url = server.uri();
-	let (asset, _) = runtime.block_on(_mock_release(&server, "1.0.0"));
+	let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 	let config = formatdoc! {r#"
 	[tools]
 	"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -122,7 +67,9 @@ mod github {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		let bytes = _release_tarball("1.0.0");
+		let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &bytes));
+		let binary = _binary("tool");
 		// install against the mock server
 		let config = formatdoc! {r#"
 		[tools]
@@ -136,10 +83,9 @@ mod github {
 		assert!(stdout.contains("github:owner/repo@v1.0.0"), "{stdout}");
 		// the binary is extracted into the origin/repo/tag directory
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
-		let installed = fixture.config_dir.join("tools").join(&install_path).join(binary);
+		let installed = fixture.config_dir.join("tools").join(&install_path).join(&binary);
 		assert_eq!(std::fs::read(&installed).unwrap(), b"binary 1.0.0".as_slice());
 		// the lock records the origin, the resolved tag and the downloaded asset with its digest
-		let (_, bytes, _, _) = _release_data(&server, "1.0.0");
 		let (target, size, sha256) = (_lock_target(), bytes.len(), _sha256(&bytes));
 		let lock = fixture.lock();
 		let expected_lock = formatdoc! {r#"
@@ -195,7 +141,7 @@ mod github {
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected_state);
-		let shim = fixture.config_dir.join("shims").join(binary);
+		let shim = fixture.config_dir.join("shims").join(&binary);
 		assert!(shim.exists());
 		// the first tag candidate resolves, so the fallback is never requested
 		let requests = runtime.block_on(server.received_requests()).unwrap();
@@ -252,8 +198,11 @@ mod github {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
-		runtime.block_on(_mock_release(&server, "2.0.0"));
+		let one_bytes = _release_tarball("1.0.0");
+		let two_bytes = _release_tarball("2.0.0");
+		let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &one_bytes));
+		runtime.block_on(_mock_github_release(&server, "2.0.0", &two_bytes));
+		let binary = _binary("tool");
 		let one = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -273,11 +222,9 @@ mod github {
 		let one_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let two_path = _install_path(&api_url, "owner_repo", "2.0.0");
 		let tools = fixture.config_dir.join("tools");
-		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 2.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&one_path).join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&two_path).join(&binary)).unwrap(), b"binary 2.0.0".as_slice());
 		// each config locks its own version in its own lock
-		let (_, one_bytes, _, _) = _release_data(&server, "1.0.0");
-		let (_, two_bytes, _, _) = _release_data(&server, "2.0.0");
 		let target = _lock_target();
 		let (one_size, one_sha256) = (one_bytes.len(), _sha256(&one_bytes));
 		let (two_size, two_sha256) = (two_bytes.len(), _sha256(&two_bytes));
@@ -518,48 +465,6 @@ mod java {
 mod node {
 	use super::*;
 
-	pub(super) async fn _mock_node_release(server: &MockServer) -> (String, PathBuf) {
-		// pick an archive name that the selector accepts on this host
-		let wrapper = format!("node-v26.13.1-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-		let name = format!("{wrapper}.tar.gz");
-		// a second entry keeps the wrapper from being stripped down to bin
-		let (binary, extra) = if cfg!(windows) {
-			(PathBuf::from("node.exe"), Path::new("node_modules").join("npm").join("package.json"))
-		} else {
-			(
-				Path::new("bin").join("node"),
-				Path::new("lib").join("node_modules").join("npm").join("package.json"),
-			)
-		};
-		let bytes = _tarball(&[
-			(&Path::new(&wrapper).join(&binary), b"node 26.13.1".as_slice()),
-			(&Path::new(&wrapper).join(&extra), b"{}".as_slice()),
-		]);
-		let checksum = _sha256(&bytes);
-		let archive_path = format!("/v26.13.1/{name}");
-		Mock::given(method("GET"))
-			.and(path("/index.json"))
-			.respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "version": "v26.13.1" }])))
-			.mount(server)
-			.await;
-		Mock::given(method("GET"))
-			.and(path("/v26.13.1/SHASUMS256.txt"))
-			.respond_with(ResponseTemplate::new(200).set_body_string(format!("{checksum}  {name}\n")))
-			.mount(server)
-			.await;
-		Mock::given(method("HEAD"))
-			.and(path(&archive_path))
-			.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
-			.mount(server)
-			.await;
-		Mock::given(method("GET"))
-			.and(path(&archive_path))
-			.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
-			.mount(server)
-			.await;
-		(archive_path, binary)
-	}
-
 	#[test]
 	fn installs_node_release() {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -621,8 +526,8 @@ mod npm {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let server_url = server.uri();
-		runtime.block_on(node::_mock_node_release(&server));
-		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_node_release(&server));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 		let config = indoc! {r#"
 		[tools]
 		"core:node" = "26.13.1"
@@ -656,8 +561,8 @@ mod npm {
 			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
 			assert!(lock.contains(&format!(r#"backend = "{backend}""#)), "{lock}");
 		}
-		for shim in [if cfg!(windows) { "node.exe" } else { "node" }, binary] {
-			assert!(fixture.config_dir.join("shims").join(shim).exists(), "{shim}");
+		for shim in [_binary("node"), _binary("tool")] {
+			assert!(fixture.config_dir.join("shims").join(&shim).exists(), "{shim}");
 		}
 	}
 }
@@ -796,9 +701,9 @@ mod pypi {
 		let server_url = server.uri();
 		let metadata_url = format!("{server_url}/download-metadata.json");
 		runtime.block_on(python::_mock_python_release(&server));
-		let (mut release, bytes, asset, _) = _release_data(&server, "0.13.7");
+		let bytes = _release_tarball("0.13.7");
+		let (release, asset) = _github_release(&server, "astral-sh/uv", "0.13.7", &bytes);
 		let archive_path = format!("/astral-sh/uv/releases/download/v0.13.7/{asset}");
-		release["assets"][0]["browser_download_url"] = json!(format!("{server_url}{archive_path}"));
 		runtime.block_on(async {
 			Mock::given(method("GET"))
 				.and(path("/repos/astral-sh/uv/releases/latest"))
@@ -898,7 +803,8 @@ mod lock {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let config = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "latest", api_url = "{api_url}" }}
@@ -912,7 +818,7 @@ mod lock {
 		std::fs::remove_dir_all(fixture.config_dir.join("resolutions")).unwrap();
 		let second = fixture.run(OP, &["install"], &[DEV]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
 		// the second install downloads the locked asset without resolving latest again
@@ -928,7 +834,8 @@ mod lock {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		runtime.block_on(_mock_release(&server, "1.0.0"));
+		let bytes = _release_tarball("1.0.0");
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &bytes));
 		let config = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -938,7 +845,6 @@ mod lock {
 		assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
 		let installed = fixture.config_dir.join("tools").join(_install_path(&api_url, "owner_repo", "1.0.0"));
 		std::fs::remove_dir_all(&installed).unwrap();
-		let (_, bytes, _, _) = _release_data(&server, "1.0.0");
 		let (sha256, other) = (_sha256(&bytes), "0".repeat(64));
 		let lock = fixture.lock().replace(&sha256, &other);
 		let fixture = fixture.with_lock(&lock);
@@ -955,7 +861,7 @@ mod lock {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 		let config = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -995,7 +901,7 @@ mod lock {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 		let config = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -1015,8 +921,8 @@ mod lock {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (asset, _) = runtime.block_on(_mock_release(&server, "1.0.0"));
-		runtime.block_on(_mock_release(&server, "2.0.0"));
+		let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		runtime.block_on(_mock_github_release(&server, "2.0.0", &_release_tarball("2.0.0")));
 		let config = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -1079,7 +985,8 @@ mod resolution_cache {
 		] {
 			let server = runtime.block_on(MockServer::start());
 			let api_url = server.uri();
-			let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+			let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+			let binary = _binary("tool");
 			let config = formatdoc! {r#"
 			[tools]
 			"github:owner/repo" = {{ version = "{requested}", api_url = "{api_url}" }}
@@ -1095,7 +1002,7 @@ mod resolution_cache {
 			// the second install reuses the cached resolution and downloads again
 			let second = fixture.run(OP, &["install"], &[DEV]);
 			assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-			assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+			assert_eq!(std::fs::read(installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 			let requests = runtime.block_on(server.received_requests()).unwrap();
 			let paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
 			// resolve once and download twice for every version form
@@ -1121,7 +1028,8 @@ mod resolution_cache {
 		] {
 			let server = runtime.block_on(MockServer::start());
 			let api_url = server.uri();
-			let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+			let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+			let binary = _binary("tool");
 			let config = formatdoc! {r#"
 			[tools]
 			"github:owner/repo" = {{ version = "{requested}", api_url = "{api_url}" }}
@@ -1142,14 +1050,14 @@ mod resolution_cache {
 			// the expired entry forces a new resolution
 			let second = fixture.run(OP, &["install"], &[DEV]);
 			assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-			assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+			assert_eq!(std::fs::read(installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 			assert!(!std::fs::read_to_string(&cache_path).unwrap().contains("resolved_at = 0"));
 			std::fs::remove_dir_all(&installed).unwrap();
 			fixture.forget_lock();
 			// the refreshed entry serves the third install
 			let third = fixture.run(OP, &["install"], &[DEV]);
 			assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
-			assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+			assert_eq!(std::fs::read(installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 			let requests = runtime.block_on(server.received_requests()).unwrap();
 			let mut paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
 			paths.sort();
@@ -1169,8 +1077,9 @@ mod resolution_cache {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
-		runtime.block_on(_mock_release(&server, "2.0.0"));
+		let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		runtime.block_on(_mock_github_release(&server, "2.0.0", &_release_tarball("2.0.0")));
+		let binary = _binary("tool");
 		let one = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -1193,16 +1102,16 @@ mod resolution_cache {
 		let tools = fixture.config_dir.join("tools");
 		let one_installed = tools.join(_install_path(&api_url, "owner_repo", "1.0.0"));
 		let two_installed = tools.join(_install_path(&api_url, "owner_repo", "2.0.0"));
-		assert_eq!(std::fs::read(one_installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		assert_eq!(std::fs::read(two_installed.join(binary)).unwrap(), b"binary 2.0.0".as_slice());
+		assert_eq!(std::fs::read(one_installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(two_installed.join(&binary)).unwrap(), b"binary 2.0.0".as_slice());
 		std::fs::remove_dir_all(&one_installed).unwrap();
 		std::fs::remove_dir_all(&two_installed).unwrap();
 		fixture.forget_lock();
 		// the third install reuses both entries from one cache file
 		let third = fixture.run(OP, &["install"], &[DEV]);
 		assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
-		assert_eq!(std::fs::read(one_installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		assert_eq!(std::fs::read(two_installed.join(binary)).unwrap(), b"binary 2.0.0".as_slice());
+		assert_eq!(std::fs::read(one_installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(two_installed.join(&binary)).unwrap(), b"binary 2.0.0".as_slice());
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let mut paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
 		paths.sort();
@@ -1223,7 +1132,8 @@ mod resolution_cache {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		let asset = runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let config = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{api_url}" }}
@@ -1244,13 +1154,13 @@ mod resolution_cache {
 		// corruption forces a new resolution and rewrites the cache
 		let second = fixture.run(OP, &["install"], &[DEV]);
 		assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 		std::fs::remove_dir_all(&installed).unwrap();
 		fixture.forget_lock();
 		// the repaired cache serves the third install
 		let third = fixture.run(OP, &["install"], &[DEV]);
 		assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
-		assert_eq!(std::fs::read(installed.join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(installed.join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let mut paths: Vec<String> = requests.iter().map(|request| request.url.path().to_owned()).collect();
 		paths.sort();
@@ -1273,7 +1183,8 @@ mod expose {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
@@ -1306,7 +1217,7 @@ mod expose {
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
-		assert!(fixture.config_dir.join("shims").join(binary).exists());
+		assert!(fixture.config_dir.join("shims").join(&binary).exists());
 		assert!(!fixture.config_dir.join("shims").join(helper).exists());
 	}
 
@@ -1315,7 +1226,7 @@ mod expose {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
@@ -1350,7 +1261,7 @@ mod expose {
 		"#};
 		assert_eq!(state, expected);
 		assert!(fixture.config_dir.join("shims").join(helper).exists());
-		assert!(!fixture.config_dir.join("shims").join(binary).exists());
+		assert!(!fixture.config_dir.join("shims").join(_binary("tool")).exists());
 	}
 
 	#[test]
@@ -1358,7 +1269,8 @@ mod expose {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		// both requests resolve to the same artifact
@@ -1430,7 +1342,7 @@ mod expose {
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
-		assert!(fixture.config_dir.join("shims").join(binary).exists());
+		assert!(fixture.config_dir.join("shims").join(&binary).exists());
 		assert!(fixture.config_dir.join("shims").join(helper).exists());
 	}
 
@@ -1439,7 +1351,8 @@ mod expose {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let initial = formatdoc! {r#"
 		[tools]
@@ -1492,8 +1405,9 @@ mod rename_shims {
 		let two_server = runtime.block_on(MockServer::start());
 		let one_url = one_server.uri();
 		let two_url = two_server.uri();
-		let (asset, binary) = runtime.block_on(_mock_release(&one_server, "1.0.0"));
-		runtime.block_on(_mock_release(&two_server, "1.0.0"));
+		let asset = runtime.block_on(_mock_github_release(&one_server, "1.0.0", &_release_tarball("1.0.0")));
+		runtime.block_on(_mock_github_release(&two_server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let one = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{one_url}" }}
@@ -1513,8 +1427,8 @@ mod rename_shims {
 		let one_path = _install_path(&one_url, "owner_repo", "1.0.0");
 		let two_path = _install_path(&two_url, "owner_repo", "1.0.0");
 		let tools = fixture.config_dir.join("tools");
-		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&one_path).join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&two_path).join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 		// each config locks its own origin in its own lock
 		for (lock, api_url) in [(fixture.lock(), &one_url), (fixture.env_lock("dev"), &two_url)] {
 			assert_eq!(lock.matches("[[tool]]").count(), 1, "{lock}");
@@ -1631,8 +1545,9 @@ mod rename_shims {
 		let two_server = runtime.block_on(MockServer::start());
 		let one_url = one_server.uri();
 		let two_url = two_server.uri();
-		let (_, binary) = runtime.block_on(_mock_release(&one_server, "1.0.0"));
-		runtime.block_on(_mock_release(&two_server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&one_server, "1.0.0", &_release_tarball("1.0.0")));
+		runtime.block_on(_mock_github_release(&two_server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let one = formatdoc! {r#"
 		[tools]
 		"github:owner/repo" = {{ version = "=1.0.0", api_url = "{one_url}" }}
@@ -1651,8 +1566,8 @@ mod rename_shims {
 		let one_path = _install_path(&one_url, "owner_repo", "1.0.0");
 		let two_path = _install_path(&two_url, "owner_repo", "1.0.0");
 		let tools = fixture.config_dir.join("tools");
-		assert_eq!(std::fs::read(tools.join(&one_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
-		assert_eq!(std::fs::read(tools.join(&two_path).join(binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&one_path).join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
+		assert_eq!(std::fs::read(tools.join(&two_path).join(&binary)).unwrap(), b"binary 1.0.0".as_slice());
 	}
 
 	#[test]
@@ -1660,7 +1575,8 @@ mod rename_shims {
 		let runtime = tokio::runtime::Runtime::new().unwrap();
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
-		let (_, binary) = runtime.block_on(_mock_release(&server, "1.0.0"));
+		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
+		let binary = _binary("tool");
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let initial = formatdoc! {r#"
 		[tools]
