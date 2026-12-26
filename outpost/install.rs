@@ -162,12 +162,7 @@ impl InstallSession {
 		};
 		// write the lock first so a failed resolve or install keeps the resolved entries
 		_update_lock_entries(&mut self.locks, &grouped_requests, &resolved);
-		let writable_locks: Vec<&PathBuf> = self
-			.configs
-			.iter()
-			.filter(|config| config.scope != ConfigScope::Registered)
-			.map(|config| &config.lock_path)
-			.collect();
+		let writable_locks = self._writable_locks();
 		self.locks.check()?;
 		self.locks.check_urls(&writable_locks)?;
 		self.locks.write(&writable_locks)?;
@@ -212,6 +207,12 @@ impl InstallSession {
 	}
 
 	fn finish(mut self, requests: &[ToolRequest]) -> Result<(), Error> {
+		for (path, changes) in self.locks.changes(&self._writable_locks()) {
+			eprintln!("updated {}", path.display());
+			for change in changes {
+				eprintln!("  {change}");
+			}
+		}
 		drop(self.runtime);
 		// index binaries of new installs and rebuild every shim so config changes apply
 		let catalog = Catalog::new(self.target, &self.locks, requests);
@@ -231,6 +232,12 @@ impl InstallSession {
 		messages.extend(index_err.map(|error| error.to_string()));
 		messages.extend(generate_err.map(|error| error.to_string()));
 		if messages.is_empty() { Ok(()) } else { Err(messages.join("\n").into()) }
+	}
+
+	// registered configs belong to other projects, so their locks are never written
+	fn _writable_locks(&self) -> Vec<&PathBuf> {
+		let configs = self.configs.iter().filter(|config| config.scope != ConfigScope::Registered);
+		configs.map(|config| &config.lock_path).collect()
 	}
 
 	#[allow(clippy::type_complexity)]
