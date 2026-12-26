@@ -1,5 +1,6 @@
 use regex::regex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +49,23 @@ impl ArchiveFormat {
 			Self::Tar | Self::TarGz | Self::TarXz | Self::TarZst | Self::Zip => false,
 		}
 	}
+}
+
+pub(super) fn version_slug(version: &str) -> String {
+	let version = version.strip_prefix('v').filter(|rest| !rest.is_empty()).unwrap_or(version).to_lowercase();
+	let version = regex!(r"[^a-z0-9_.+]").replace_all(&version, "_").into_owned();
+	// '.' and '..' would resolve outside the version directory
+	if version == "." || version.is_empty() {
+		"_".to_owned()
+	} else if version == ".." {
+		"__".to_owned()
+	} else {
+		version
+	}
+}
+
+pub(super) fn hash_suffix(content: impl AsRef<[u8]>) -> String {
+	Sha256::digest(content).iter().take(4).map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]

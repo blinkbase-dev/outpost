@@ -178,7 +178,7 @@ fn _expose_aqua_binaries(install: &StaleInstall<'_>, target: LockTarget, binarie
 	let mut files = BTreeMap::new();
 	for item in install.items {
 		if let LockedTool::Aqua(lock) = item.locked_tool {
-			files.extend(aqua::tool_binaries(lock, target));
+			files.extend(aqua::links(lock, target));
 		}
 	}
 	// patterns match command names such as gh, not file paths such as bin/gh

@@ -8,10 +8,9 @@ use std::{fmt, io};
 
 use indoc::formatdoc;
 use regex::regex;
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use super::github::tag_component;
+use super::_backend::{hash_suffix, version_slug};
 use crate::tools::lock::{LockTarget, LockedTool, PypiLock};
 use crate::tools::tool_spec::PypiIdentity;
 use crate::tools::version::Version;
@@ -347,9 +346,8 @@ fn _python(python_dir: &Path) -> PathBuf {
 pub(crate) fn install_path(lock: &PypiLock) -> PathBuf {
 	let name = lock.identity.name.replace('-', "_");
 	let content = serde_json::to_vec(&(&lock.python_version, &lock.pypi_packages)).expect("pypi packages have string keys");
-	let digest = Sha256::digest(content);
-	let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-	PathBuf::from(format!("pypi_{name}")).join(format!("{}_{hash}", tag_component(&lock.version)))
+	let hash = hash_suffix(content);
+	PathBuf::from(format!("pypi_{name}")).join(format!("{}_{hash}", version_slug(&lock.version)))
 }
 
 pub(crate) fn search_paths() -> Vec<PathBuf> {

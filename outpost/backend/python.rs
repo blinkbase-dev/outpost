@@ -9,8 +9,7 @@ use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
-use super::_backend::ArchiveFormat;
-use super::github::tag_component;
+use super::_backend::{ArchiveFormat, version_slug};
 use crate::tools::lock::{self, LockTarget, PythonAsset, PythonLock};
 use crate::tools::tool_spec::PythonIdentity;
 use crate::tools::version::Version;
@@ -123,7 +122,7 @@ fn _pick_highest<'a>(
 }
 
 // builds, variants and levels of the same version install beside each other
-pub(crate) fn install_path(target: LockTarget, lock: &PythonLock) -> PathBuf {
+pub(crate) fn install_path(lock: &PythonLock, target: LockTarget) -> PathBuf {
 	let x86_64_level = lock.identity.x86_64_level.for_target(target);
 	let mut name = format!("{}+{}", lock.version, lock.build);
 	if lock.identity.variant != PythonVariant::Default {
@@ -132,10 +131,10 @@ pub(crate) fn install_path(target: LockTarget, lock: &PythonLock) -> PathBuf {
 	if x86_64_level != PythonX86_64Level::V1 {
 		name = format!("{name}+{x86_64_level}");
 	}
-	PathBuf::from("core_python").join(tag_component(&name))
+	PathBuf::from("core_python").join(version_slug(&name))
 }
 
-pub(crate) fn asset_for(target: LockTarget, lock: &PythonLock) -> Result<Option<PythonAsset>, PythonError> {
+pub(crate) fn asset_for(lock: &PythonLock, target: LockTarget) -> Result<Option<PythonAsset>, PythonError> {
 	let x86_64_level = lock.identity.x86_64_level.for_target(target);
 	if !x86_64_level.supported() {
 		return Err(PythonError::UnsupportedCpu(lock.identity.x86_64_level));
@@ -704,7 +703,7 @@ mod install_path_tests {
 			(PythonVariant::Freethreaded, PythonX86_64Level::V3, "core_python/3.14.10+20261124+freethreaded+v3"),
 		];
 		for (variant, x86_64_level, path) in expected {
-			let actual = install_path(LockTarget::X86_64LinuxGnu, &_lock(variant, x86_64_level));
+			let actual = install_path(&_lock(variant, x86_64_level), LockTarget::X86_64LinuxGnu);
 			assert_eq!(actual, PathBuf::from(path), "{variant:?} {x86_64_level:?}");
 		}
 	}

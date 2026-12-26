@@ -466,10 +466,10 @@ impl<'a> BackendRequirements<'a> {
 			let install_dir = session.tools_dir.join(tool.install_path(session.target));
 			match tool {
 				LockedTool::Aqua(lock) => {
-					let binaries = aqua::tool_binaries(lock, session.target);
-					bt.uv = binaries
+					let links = aqua::links(lock, session.target);
+					bt.uv = links
 						.get(Path::new("uv"))
-						.and_then(|binary| install_dir.join(binary).parent().map(Path::to_path_buf));
+						.and_then(|link| install_dir.join(link).parent().map(Path::to_path_buf));
 				}
 				LockedTool::Github(_) => {
 					bt.uv = Some(install_dir);
@@ -649,7 +649,7 @@ fn _missing_installs<'a>(catalog: &Catalog<'a>, selected: &[&'a ToolRequest], to
 			continue;
 		}
 		let installed = match tool {
-			LockedTool::Rust(lock) => rust::toolchain_installed(&tools_dir.join(&install_path), lock, target),
+			LockedTool::Rust(lock) => rust::toolchain_installed(lock, &tools_dir.join(&install_path), target),
 			_ => tools_dir.join(&install_path).exists(),
 		};
 		if !installed {
