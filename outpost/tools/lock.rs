@@ -261,14 +261,18 @@ fn _check_tools(tools: &[LockedTool]) -> Result<(), LockError> {
 			if targets.is_empty() {
 				return Err(LockError::MissingTargets(Box::new(identity)));
 			}
-			let well_formed = integrity.split_once(':').is_some_and(|(algorithm, hex)| {
+			let is_valid_checksum = integrity.split_once(':').is_some_and(|(algorithm, hex)| {
 				INTEGRITY_ALGORITHMS
 					.iter()
 					.any(|(name, length)| *name == algorithm && hex.len() == *length && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 			});
-			// an asset published without a checksum has no integrity, and any other must be well-formed
-			if !integrity.is_empty() && !well_formed {
-				return Err(LockError::InvalidIntegrity(integrity.to_owned()));
+			// only aqua and github assets can be published without a checksum
+			let is_unverified = integrity.is_empty() && matches!(tool, LockedTool::Aqua(_) | LockedTool::Github(_));
+			if !is_valid_checksum && !is_unverified {
+				return Err(LockError::InvalidIntegrity {
+					identity: Box::new(identity),
+					integrity: integrity.to_owned(),
+				});
 			}
 		}
 		// each target installs from exactly one asset, and python from one of each level
@@ -851,7 +855,10 @@ pub(crate) enum LockError {
 	Busy,
 	DuplicateIdentity(Box<Identity>),
 	MissingTargets(Box<Identity>),
-	InvalidIntegrity(String),
+	InvalidIntegrity {
+		identity: Box<Identity>,
+		integrity: String,
+	},
 	DuplicateTarget {
 		identity: Box<Identity>,
 		target: LockTarget,
@@ -946,9 +953,9 @@ impl fmt::Display for LockError {
 			Self::Busy => write!(f, "another outpost install is already running"),
 			Self::DuplicateIdentity(identity) => write!(f, "duplicate tool '{identity}' in lock"),
 			Self::MissingTargets(identity) => write!(f, "asset of '{identity}' has no targets in lock"),
-			Self::InvalidIntegrity(integrity) => {
+			Self::InvalidIntegrity { identity, integrity } => {
 				let algorithms = INTEGRITY_ALGORITHMS.map(|(name, _)| name).join("|");
-				write!(f, "invalid integrity '{integrity}' in lock, expected {algorithms}:<hex>")
+				write!(f, "invalid integrity '{integrity}' of '{identity}' in lock, expected {algorithms}:<hex>")
 			}
 			Self::DuplicateTarget { identity, target } => write!(f, "target {target} of '{identity}' is in more than one asset in lock"),
 			Self::UnsupportedLockfileVersion { identity, version } => write!(f, "unsupported npm lockfile version {version} of '{identity}' in lock, expected 3"),
@@ -1011,7 +1018,7 @@ impl std::error::Error for LockError {
 			Self::Busy => None,
 			Self::DuplicateIdentity(_) => None,
 			Self::MissingTargets(_) => None,
-			Self::InvalidIntegrity(_) => None,
+			Self::InvalidIntegrity { .. } => None,
 			Self::DuplicateTarget { .. } => None,
 			Self::UnsupportedLockfileVersion { .. } => None,
 			Self::InvalidInstallPath(_) => None,
@@ -1586,7 +1593,7 @@ mod asset_tests {
 	#[test]
 	fn rejects_invalid_integrity() {
 		let dir = tempfile::tempdir().unwrap();
-		for integrity in ["0123abcd", "md5:0123abcd", "sha256:0123abcd", "sha512:0123abcd"] {
+		for integrity in ["", "0123abcd", "md5:0123abcd", "sha256:0123abcd", "sha512:0123abcd"] {
 			let text = formatdoc! {r#"
 			version = 1
 
@@ -1605,7 +1612,8 @@ mod asset_tests {
 			std::fs::write(dir.path().join("outpost.lock"), text).unwrap();
 			let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
 			let error = _check_tools(&lock.tools).err().unwrap();
-			assert!(matches!(&error, LockError::InvalidIntegrity(value) if value == integrity), "{error}");
+			let is_rejected = matches!(&error, LockError::InvalidIntegrity { integrity: value, .. } if value == integrity);
+			assert!(is_rejected, "{error}");
 		}
 	}
 
@@ -1616,13 +1624,16 @@ mod asset_tests {
 		version = 1
 
 		[[tool]]
-		backend = "node"
-		requested = "24"
-		version = "v24.1.0"
+		backend = "github"
+		api_url = ""
+		full_name = "owner/repo"
+		lane = ""
+		requested = "1"
+		tag_name = "v1.0.0"
 
 		[[tool.asset]]
 		targets = ["x86_64-linux-gnu"]
-		url = "https://example.com/node.tar.xz"
+		url = "https://example.com/tool.tar.xz"
 		size = 3
 		format = "tar_xz"
 		integrity = ""
@@ -1631,7 +1642,7 @@ mod asset_tests {
 		let lock = read_unverified(&dir.path().join("outpost.lock")).unwrap();
 		assert!(_check_tools(&lock.tools).is_ok());
 		let asset = lock.tools[0].asset_for(LockTarget::X86_64LinuxGnu).unwrap();
-		assert_eq!((lock.tools[0].version(), asset.digest()), ("v24.1.0", None));
+		assert_eq!((lock.tools[0].version(), asset.digest()), ("v1.0.0", None));
 	}
 
 	#[test]
