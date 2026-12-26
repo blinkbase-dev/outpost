@@ -9,7 +9,7 @@ use serde::Deserialize;
 use tokio::sync::OnceCell;
 
 use super::_asset_selection::select_with;
-use super::github::tag_component;
+use super::_backend::version_slug;
 use crate::tools::lock::{self, LockTarget, NodeAsset, NodeLock};
 use crate::tools::tool_spec::NodeIdentity;
 use crate::tools::version::{Version, tag_version};
@@ -109,8 +109,8 @@ fn _pick_highest(releases: impl Iterator<Item = NodeRelease>, parse: impl Fn(&No
 	best.map(|(_, release)| release)
 }
 
-pub(crate) fn install_path(version: &str) -> PathBuf {
-	PathBuf::from("core_node").join(tag_component(version))
+pub(crate) fn install_path(lock: &NodeLock) -> PathBuf {
+	PathBuf::from("core_node").join(version_slug(&lock.version))
 }
 
 #[derive(Clone)]

@@ -22,12 +22,11 @@ use outpost_aqua_registry::{
 use reqwest::{Client, StatusCode, Url};
 use same_file::is_same_file;
 use semver::Version as Semver;
-use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use tokio::task::JoinError;
 
-use super::_backend::ArchiveFormat;
-use super::github::{GithubClient, GithubError, GithubOptions, GithubRelease, GithubTag, tag_component};
+use super::_backend::{ArchiveFormat, hash_suffix, version_slug};
+use super::github::{GithubClient, GithubError, GithubOptions, GithubRelease, GithubTag};
 use crate::tools::_lib::{is_executable, make_executable};
 use crate::tools::lock::{AquaAsset, AquaLock, LockTarget};
 use crate::tools::tool_spec::AquaIdentity;
@@ -309,18 +308,16 @@ async fn _find_checksum(
 // vars can change the download at the same version so the folder name includes their hash
 pub(crate) fn install_path(lock: &AquaLock) -> PathBuf {
 	let name = lock.identity.name.to_ascii_lowercase().replace(['.', '/', '-'], "_");
-	let mut version = tag_component(&lock.version);
+	let mut version = version_slug(&lock.version);
 	if !lock.identity.vars.is_empty() {
 		let content = serde_json::to_vec(&lock.identity.vars).expect("vars have string keys");
-		let digest = Sha256::digest(content);
-		let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-		version = format!("{version}_{hash}");
+		version = format!("{version}_{}", hash_suffix(content));
 	}
 	PathBuf::from(format!("aqua_{name}")).join(version)
 }
 
 // maps each command name to its link path inside the install folder
-pub(crate) fn tool_binaries(lock: &AquaLock, target: LockTarget) -> BTreeMap<PathBuf, PathBuf> {
+pub(crate) fn links(lock: &AquaLock, target: LockTarget) -> BTreeMap<PathBuf, PathBuf> {
 	let asset = lock.assets.iter().find(|asset| asset.targets.contains(&target));
 	let files = asset.into_iter().flat_map(|asset| &asset.files);
 	files.map(|(command, file)| (PathBuf::from(command), link_path(command, file))).collect()
@@ -407,7 +404,7 @@ impl AquaClient {
 	async fn registry(&self) -> Result<String, AquaError> {
 		let release = self.github.latest_release(REGISTRY_REPO).await?;
 		let release: GithubRelease = serde_json::from_str(&release).map_err(GithubError::from)?;
-		let path = self.resolutions_dir.join(format!("aqua_registry_{}.yaml", tag_component(&release.tag_name)));
+		let path = self.resolutions_dir.join(format!("aqua_registry_{}.yaml", version_slug(&release.tag_name)));
 		if let Ok(registry) = tokio::fs::read_to_string(&path).await {
 			return Ok(registry);
 		}

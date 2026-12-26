@@ -2,14 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fmt};
 
-use regex::regex;
 use reqwest::{Client, Response, StatusCode, Url};
 use semver::Version as Semver;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::_asset_selection::select_with;
-use super::_backend::ArchiveFormat;
+use super::_backend::{ArchiveFormat, hash_suffix, version_slug};
 use crate::tools::lock::{self, GithubAsset, GithubLock, LockTarget};
 use crate::tools::tool_spec::GithubIdentity;
 use crate::tools::version::{Prefix, Version, split_lane, tag_version};
@@ -184,16 +182,9 @@ fn _pick_release_from_prefix(releases: Vec<GithubRelease>, lane: &str, prefix: &
 	best.map(|(_, release)| release)
 }
 
-pub(crate) fn install_path(api_url: Option<&Url>, full_name: &str, tag_name: &str) -> PathBuf {
-	let suffix = if let Some(api_url) = api_url {
-		let digest = Sha256::digest(api_url.as_str());
-		let hash: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-		format!("_{hash}")
-	} else {
-		String::new()
-	};
-	let full_name = full_name.to_ascii_lowercase();
-	PathBuf::from(format!("github_{}{}", full_name.replace(['.', '/', '-'], "_"), suffix)).join(tag_component(tag_name))
+pub(crate) fn install_path(lock: &GithubLock) -> PathBuf {
+	let repo = _repo_slug(lock.identity.api_url.as_ref(), &lock.identity.full_name);
+	PathBuf::from(repo).join(version_slug(&lock.tag_name))
 }
 
 // a single file download has no name of its own, so its command is named after the repository
@@ -207,21 +198,16 @@ pub(crate) fn files(full_name: &str, format: &ArchiveFormat, target: LockTarget)
 }
 
 pub(crate) fn resolution_cache_path(data_dir: &Path, api_url: Option<&Url>, full_name: &str) -> PathBuf {
-	let install_path = install_path(api_url, full_name, "_");
-	let prefix = install_path.parent().and_then(Path::file_name).expect("github install path has a prefix");
-	data_dir.join("resolutions").join(prefix).with_extension("toml")
+	let repo = _repo_slug(api_url, full_name);
+	data_dir.join("resolutions").join(format!("{repo}.toml"))
 }
 
-pub(crate) fn tag_component(tag_name: &str) -> String {
-	let tag = tag_name.strip_prefix('v').filter(|rest| !rest.is_empty()).unwrap_or(tag_name).to_lowercase();
-	let tag = regex!(r"[^a-z0-9_.+]").replace_all(&tag, "_").into_owned();
-	// '.' and '..' would resolve outside the version directory
-	if tag == "." || tag.is_empty() {
-		"_".to_owned()
-	} else if tag == ".." {
-		"__".to_owned()
-	} else {
-		tag
+// the same repository can exist on several servers so the name includes a hash of the api url
+fn _repo_slug(api_url: Option<&Url>, full_name: &str) -> String {
+	let name = full_name.to_ascii_lowercase().replace(['.', '/', '-'], "_");
+	match api_url {
+		Some(api_url) => format!("github_{name}_{}", hash_suffix(api_url.as_str())),
+		None => format!("github_{name}"),
 	}
 }
 
@@ -803,21 +789,25 @@ mod unit_tests {
 #[cfg(test)]
 mod install_path_tests {
 	use super::*;
+	use crate::backend::_fixtures::{gh_identity, gh_lock};
 
 	#[test]
 	fn maps_lane_tags_to_safe_install_paths() {
-		assert_eq!(install_path(None, "google/magika", "cli/v1.0.0"), PathBuf::from("github_google_magika/cli_v1.0.0"));
+		let lock = gh_lock(gh_identity("google/magika", "cli/1.0.0"), "cli/v1.0.0");
+		assert_eq!(install_path(&lock), PathBuf::from("github_google_magika/cli_v1.0.0"));
 	}
 
 	#[test]
 	fn maps_dot_tags_to_safe_install_paths() {
 		for (tag, path) in [(".", "github_owner_repo/_"), ("..", "github_owner_repo/__"), ("", "github_owner_repo/_")] {
-			assert_eq!(install_path(None, "owner/repo", tag), PathBuf::from(path), "{tag}");
+			let lock = gh_lock(gh_identity("owner/repo", "latest"), tag);
+			assert_eq!(install_path(&lock), PathBuf::from(path), "{tag}");
 		}
 	}
 
 	#[test]
 	fn lowercases_install_paths() {
-		assert_eq!(install_path(None, "Owner/Repo", "1.0.0"), PathBuf::from("github_owner_repo/1.0.0"));
+		let lock = gh_lock(gh_identity("Owner/Repo", "1.0.0"), "1.0.0");
+		assert_eq!(install_path(&lock), PathBuf::from("github_owner_repo/1.0.0"));
 	}
 }

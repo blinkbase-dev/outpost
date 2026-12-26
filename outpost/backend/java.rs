@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
 use super::_asset_selection::Target;
-use super::_backend::ArchiveFormat;
-use super::github::tag_component;
+use super::_backend::{ArchiveFormat, version_slug};
 use crate::tools::lock::{self, JavaAsset, JavaLock, LockTarget};
 use crate::tools::tool_spec::JavaIdentity;
 use crate::tools::version::Version;
@@ -140,8 +139,8 @@ fn _release_name(version: &str) -> String {
 	}
 }
 
-pub(crate) fn install_path(distribution: JavaDistribution, version: &str) -> PathBuf {
-	PathBuf::from("core_java").join(tag_component(&format!("{distribution}-{version}")))
+pub(crate) fn install_path(lock: &JavaLock) -> PathBuf {
+	PathBuf::from("core_java").join(version_slug(&format!("{}-{}", lock.identity.distribution, lock.version)))
 }
 
 // the mac archive keeps the jdk in contents/home and the install stops at contents

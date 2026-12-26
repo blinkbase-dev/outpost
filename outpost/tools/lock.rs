@@ -461,11 +461,11 @@ impl LockedTool {
 	pub(crate) fn install_path(&self, target: LockTarget) -> PathBuf {
 		match self {
 			Self::Aqua(lock) => aqua::install_path(lock),
-			Self::Github(lock) => github::install_path(lock.identity.api_url.as_ref(), &lock.identity.full_name, &lock.tag_name),
-			Self::Java(lock) => java::install_path(lock.identity.distribution, &lock.version),
-			Self::Node(lock) => node::install_path(&lock.version),
+			Self::Github(lock) => github::install_path(lock),
+			Self::Java(lock) => java::install_path(lock),
+			Self::Node(lock) => node::install_path(lock),
 			Self::Npm(lock) => npm::install_path(lock),
-			Self::Python(lock) => python::install_path(target, lock),
+			Self::Python(lock) => python::install_path(lock, target),
 			Self::Pypi(lock) => pypi::install_path(lock),
 			Self::Rust(_) => rust::install_path(),
 		}
@@ -515,7 +515,7 @@ impl LockedTool {
 				strip_wrappers: true,
 				files: None,
 			}),
-			Self::Python(lock) => python::asset_for(target, lock)?.map(|asset| ResolvedAsset {
+			Self::Python(lock) => python::asset_for(lock, target)?.map(|asset| ResolvedAsset {
 				url: asset.url,
 				size: Some(asset.size),
 				format: asset.format,

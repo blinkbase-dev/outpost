@@ -358,9 +358,9 @@ pub(crate) fn search_paths() -> Vec<PathBuf> {
 	vec![PathBuf::from("cargo").join("bin")]
 }
 
-pub(crate) fn toolchain_installed(install_path: &Path, lock: &RustLock, target: LockTarget) -> bool {
+pub(crate) fn toolchain_installed(lock: &RustLock, install_dir: &Path, target: LockTarget) -> bool {
 	let triple = RustPlatform::from_lock_target(target).triple;
-	let toolchain_path = install_path.join("rustup").join("toolchains").join(format!("{}-{triple}", lock.version));
+	let toolchain_path = install_dir.join("rustup").join("toolchains").join(format!("{}-{triple}", lock.version));
 	let components_path = toolchain_path.join("lib").join("rustlib").join("components");
 	let Ok(components) = std::fs::read_to_string(components_path) else {
 		return false;
@@ -965,7 +965,7 @@ mod unit_tests {
 			(_lock("1.101.0", RustProfile::Minimal, &[], &[]), false),
 		];
 		for (lock, expected) in cases {
-			let installed = toolchain_installed(dir.path(), &lock, LockTarget::X86_64WindowsMsvc);
+			let installed = toolchain_installed(&lock, dir.path(), LockTarget::X86_64WindowsMsvc);
 			let identity = &lock.identity;
 			assert_eq!(
 				installed, expected,
