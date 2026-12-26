@@ -2,7 +2,7 @@ use std::path::Path;
 
 use indoc::indoc;
 
-use crate::_fixtures::{Fixture, OP};
+use crate::_fixtures::{_binary, Fixture, OP};
 
 #[test]
 fn installs_and_runs_temurin() {
@@ -77,7 +77,7 @@ fn installs_and_runs_temurin() {
 	integrity = "sha256:bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2"
 	"#};
 	assert_eq!(lock, expected_lock);
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "java.exe" } else { "java" });
+	let shim = fixture.config_dir.join("shims").join(_binary("java"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();

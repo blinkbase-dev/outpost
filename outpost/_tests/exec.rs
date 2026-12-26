@@ -230,10 +230,10 @@ mod github {
 		tag_name = "v1.2.3"
 		"#};
 		let fixture = Fixture::new(&base).with_lock(&lock).with_env("dev", &dev);
-		let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
-		fixture.script(&path_a, name, 7);
-		fixture.script(&path_b, name, 8);
-		let output = fixture.run(OP, &["exec", "github:owner/repo", "--", name], &[DEV]);
+		let name = _script("tool");
+		fixture.script(&path_a, &name, 7);
+		fixture.script(&path_b, &name, 8);
+		let output = fixture.run(OP, &["exec", "github:owner/repo", "--", &name], &[DEV]);
 		let stderr = String::from_utf8(output.stderr).unwrap();
 		assert!(!output.status.success(), "{stderr}");
 		assert_ne!(output.status.code(), Some(7), "{stderr}");

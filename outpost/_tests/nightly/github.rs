@@ -2,7 +2,7 @@ use std::path::Path;
 
 use indoc::indoc;
 
-use crate::_fixtures::{_install_path, Fixture, OP};
+use crate::_fixtures::{_binary, _install_path, Fixture, OP};
 
 #[test]
 fn installs_and_runs_gh() {
@@ -80,7 +80,7 @@ fn installs_and_runs_gh() {
 	"#};
 	assert_eq!(lock, expected_lock);
 	// the shim runs the extracted binary
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "gh.exe" } else { "gh" });
+	let shim = fixture.config_dir.join("shims").join(_binary("gh"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -166,7 +166,7 @@ fn installs_and_runs_jq() {
 	"#};
 	assert_eq!(lock, expected_lock);
 	// the shim is named after the repository, not the asset
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "jq.exe" } else { "jq" });
+	let shim = fixture.config_dir.join("shims").join(_binary("jq"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -255,10 +255,7 @@ fn installs_and_runs_nextest_lane() {
 	integrity = "sha256:dfdfc60a235866dbd5330102194e8f9f4fe06a2c34f6810b79c3c7e768c718e3"
 	"#};
 	assert_eq!(lock, expected_lock);
-	let shim = fixture
-		.config_dir
-		.join("shims")
-		.join(if cfg!(windows) { "cargo-nextest.exe" } else { "cargo-nextest" });
+	let shim = fixture.config_dir.join("shims").join(_binary("cargo-nextest"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["nextest", "--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -342,7 +339,7 @@ fn installs_and_runs_qpdf() {
 	integrity = "sha256:b3dbb3a1e478b3cecdb9d0b35fefc5477e06eb3aeeede91443998c6885dc39b6"
 	"#};
 	assert_eq!(lock, expected_lock);
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "qpdf.exe" } else { "qpdf" });
+	let shim = fixture.config_dir.join("shims").join(_binary("qpdf"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();

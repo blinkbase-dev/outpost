@@ -1,6 +1,6 @@
 use indoc::{formatdoc, indoc};
 
-use crate::_fixtures::{Fixture, OP};
+use crate::_fixtures::{_script, Fixture, OP};
 
 const CONFIG: &str = indoc! {r#"
 [tools]
@@ -21,7 +21,7 @@ tag_name = "v1.2.3"
 
 #[test]
 fn prints_binary_path_of_shim() {
-	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
+	let name = _script("tool");
 	let state = formatdoc! {r#"
 	version = 1
 	[[shims.tool]]
@@ -34,7 +34,7 @@ fn prints_binary_path_of_shim() {
 	binary = "{name}"
 	"#};
 	let fixture = Fixture::new(CONFIG).with_lock(LOCK).with_state(&state);
-	let path = fixture.script("github_owner_repo/1.2.3", name, 7);
+	let path = fixture.script("github_owner_repo/1.2.3", &name, 7);
 	let output = fixture.run(OP, &["which", "tool"], &[]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
 	let stderr = String::from_utf8(output.stderr).unwrap();
@@ -45,7 +45,7 @@ fn prints_binary_path_of_shim() {
 
 #[test]
 fn reports_unknown_name() {
-	let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
+	let name = _script("tool");
 	let state = formatdoc! {r#"
 	version = 1
 	[[shims.other]]
@@ -58,7 +58,7 @@ fn reports_unknown_name() {
 	binary = "{name}"
 	"#};
 	let fixture = Fixture::new(CONFIG).with_lock(LOCK).with_state(&state);
-	fixture.script("github_owner_repo/1.2.3", name, 7);
+	fixture.script("github_owner_repo/1.2.3", &name, 7);
 	let output = fixture.run(OP, &["which", "tool"], &[]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
 	let stderr = String::from_utf8(output.stderr).unwrap();

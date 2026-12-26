@@ -2,7 +2,7 @@ use std::path::Path;
 
 use indoc::indoc;
 
-use crate::_fixtures::{Fixture, OP};
+use crate::_fixtures::{_binary, Fixture, OP};
 
 #[test]
 fn installs_and_runs_npm_tool() {
@@ -46,7 +46,7 @@ fn installs_and_runs_npm_tool() {
 	"node_modules/@biomejs/biome/node_modules/@biomejs/cli-win32-x64" = { version = "2.6.11", integrity = "sha512-437Nx3EftvyX0c6HwOPmtehmgjLR5sROsNEilp7sb+6rUmYPTjItsC6AG+Cuhp/xbgi0deMQ9+lyo1CKvxwHJQ==", cpu = ["x64"], optional = true, os = ["win32"] }
 	"#};
 	assert_eq!(npm_lock, expected_npm_lock);
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "biome.exe" } else { "biome" });
+	let shim = fixture.config_dir.join("shims").join(_binary("biome"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -73,7 +73,7 @@ fn installs_and_runs_npm_tool_with_install_script() {
 	assert!(output.status.success(), "{stderr}");
 	assert!(fixture.config_dir.join("npm_cache").exists());
 	// claude is a stub that fails until the install script replaces it
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "claude.exe" } else { "claude" });
+	let shim = fixture.config_dir.join("shims").join(_binary("claude"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -116,7 +116,7 @@ fn installs_and_runs_npm_tool_from_git() {
 	"node_modules/semver" = { version = "7.8.6", resolved = "git+ssh://git@github.com/npm/node-semver.git#b37b033b585ad5e575afeccadb426ea41bc6cea4", bin = { semver = "bin/semver.js" } }
 	"#};
 	assert_eq!(npm_lock, expected_npm_lock);
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "semver.exe" } else { "semver" });
+	let shim = fixture.config_dir.join("shims").join(_binary("semver"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--help"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();

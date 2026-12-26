@@ -2,7 +2,7 @@ use std::path::Path;
 
 use indoc::indoc;
 
-use crate::_fixtures::{Fixture, OP};
+use crate::_fixtures::{_binary, Fixture, OP};
 
 #[test]
 fn installs_and_runs_terraform() {
@@ -80,7 +80,7 @@ fn installs_and_runs_terraform() {
 	terraform = "terraform.exe"
 	"#};
 	assert_eq!(lock, expected_lock);
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "terraform.exe" } else { "terraform" });
+	let shim = fixture.config_dir.join("shims").join(_binary("terraform"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	// terraform would otherwise check for updates and leave a cache in the home directory
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir), ("CHECKPOINT_DISABLE", "1")]);

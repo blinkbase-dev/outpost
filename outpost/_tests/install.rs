@@ -110,7 +110,7 @@ mod github {
 		// the binary is indexed and a shim is generated for it
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
-		let helper_toml = _toml_path(&Path::new("bin").join(if cfg!(windows) { "helper.exe" } else { "helper" }));
+		let helper_toml = _toml_path(&Path::new("bin").join(_binary("helper")));
 		let expected_state = formatdoc! {r#"
 		version = 1
 		registered_paths = []
@@ -186,7 +186,7 @@ mod github {
 		let output = fixture.run(OP, &["install"], &[DEV]);
 		assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 		// the command is named after the repository, not the asset
-		let binary = format!("repo{}", std::env::consts::EXE_SUFFIX);
+		let binary = _binary("repo");
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let installed = fixture.config_dir.join("tools").join(install_path).join(&binary);
 		assert_eq!(std::fs::read(installed).unwrap(), b"binary");
@@ -451,9 +451,9 @@ mod java {
 		"#};
 		assert_eq!(state, expected_state);
 		let shims = fixture.config_dir.join("shims");
-		let (java_shim, javac_shim) = if cfg!(windows) { ("java.exe", "javac.exe") } else { ("java", "javac") };
-		assert!(shims.join(java_shim).exists());
-		assert!(shims.join(javac_shim).exists());
+		let (java_shim, javac_shim) = (_binary("java"), _binary("javac"));
+		assert!(shims.join(&java_shim).exists());
+		assert!(shims.join(&javac_shim).exists());
 		// the size comes from the api so the archive is fetched without a head request
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let calls: Vec<String> = requests.iter().map(|request| format!("{} {}", request.method, request.url.path())).collect();
@@ -503,8 +503,8 @@ mod node {
 		binary = {binary_toml}
 		"#};
 		assert_eq!(state, expected_state);
-		let shim = if cfg!(windows) { "node.exe" } else { "node" };
-		assert!(fixture.config_dir.join("shims").join(shim).exists());
+		let shim = _binary("node");
+		assert!(fixture.config_dir.join("shims").join(&shim).exists());
 		// the size is read before the download
 		let requests = runtime.block_on(server.received_requests()).unwrap();
 		let calls: Vec<String> = requests.iter().map(|request| format!("{} {}", request.method, request.url.path())).collect();
@@ -1185,7 +1185,7 @@ mod expose {
 		let api_url = server.uri();
 		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 		let binary = _binary("tool");
-		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
+		let helper = _binary("helper");
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
 		[tools]
@@ -1218,7 +1218,7 @@ mod expose {
 		"#};
 		assert_eq!(state, expected);
 		assert!(fixture.config_dir.join("shims").join(&binary).exists());
-		assert!(!fixture.config_dir.join("shims").join(helper).exists());
+		assert!(!fixture.config_dir.join("shims").join(&helper).exists());
 	}
 
 	#[test]
@@ -1227,7 +1227,7 @@ mod expose {
 		let server = runtime.block_on(MockServer::start());
 		let api_url = server.uri();
 		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
-		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
+		let helper = _binary("helper");
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		let config = formatdoc! {r#"
 		[tools]
@@ -1240,7 +1240,7 @@ mod expose {
 		// '**' crosses '/', so the nested helper is exposed and the tool is not
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
-		let nested_binary = _toml_path(&Path::new("bin").join(helper));
+		let nested_binary = _toml_path(&Path::new("bin").join(&helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
@@ -1260,7 +1260,7 @@ mod expose {
 		binary = {nested_binary}
 		"#};
 		assert_eq!(state, expected);
-		assert!(fixture.config_dir.join("shims").join(helper).exists());
+		assert!(fixture.config_dir.join("shims").join(&helper).exists());
 		assert!(!fixture.config_dir.join("shims").join(_binary("tool")).exists());
 	}
 
@@ -1271,7 +1271,7 @@ mod expose {
 		let api_url = server.uri();
 		runtime.block_on(_mock_github_release(&server, "1.0.0", &_release_tarball("1.0.0")));
 		let binary = _binary("tool");
-		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
+		let helper = _binary("helper");
 		let install_path = _install_path(&api_url, "owner_repo", "1.0.0");
 		// both requests resolve to the same artifact
 		let config = formatdoc! {r#"
@@ -1289,7 +1289,7 @@ mod expose {
 		// both allowlists apply to the shared artifact
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
-		let nested_binary = _toml_path(&Path::new("bin").join(helper));
+		let nested_binary = _toml_path(&Path::new("bin").join(&helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
@@ -1343,7 +1343,7 @@ mod expose {
 		"#};
 		assert_eq!(state, expected);
 		assert!(fixture.config_dir.join("shims").join(&binary).exists());
-		assert!(fixture.config_dir.join("shims").join(helper).exists());
+		assert!(fixture.config_dir.join("shims").join(&helper).exists());
 	}
 
 	#[test]
@@ -1451,8 +1451,8 @@ mod rename_shims {
 		let second_path_toml = _toml_path(second_path);
 		let one_path_toml = _toml_path(&one_path);
 		let two_path_toml = _toml_path(&two_path);
-		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
-		let nested_binary = _toml_path(&Path::new("bin").join(helper));
+		let helper = _binary("helper");
+		let nested_binary = _toml_path(&Path::new("bin").join(&helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
@@ -1508,9 +1508,8 @@ mod rename_shims {
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
-		let suffix = if cfg!(windows) { ".exe" } else { "" };
 		for name in ["tool", "tool-two", "helper", "helper-two"] {
-			let path = fixture.config_dir.join("shims").join(format!("{name}{suffix}"));
+			let path = fixture.config_dir.join("shims").join(_binary(name));
 			assert!(path.is_file(), "{}", path.display());
 		}
 		// each origin resolves and downloads its own artifact
@@ -1597,8 +1596,8 @@ mod rename_shims {
 		assert!(output.status.success(), "{stderr}");
 		let state = fixture.state();
 		let install_path_toml = _toml_path(&install_path);
-		let helper = if cfg!(windows) { "helper.exe" } else { "helper" };
-		let nested_binary = _toml_path(&Path::new("bin").join(helper));
+		let helper = _binary("helper");
+		let nested_binary = _toml_path(&Path::new("bin").join(&helper));
 		let expected = formatdoc! {r#"
 		version = 1
 		registered_paths = []
@@ -1629,7 +1628,7 @@ mod rename_shims {
 		binary = "{binary}"
 		"#};
 		assert_eq!(state, expected);
-		let renamed = if cfg!(windows) { "renamed.exe" } else { "renamed" };
-		assert!(fixture.config_dir.join("shims").join(renamed).exists());
+		let renamed = _binary("renamed");
+		assert!(fixture.config_dir.join("shims").join(&renamed).exists());
 	}
 }
