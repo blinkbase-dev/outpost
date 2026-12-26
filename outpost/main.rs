@@ -6,6 +6,7 @@ mod list;
 mod shim;
 mod tools;
 mod ui;
+mod upgrade;
 mod which;
 
 use clap::{Parser, Subcommand};
@@ -13,6 +14,7 @@ use clap::{Parser, Subcommand};
 fn main() {
 	let result = match Args::parse().command {
 		Command::Install => install::install().map(|()| 0),
+		Command::Upgrade(args) => upgrade::upgrade(args).map(|()| 0),
 		Command::List => list::list().map(|()| 0),
 		Command::Exec(args) => exec::exec(args),
 		Command::Shim(args) => shim::shim(args).map(|()| 0),
@@ -37,6 +39,7 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
 	Install,
+	Upgrade(upgrade::UpgradeArgs),
 	List,
 	Exec(exec::ExecArgs),
 	Shim(shim::ShimArgs),

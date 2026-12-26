@@ -2,7 +2,7 @@ use std::path::Path;
 
 use indoc::indoc;
 
-use crate::_fixtures::{Fixture, OP};
+use crate::_fixtures::{_binary, Fixture, OP};
 
 #[test]
 fn installs_and_runs_pypi_tool() {
@@ -36,7 +36,7 @@ fn installs_and_runs_pypi_tool() {
 	"tqdm==4.70.1 ; python_full_version < '3.15'" = ["sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73", "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4"]
 	"#};
 	assert!(lock.contains(expected_pypi_lock), "{lock}");
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "tqdm.exe" } else { "tqdm" });
+	let shim = fixture.config_dir.join("shims").join(_binary("tqdm"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &["--version"], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();
@@ -83,7 +83,7 @@ fn installs_and_runs_pypi_tool_from_git() {
 	"sampleproject @ git+https://github.com/pypa/sampleproject@621e4974ca25ce531773def586ba3ed8e736b3fc ; python_full_version < '3.15'" = []
 	"#};
 	assert!(lock.contains(expected_pypi_lock), "{lock}");
-	let shim = fixture.config_dir.join("shims").join(if cfg!(windows) { "sample.exe" } else { "sample" });
+	let shim = fixture.config_dir.join("shims").join(_binary("sample"));
 	let op_dir = Path::new(OP).parent().unwrap().to_str().unwrap();
 	let output = fixture.run(shim, &[], &[("PATH", op_dir)]);
 	let stdout = String::from_utf8(output.stdout).unwrap();

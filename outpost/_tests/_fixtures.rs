@@ -2,8 +2,13 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use reqwest::Url;
+use serde_json::json;
 use sha2::{Digest, Sha256};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 pub const OP: &str = env!("CARGO_BIN_EXE_op");
 pub const DEV: (&str, &str) = ("OUTPOST_ENV", "dev");
@@ -143,5 +148,112 @@ pub fn _toml_path(path: &Path) -> String {
 }
 
 pub fn _binary(name: &str) -> String {
+	format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+pub fn _script(name: &str) -> String {
 	if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() }
+}
+
+pub fn _tarball(files: &[(&Path, &[u8])]) -> Vec<u8> {
+	let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+	for (name, bytes) in files {
+		let mut header = tar::Header::new_gnu();
+		header.set_path(name).unwrap();
+		header.set_size(bytes.len() as u64);
+		header.set_mode(0o755);
+		header.set_cksum();
+		builder.append(&header, *bytes).unwrap();
+	}
+	builder.into_inner().unwrap().finish().unwrap()
+}
+
+pub fn _release_tarball(version: &str) -> Vec<u8> {
+	let tool = PathBuf::from(_binary("tool"));
+	let helper = Path::new("bin").join(_binary("helper"));
+	let content = format!("binary {version}");
+	_tarball(&[(&tool, content.as_bytes()), (&helper, content.as_bytes())])
+}
+
+pub fn _github_release(server: &MockServer, full_name: &str, version: &str, bytes: &[u8]) -> (serde_json::Value, String) {
+	// pick an asset name that the selector accepts on this host
+	let libc = if cfg!(windows) { "msvc" } else { "gnu" };
+	let asset = format!("tool-{}-{}-{libc}.tar.gz", std::env::consts::OS, std::env::consts::ARCH);
+	let release = json!({
+		"tag_name": format!("v{version}"),
+		"draft": false,
+		"prerelease": false,
+		"assets": [{
+			"name": asset,
+			"browser_download_url": format!("{}/{full_name}/releases/download/v{version}/{asset}", server.uri()),
+			"size": bytes.len(),
+			"digest": format!("sha256:{}", _sha256(bytes)),
+		}],
+	});
+	(release, asset)
+}
+
+pub async fn _mock_github_release(server: &MockServer, version: &str, bytes: &[u8]) -> String {
+	let (release, asset) = _github_release(server, "owner/repo", version, bytes);
+	Mock::given(method("GET"))
+		.and(path(format!("/repos/owner/repo/releases/tags/{version}")))
+		.respond_with(ResponseTemplate::new(200).set_body_json(release.clone()))
+		.mount(server)
+		.await;
+	Mock::given(method("GET"))
+		.and(path("/repos/owner/repo/releases/latest"))
+		.respond_with(ResponseTemplate::new(200).set_body_json(release.clone()))
+		.mount(server)
+		.await;
+	Mock::given(method("GET"))
+		.and(path("/repos/owner/repo/releases"))
+		.respond_with(ResponseTemplate::new(200).set_body_json(json!([release])))
+		.mount(server)
+		.await;
+	Mock::given(method("GET"))
+		.and(path(format!("/owner/repo/releases/download/v{version}/{asset}")))
+		.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+		.mount(server)
+		.await;
+	asset
+}
+
+pub async fn _mock_node_release(server: &MockServer) -> (String, PathBuf) {
+	// pick an archive name that the selector accepts on this host
+	let wrapper = format!("node-v26.13.1-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+	let name = format!("{wrapper}.tar.gz");
+	let binary = Path::new(if cfg!(windows) { "" } else { "bin" }).join(_binary("node"));
+	// a second entry keeps the wrapper from being stripped down to bin
+	let extra = Path::new(if cfg!(windows) { "" } else { "lib" }).join("node_modules/npm/package.json");
+	let bytes = _tarball(&[
+		(&Path::new(&wrapper).join(&binary), b"node 26.13.1".as_slice()),
+		(&Path::new(&wrapper).join(&extra), b"{}".as_slice()),
+	]);
+	let checksum = _sha256(&bytes);
+	let archive_path = format!("/v26.13.1/{name}");
+	Mock::given(method("GET"))
+		.and(path("/index.json"))
+		.respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "version": "v26.13.1" }])))
+		.mount(server)
+		.await;
+	Mock::given(method("GET"))
+		.and(path("/v26.13.1/SHASUMS256.txt"))
+		.respond_with(ResponseTemplate::new(200).set_body_string(format!("{checksum}  {name}\n")))
+		.mount(server)
+		.await;
+	Mock::given(method("HEAD"))
+		.and(path(&archive_path))
+		.respond_with(ResponseTemplate::new(200).insert_header("content-length", bytes.len().to_string()))
+		.mount(server)
+		.await;
+	Mock::given(method("GET"))
+		.and(path(&archive_path))
+		.respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+		.mount(server)
+		.await;
+	(archive_path, binary)
+}
+
+pub fn _sha256(bytes: &[u8]) -> String {
+	Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }

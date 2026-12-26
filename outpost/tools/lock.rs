@@ -124,8 +124,11 @@ impl Locks {
 		let change = match indexes.get(&identity).copied() {
 			Some(index) if lock.tools[index] == entry => return,
 			Some(index) => {
-				lock.tools[index] = entry.clone();
-				LockChange::Replaced(entry)
+				let old_tool = std::mem::replace(&mut lock.tools[index], entry.clone());
+				LockChange::Replaced {
+					old_tool: Box::new(old_tool),
+					new_tool: Box::new(entry),
+				}
 			}
 			None => {
 				indexes.insert(identity, lock.tools.len());
@@ -259,26 +262,31 @@ impl Locks {
 pub(crate) enum LockChange {
 	Added(LockedTool),
 	Removed(LockedTool),
-	Replaced(LockedTool),
+	Replaced { old_tool: Box<LockedTool>, new_tool: Box<LockedTool> },
 }
 
 impl LockChange {
 	fn tool(&self) -> &LockedTool {
 		match self {
-			Self::Added(tool) | Self::Removed(tool) | Self::Replaced(tool) => tool,
+			Self::Added(tool) | Self::Removed(tool) => tool,
+			Self::Replaced { new_tool, .. } => new_tool,
 		}
 	}
 }
 
 impl fmt::Display for LockChange {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		let sign = match self {
-			Self::Added(_) => '+',
-			Self::Removed(_) => '-',
-			Self::Replaced(_) => '~',
-		};
-		let tool = self.tool();
-		write!(f, "{sign} {} ({})", tool.identity(), tool.version())
+		match self {
+			Self::Added(tool) => write!(f, "+ {} ({})", tool.identity(), tool.version()),
+			Self::Removed(tool) => write!(f, "- {} ({})", tool.identity(), tool.version()),
+			// the version stays the same when only the packages or files changed
+			Self::Replaced { old_tool, new_tool } if old_tool.version() == new_tool.version() => {
+				write!(f, "~ {} ({})", new_tool.identity(), new_tool.version())
+			}
+			Self::Replaced { old_tool, new_tool } => {
+				write!(f, "~ {} ({} -> {})", new_tool.identity(), old_tool.version(), new_tool.version())
+			}
+		}
 	}
 }
 
@@ -1189,7 +1197,7 @@ mod locks_tests {
 		let changes: Vec<String> = changes.iter().map(ToString::to_string).collect();
 		assert_eq!(*path, &changed);
 		assert_eq!(changes, [
-			"~ github:owner/repo@latest (v1.1.0)",
+			"~ github:owner/repo@latest (v1.0.0 -> v1.1.0)",
 			"- github:owner/tool@1 (v1.0.0)",
 			"+ github:owner/tool@2 (v2.0.0)",
 		]);
