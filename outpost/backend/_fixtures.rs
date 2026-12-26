@@ -25,7 +25,7 @@ where
 {
 	let lock = Arc::clone(FILE_LOCKS.lock().unwrap().entry(name.to_owned()).or_default());
 	let _guard = lock.lock().await;
-	let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("backend/__fixtures").join(name);
+	let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("backend/_snapshots").join(name);
 	match fs::read_to_string(&file).await {
 		Ok(body) => body,
 		Err(_) => {
