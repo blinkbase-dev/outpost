@@ -62,7 +62,7 @@ jobs:
           pr-comment: false
       - name: build_trampoline
         if: matrix.os == 'windows'
-        run: cargo rustc --locked -p outpost --features trampoline --bin op_shim -- -C panic=abort
+        run: cargo rustc --locked -p outpost --features trampoline --bin op-shim -- -C panic=abort
       - name: test
         run: cargo nextest run --workspace --locked --profile ci
 

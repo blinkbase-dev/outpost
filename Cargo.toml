@@ -3,10 +3,11 @@ resolver = "3"
 members = [
 	"outpost",
 	"outpost_aqua_registry",
+	"outpost_migrate",
 ]
 
 [workspace.dependencies]
-clap = { version = "=4.6.7", features = ["derive"] }
+clap = { version = "=4.6.7", features = ["derive", "wrap_help"] }
 console = "=0.16.6"
 flate2 = "=1.1.11"
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }

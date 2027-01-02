@@ -233,6 +233,7 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+ "terminal_size",
 ]
 
 [[package]]
@@ -1233,6 +1234,13 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "url",
+]
+
+[[package]]
+name = "outpost_migrate"
+version = "0.0.0"
+dependencies = [
+ "clap",
 ]
 
 [[package]]
