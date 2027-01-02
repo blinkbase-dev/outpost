@@ -1,0 +1,15 @@
+[package]
+name = "outpost_migrate"
+version = "0.0.0"
+edition = "2024"
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "op-migrate"
+path = "main.rs"
+
+[dependencies]
+clap.workspace = true

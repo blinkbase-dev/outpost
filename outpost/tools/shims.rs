@@ -249,7 +249,7 @@ pub(crate) fn purge(shims_dir: &Path) -> Result<(), ShimError> {
 
 #[cfg(windows)]
 pub(crate) fn generate(state: &State, shims_dir: &Path) -> Result<(), ShimError> {
-	let trampoline = std::env::current_exe()?.with_file_name("op_shim.exe");
+	let trampoline = std::env::current_exe()?.with_file_name("op-shim.exe");
 	let bytes = std::fs::read(&trampoline).map_err(|source| ShimError::Trampoline { path: trampoline, source })?;
 	std::fs::create_dir_all(shims_dir)?;
 	for name in state.shims.keys() {

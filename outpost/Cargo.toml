@@ -12,7 +12,7 @@ name = "op"
 path = "main.rs"
 
 [[bin]]
-name = "op_shim"
+name = "op-shim"
 path = "bin/trampoline.rs"
 required-features = ["trampoline"]
 test = false
