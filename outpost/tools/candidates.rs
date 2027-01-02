@@ -131,15 +131,7 @@ pub(crate) fn run(
 	env: &BTreeMap<String, String>,
 	prepend_path: Option<PathBuf>,
 ) -> io::Result<i32> {
-	let mut command = Command::new(path);
-	#[cfg(windows)]
-	if path
-		.extension()
-		.and_then(OsStr::to_str)
-		.is_some_and(|extension| ["bat", "cmd"].iter().any(|candidate| extension.eq_ignore_ascii_case(candidate)))
-	{
-		command = Command::new(_strip_verbatim(path));
-	}
+	let mut command = _command(path);
 	command.args(args);
 	command.envs(env);
 	// let the program find sibling binaries
@@ -158,17 +150,23 @@ pub(crate) fn run(
 	Ok(_exit_code(status))
 }
 
-// cmd.exe does not accept canonicalized `\\?\` paths
 #[cfg(windows)]
-fn _strip_verbatim(path: &Path) -> PathBuf {
+fn _command(path: &Path) -> Command {
+	let extension = path.extension().unwrap_or_default();
+	if !extension.eq_ignore_ascii_case("bat") && !extension.eq_ignore_ascii_case("cmd") {
+		return Command::new(path);
+	}
+	// cmd.exe does not accept canonicalized `\\?\` paths
 	let text = path.to_string_lossy();
 	if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-		return PathBuf::from(format!(r"\\{rest}"));
+		return Command::new(format!(r"\\{rest}"));
 	}
-	if let Some(rest) = text.strip_prefix(r"\\?\") {
-		return PathBuf::from(rest);
-	}
-	PathBuf::from(text.as_ref())
+	Command::new(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+#[cfg(not(windows))]
+fn _command(path: &Path) -> Command {
+	Command::new(path)
 }
 
 #[cfg(unix)]
